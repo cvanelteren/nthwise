@@ -74,7 +74,7 @@ Run `python benchmarks/compare_dit.py` and `python benchmarks/compare_bench.py` 
 
 ## Supported measures
 
-`nthwise` covers all 105 cells across 21 measures and 5 estimator backends. It also includes dedicated modules for scalable `ePID` (`nthwise.epid`) and dynamical network flows (`nthwise.impact`).
+Your measure not here? Add it with a pull request!
 
 | Measure | Discrete | Gaussian | KNN | Neural | Mixed |
 |---|:---:|:---:|:---:|:---:|:---:|
@@ -99,68 +99,6 @@ Run `python benchmarks/compare_dit.py` and `python benchmarks/compare_bench.py` 
 | Information Rates (Temporal) | Yes | Yes | Yes | Yes | Yes |
 | Information Impact ($\mu_i$) | Yes | Yes | Yes | Yes | Yes |
 | Asymptotic Information ($\omega_i$) | Yes | Yes | Yes | Yes | Yes |
-
-### Information impact and asymptotic information (`nthwise.impact`)
-
-`nthwise.impact` implements the dynamical network measures of van Elteren, Quax, and Sloot (2022, 2024).
-
-- Information impact ($\mu_i$) integrates transient lagged mutual information $I(s_i^\tau : S^{\tau + t}) - \omega_i$ over time with variable-projection double-exponential fitting.
-- Asymptotic information ($\omega_i$) extracts the long-time plateau $\lim_{t \to \infty} I(s_i^\tau : S^{\tau + t})$ that rises near tipping points in multistable networks.
-- Macrostate partitioning computes conditional flows $I(s_i^\tau : S^{\tau + t} \mid \langle S^\tau \rangle)$ and scores initiator versus stabilizer roles with $r_i = \max_{\langle S \rangle} \mu^*(s_i \mid \langle S \rangle) - \max_{\langle S \rangle} \omega^*(s_i)$.
-- Exact Markov propagation evaluates transition-matrix flows directly, alongside Panzeri-Treves bias correction, Hellinger distances, and nudged-versus-control causal impact ($\Gamma$).
-
-### Scalable embedding-based PID (`nthwise.epid`)
-
-`nthwise.epid` implements ePID from Hourican, Dignum, Quax, and Roy (2026).
-
-- Deterministic two-phase Agglomerative Conditional Information Bottleneck (ACIB) compresses the remainder $Z_{i \to k}$ into a compact proxy $E_{i \to k}$. It keeps relative CMI loss below a set tolerance.
-- Parallel two-source PID runs on $(X_i, E_{i \to k})$ about $X_k$ across all $p(p-1)$ directed edges with `mmi`, `imin`, `irr`, `ipm`, `isx`, or `idep` redundancy.
-- Output dictionaries include target-entropy atom shares, normalized CMI (`ncmi`), and the conservative multivariate amalgamation rule for ground-truth checks.
-
-## Quick start
-
-Discrete distribution functions, `nthwise.epid`, and discrete `nthwise.impact` return bits (`log2`). Gaussian, KNN, neural, mixed, and finite-sample discrete estimator functions return nats (`ln`).
-
-```python
-import numpy as np
-import nthwise as nw
-from nthwise.discrete.distributions import AND_DIST, XOR_DIST
-
-# 1. Higher-order interactions and exact PID (bits)
-_, omega = nw.discrete.o_information(XOR_DIST)
-_, pid_and = nw.discrete.partial_information_decomposition((0, 1), (2,), AND_DIST, "imin")
-idep_and = nw.discrete.idep_partial_information_decomposition(((0,), (1,)), (2,), AND_DIST)
-print(f"XOR O-info: {omega:.3f} bits | AND I_dep syn: {idep_and['syn']:.4f} bits")
-
-# 2. Gaussian, KNN, neural, and mixed estimators (nats)
-rng = np.random.default_rng(0)
-cov = np.array([[1.0, 0.6, 0.36], [0.6, 1.0, 0.6], [0.36, 0.6, 1.0]])
-data = rng.multivariate_normal(np.zeros(3), cov, size=4000).T
-ci = nw.gaussian.connected_information(cov)
-_, co_knn = nw.knn.co_information(data, k=5)
-_, mi_neural = nw.neural.mutual_information((0,), (1,), data.T)
-
-# 3. Information Impact, Asymptotic Information, and node roles (bits)
-n_steps = 8000
-fast = np.zeros(n_steps, dtype=np.int64)
-flips = rng.random(n_steps) > 0.85
-for t in range(1, n_steps):
-    fast[t] = fast[t - 1] ^ int(flips[t])
-slow = np.concatenate([np.zeros(n_steps // 2, dtype=np.int64), np.ones(n_steps // 2, dtype=np.int64)])
-imp = nw.discrete.information_impact(np.vstack([fast, slow]), lags=range(1, 20))
-print("Impact:", np.round(imp["impact"], 3), "Asymptotic:", np.round(imp["asymptotic"], 3))
-
-# 4. Scalable embedding-based PID (ePID with ACIB, bits)
-x0 = rng.integers(0, 2, size=4000, dtype=np.int64)
-x1 = rng.integers(0, 2, size=4000, dtype=np.int64)
-x2 = x0 ^ x1
-net = nw.epid.epid_network(np.vstack([x0, x1, x2, x1]), redundancy="mmi")
-print(f"ePID synergy (0 -> 2): {net['synergistic'][0, 2]:.3f} bits")
-```
-
-## Documentation
-
-The Astro website source lives in [docs/](docs/). It includes a landing page, short notebook tutorials for each method, and a searchable API lookup. Hosted documentation at [cvanelteren.github.io/nthwise](https://cvanelteren.github.io/nthwise) builds from `docs/`. A one-page technical note lives in [paper/paper.md](paper/paper.md).
 
 ## Installation and testing
 

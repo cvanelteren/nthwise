@@ -1,0 +1,16 @@
+# Rust
+/target/
+
+# Python
+/.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.pyd
+*.egg-info/
+/dist/
+/build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/

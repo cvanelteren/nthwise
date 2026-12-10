@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- jointly Redundancy Lattice — Forge palette (Terracotta #C83E2B / Espresso #36211B / Saffron #E09F24) -->
+  <!-- Transparent background -->
+  <g stroke-linecap="butt" stroke-linejoin="miter">
+    <!-- Connecting diagonal bars with crisp negative-space gaps -->
+    <line x1="208" y1="167" x2="170" y2="207" stroke="#36211B" stroke-width="18"/>
+    <line x1="304" y1="167" x2="342" y2="207" stroke="#36211B" stroke-width="18"/>
+    <line x1="170" y1="305" x2="208" y2="345" stroke="#36211B" stroke-width="18"/>
+    <line x1="342" y1="305" x2="304" y2="345" stroke="#36211B" stroke-width="18"/>
+
+    <!-- Top apex: Synergy {0,1} (Iron-oxide vermilion terracotta + outer halo) -->
+    <polygon points="256,56 308,86 308,146 256,176 204,146 204,86" fill="none" stroke="#C83E2B" stroke-width="6"/>
+    <polygon points="256,70 296,93 296,139 256,162 216,139 216,93" fill="#C83E2B"/>
+
+    <!-- Left middle: Unique {0} (Warm espresso umber hollow ring) -->
+    <polygon points="124,208 166,232 166,280 124,304 82,280 82,232" fill="none" stroke="#36211B" stroke-width="17"/>
+
+    <!-- Right middle: Unique {1} (Warm espresso umber hollow ring) -->
+    <polygon points="388,208 430,232 430,280 388,304 346,280 346,232" fill="none" stroke="#36211B" stroke-width="17"/>
+
+    <!-- Bottom base: Redundancy {0}{1} (Saffron marigold gold) -->
+    <polygon points="256,342 303,369 303,423 256,450 209,423 209,369" fill="#E09F24"/>
+  </g>
+</svg>

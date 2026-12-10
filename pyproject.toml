@@ -1,0 +1,41 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "jointly"
+version = "0.1.0"
+authors = [{ name = "Casper van Elteren", email = "caspervanelteren@gmail.com" }]
+description = "Multivariate information theory in Rust with Python bindings, inspired by Syntropy, covering the complete 19x5 measure-estimator matrix."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+keywords = ["information-theory", "entropy", "mutual-information", "pid", "synergy", "rust"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+]
+dependencies = [
+    "numpy>=1.20.0",
+    "scipy>=1.7.0",
+    "networkx>=2.6.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/cvanelteren/jointly"
+Repository = "https://github.com/cvanelteren/jointly"
+
+[tool.maturin]
+python-source = "python"
+module-name = "jointly._core"
+features = ["python"]
+manifest-path = "Cargo.toml"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"

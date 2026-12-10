@@ -1,0 +1,36 @@
+[package]
+name = "jointly"
+version = "0.1.0"
+edition = "2024"
+authors = ["Casper van Elteren <caspervanelteren@gmail.com>"]
+description = "Multivariate information theory in Rust with Python bindings, inspired by Syntropy, covering the complete 19x5 measure-estimator matrix."
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/cvanelteren/jointly"
+homepage = "https://github.com/cvanelteren/jointly"
+keywords = ["information-theory", "entropy", "mutual-information", "pid", "synergy"]
+categories = ["science", "mathematics", "algorithms"]
+
+[lib]
+name = "_core"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+python = ["dep:pyo3", "dep:numpy"]
+
+[dependencies]
+ndarray = "0.17"
+num-complex = "0.4"
+rand = "0.9"
+rand_chacha = "0.9"
+rayon = "1.10"
+rustc-hash = "2.1"
+rustfft = "6.2"
+pyo3 = { version = "0.28", features = ["extension-module"], optional = true }
+numpy = { version = "0.28", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

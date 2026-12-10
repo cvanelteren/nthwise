@@ -1,5 +1,7 @@
 mod py_discrete;
+mod py_epid;
 mod py_gaussian;
+mod py_impact;
 mod py_knn;
 mod py_mixed;
 mod py_neural;
@@ -105,6 +107,14 @@ pub fn register_module(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> 
     let mixed_mod = PyModule::new(py, "mixed")?;
     py_mixed::register(&mixed_mod)?;
     m.add_submodule(&mixed_mod)?;
+
+    let impact_mod = PyModule::new(py, "impact")?;
+    py_impact::register(&impact_mod)?;
+    m.add_submodule(&impact_mod)?;
+
+    let epid_mod = PyModule::new(py, "epid")?;
+    py_epid::register(&epid_mod)?;
+    m.add_submodule(&epid_mod)?;
 
     Ok(())
 }

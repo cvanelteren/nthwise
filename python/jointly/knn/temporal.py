@@ -103,3 +103,82 @@ def o_information_rate(
     return _core.knn.o_information_rate(
         list(idxs), _f64_2d(data), int(k), int(lag), float(p)
     )
+
+
+def information_decay(
+    data: NDArray[np.floating],
+    lags: list[int] | tuple[int, ...] | NDArray[np.integer] | None = None,
+    k: int = 5,
+    target_idxs: tuple[int, ...] | None = None,
+    source_idxs: tuple[int, ...] | None = None,
+    mode: str = "node_to_system",
+    algorithm: int = 1,
+    p: float = np.inf,
+) -> NDArray[np.floating]:
+    """Lagged KSG mutual information decay curves I_i(lag) in nats."""
+    lag_list = list(range(1, 16)) if lags is None else [int(l) for l in lags]
+    return _core.impact.knn_information_decay(
+        _f64_2d(data),
+        lag_list,
+        int(k),
+        list(target_idxs) if target_idxs is not None else None,
+        list(source_idxs) if source_idxs is not None else None,
+        mode,
+        int(algorithm),
+        float(p),
+    )
+
+
+def information_impact(
+    data: NDArray[np.floating],
+    lags: list[int] | tuple[int, ...] | NDArray[np.integer] | None = None,
+    k: int = 5,
+    target_idxs: tuple[int, ...] | None = None,
+    source_idxs: tuple[int, ...] | None = None,
+    mode: str = "node_to_system",
+    model: str = "double_exp",
+    horizon: str = "infinite",
+    algorithm: int = 1,
+    p: float = np.inf,
+) -> dict:
+    """Information Impact (mu_i), Asymptotic Information (omega_i), and node roles
+    using non-parametric KSG mutual information (in nats).
+    """
+    lag_list = list(range(1, 16)) if lags is None else [int(l) for l in lags]
+    return _core.impact.knn_information_impact(
+        _f64_2d(data),
+        lag_list,
+        int(k),
+        list(target_idxs) if target_idxs is not None else None,
+        list(source_idxs) if source_idxs is not None else None,
+        mode,
+        model,
+        horizon,
+        int(algorithm),
+        float(p),
+    )
+
+
+def asymptotic_information(
+    data: NDArray[np.floating],
+    lags: list[int] | tuple[int, ...] | NDArray[np.integer] | None = None,
+    k: int = 5,
+    target_idxs: tuple[int, ...] | None = None,
+    source_idxs: tuple[int, ...] | None = None,
+    mode: str = "node_to_system",
+    model: str = "double_exp",
+    algorithm: int = 1,
+    p: float = np.inf,
+) -> NDArray[np.floating]:
+    """Asymptotic Information (omega_i = lim_{lag->inf} I_i(lag)) via KSG (in nats)."""
+    return information_impact(
+        data,
+        lags=lags,
+        k=k,
+        target_idxs=target_idxs,
+        source_idxs=source_idxs,
+        mode=mode,
+        model=model,
+        algorithm=algorithm,
+        p=p,
+    )["asymptotic"]

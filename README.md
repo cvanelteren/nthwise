@@ -1,22 +1,56 @@
-<img src="assets/logo.svg" alt="jointly logo" align="left" width="90" />
-
-# jointly
-
-Multivariate information theory in Rust with Python bindings.
-
-<br clear="left"/>
-
-`jointly` is a Rust reimplementation and extension of Thomas F. Varley's [`syntropy`](https://github.com/thosvarley/syntropy) library. It keeps the Python API conventions of `syntropy` and compiles the numerical core to native Rust with PyO3. It also completes the full 19 by 5 matrix of measures and estimators.
-
-Upstream `syntropy` implements 50 of the 95 cells in code (its README marks 57). `jointly` implements and tests all 95 cells across discrete, Gaussian, k-nearest-neighbor (KNN), neural, and mixed discrete-continuous estimators. The neural module uses a pure-Rust normalizing flow, so you do not need PyTorch or `nflows`.
-
-## Speedups over upstream syntropy
-
 <p align="center">
-  <img src="assets/benchmarks_speedup.png" alt="jointly vs upstream syntropy benchmark speedups" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner_dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/banner_light.svg" />
+    <img alt="jointly: High-speed multivariate information theory in Rust and Python" src="assets/banner_light.svg" width="680" />
+  </picture>
 </p>
 
-Every upstream measure matches Python `syntropy` to floating-point precision (maximum absolute difference `<= 2.6e-14` across all 13 benchmark tasks). On CPU, `jointly` runs `1.3x` to `311.4x` faster than upstream `syntropy`. Most tasks run `5x` to `54x` faster.
+<p align="center">
+  <a href="https://pepy.tech/project/jointly"><img src="https://static.pepy.tech/personalized-badge/jointly?period=total&units=international_system&left_color=black&right_color=orange&left_text=Downloads" alt="Downloads" /></a>
+  <a href="https://pypi.org/project/jointly/"><img src="https://img.shields.io/pypi/v/jointly?style=flat&color=53C334&logo=pypi&logoColor=white" alt="PyPI" /></a>
+  <a href="https://crates.io/crates/jointly"><img src="https://img.shields.io/crates/v/jointly?style=flat&color=C83E2B&logo=rust&logoColor=white" alt="crates.io" /></a>
+  <a href="#documentation"><img src="https://img.shields.io/badge/docs-WIP-E09419?style=flat&logo=readthedocs&logoColor=white" alt="Docs WIP" /></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.9+-3776AB?style=flat&logo=python&logoColor=white" alt="Python 3.9+" /></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.85+-C83E2B?style=flat&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
+  <a href="https://github.com/cvanelteren/jointly/pulls"><img src="https://img.shields.io/badge/PRs-welcome-f77f00?style=flat&logo=github" alt="PRs Welcome" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/cvanelteren/jointly.svg?style=flat&color=808080" alt="License: MIT" /></a>
+</p>
+
+`jointly` is a fast multivariate information theory library written in Rust with Python bindings. It estimates Shannon measures, higher-order interactions, partial information decompositions, and dynamical information flows from discrete, continuous, and mixed data.
+
+The library covers five estimator families in one unified API: discrete, Gaussian, k-nearest-neighbor (KNN), pure-Rust normalizing flow (neural), and mixed discrete-continuous. It compiles all numerical kernels to native Rust with Rayon parallelism. The neural backend trains normalizing flows in pure Rust and requires no PyTorch installation.
+
+## Benchmarks
+
+<p align="center">
+  <img src="assets/benchmarks_speedup.png" alt="jointly CPU speedups over dit and syntropy" width="100%" />
+</p>
+
+We benchmark `jointly` against [`dit`](https://github.com/dit/dit) (v2.4) and [`syntropy`](https://github.com/thosvarley/syntropy) on the same inputs and check every result for numerical agreement.
+
+- **vs. `dit` (discrete and PID):** `jointly` runs **32.5x to 490.1x faster** across 9 discrete and PID benchmarks. All closed-form measures match `dit` to `<= 7.77e-16` bits. Iterative proportional fitting (IPF) measures match to `<= 8.95e-8` bits.
+- **vs. `syntropy` (multi-estimator):** `jointly` runs **1.3x to 311.4x faster** across 13 discrete, Gaussian, KNN, and mixed benchmarks. Every benchmark matches to `<= 2.62e-14`.
+- **Network-scale pipelines:** Full 8-variable `ePID` (56 ordered pairs, 25,000 samples, ACIB compression) runs in **88.6 ms**. Discrete Information Impact on 10 variables (20,000 samples, 16 lags) runs in **72.8 ms**.
+
+<details>
+<summary>Full benchmark tables (dit and syntropy)</summary>
+
+### Comparison with `dit` (v2.4)
+
+| Task | jointly (ms) | dit (ms) | Speedup | Max abs diff |
+|---|---:|---:|---:|---:|
+| PID `I_pm` (3->1, 18 atoms) | 0.23 | 111.28 | 490.1x | `2.14e-16` |
+| Connected Info (4 vars, IPF) | 0.05 | 16.56 | 327.9x | `8.95e-08` |
+| PID `I_dep` (3 vars, IPF) | 0.04 | 13.28 | 313.3x | `5.75e-08` |
+| PID `I_sx` (3->1, 18 atoms) | 0.26 | 62.33 | 242.9x | `3.40e-16` |
+| PID `I_min` (3->1, 18 atoms) | 0.11 | 7.20 | 66.1x | `1.39e-17` |
+| PID `I_min` (4->1, 166 atoms) | 2.49 | 139.81 | 56.1x | `5.55e-17` |
+| PID `I_mmi` (4->1, 166 atoms) | 2.90 | 147.57 | 50.9x | `1.67e-16` |
+| O-Information (6 vars) | 0.15 | 5.41 | 36.9x | `0.00e+00` |
+| TSE Complexity (6 vars) | 0.32 | 10.25 | 32.5x | `7.77e-16` |
+
+### Comparison with `syntropy`
 
 | Estimator | Task | jointly (ms) | syntropy (ms) | Speedup | Max abs diff |
 |---|---|---:|---:|---:|---:|
@@ -34,117 +68,164 @@ Every upstream measure matches Python `syntropy` to floating-point precision (ma
 | Mixed | Mutual Info KNN (25k) | 16.80 | 89.27 | 5.3x | `2.62e-14` |
 | Gaussian | PED (4 vars x 10k) | 85.41 | 110.17 | 1.3x | `9.77e-15` |
 
-Run `python benchmarks/compare_bench.py` to regenerate `benchmarks/results.json`. Then run `python benchmarks/plot_benchmarks.py` with `ultraplot` to redraw the figure.
+Run `python benchmarks/compare_dit.py` and `python benchmarks/compare_bench.py` to regenerate the JSON tables. Run `python benchmarks/plot_benchmarks.py` with `ultraplot` to redraw the figure.
 
-## Measure matrix
+</details>
 
-`x` marks measures ported from upstream `syntropy`. `+` marks measures that `jointly` adds. All 95 cells have unit and integration tests.
+## Supported measures
+
+`jointly` implements all 105 cells across 21 measures and 5 estimator backends, plus dedicated modules for `ePID` (`jointly.epid`) and dynamical network flows (`jointly.impact`).
 
 | Measure | Discrete | Gaussian | KNN | Neural | Mixed |
 |---|:---:|:---:|:---:|:---:|:---:|
-| Entropy | x | x | x | x | x |
-| Conditional Entropy | x | x | + | x | x |
-| Mutual Information | x | x | x | x | x |
-| Conditional Mutual Information | x | x | x | x | + |
-| Kullback-Leibler Divergence | x | x | x | x | + |
-| Total Correlation | x | x | x | x | + |
-| Dual Total Correlation | x | x | x | + | + |
-| O-Information | x | x | x | + | + |
-| S-Information | x | x | x | + | + |
-| Co-Information | x | x | + | + | + |
-| TSE Complexity | x | x | + | + | + |
-| Partial Information Decomposition (PID) | x | x | + | + | + |
-| Partial Entropy Decomposition (PED) | x | x | + | + | + |
-| Generalized Information Decomposition (GID) | x | x | + | + | + |
-| Integrated Information Decomposition (PhiID) | x | x | + | + | + |
-| Information Rates (Temporal) | x | x | x / + | + | + |
-| Connected Information | x | + | + | + | + |
-| Alpha-Synergy Decomposition | x | + | + | + | + |
-| I_dep Decomposition | + | x | + | + | + |
+| Entropy | Yes | Yes | Yes | Yes | Yes |
+| Conditional Entropy | Yes | Yes | Yes | Yes | Yes |
+| Mutual Information | Yes | Yes | Yes | Yes | Yes |
+| Conditional Mutual Information | Yes | Yes | Yes | Yes | Yes |
+| Kullback-Leibler Divergence | Yes | Yes | Yes | Yes | Yes |
+| Total Correlation | Yes | Yes | Yes | Yes | Yes |
+| Dual Total Correlation | Yes | Yes | Yes | Yes | Yes |
+| O-Information | Yes | Yes | Yes | Yes | Yes |
+| S-Information | Yes | Yes | Yes | Yes | Yes |
+| Co-Information | Yes | Yes | Yes | Yes | Yes |
+| TSE Complexity | Yes | Yes | Yes | Yes | Yes |
+| Partial Information Decomposition (PID) | Yes | Yes | Yes | Yes | Yes |
+| Partial Entropy Decomposition (PED) | Yes | Yes | Yes | Yes | Yes |
+| Generalized Information Decomposition (GID) | Yes | Yes | Yes | Yes | Yes |
+| Integrated Information Decomposition (PhiID) | Yes | Yes | Yes | Yes | Yes |
+| Connected Information | Yes | Yes | Yes | Yes | Yes |
+| Alpha-Synergy Decomposition | Yes | Yes | Yes | Yes | Yes |
+| `I_dep` Decomposition | Yes | Yes | Yes | Yes | Yes |
+| Information Rates (Temporal) | Yes | Yes | Yes | Yes | Yes |
+| Information Impact ($\mu_i$) | Yes | Yes | Yes | Yes | Yes |
+| Asymptotic Information ($\omega_i$) | Yes | Yes | Yes | Yes | Yes |
 
-## Additions beyond syntropy
+### Dynamical information impact and asymptotic information (`jointly.impact`)
 
-Each estimator adds measures that upstream `syntropy` left out:
+`jointly.impact` implements the dynamical network measures of van Elteren, Quax, and Sloot (2022, 2024):
 
-1. Discrete adds exact `idep_partial_information_decomposition` on the 3-macro-variable dependency lattice. It computes the conditional-independence model analytically and fits the pairwise maximum-entropy model with iterative proportional fitting. On the binary AND gate, it matches James, Emenheiser, and Crutchfield (2018): `red = 0.0817`, `unq0 = unq1 = 0.2296`, and `syn = 0.2704` bits. Discrete also adds Lempel-Ziv dual total correlation, S-information, and O-information. The lattice module builds antichain lattices in code (up to `(4, 2)`) instead of shipping `.pickle` files.
-2. Gaussian adds `constrained_maximum_entropy_covariance` using Speed and Kiiveri iterative proportional scaling, plus `connected_information`. It also adds all five alpha-synergy functions: `alpha_synergistic_entropy`, `partial_entropy_spectra`, `partial_kullback_leibler_spectra`, `partial_total_correlation_spectra`, and `partial_information_spectra`.
-3. KNN adds shared-radius `conditional_entropy` and volume-bias-canceling `co_information`. For two variables, `co_information` matches KSG-1 mutual information to machine precision. For three variables, it matches KSG O-information. KNN also adds `description_complexity`, `tse_complexity`, `connected_information`, PED, PID (`mmi` and `ipm`), and PhiID (`mmi` and `ipm`). Its GID atoms sum to `kullback_leibler_divergence` exactly. It also includes `idep_partial_information_decomposition`, all five alpha-synergy spectra, and six delay-embedded KSG information rates.
-4. Neural uses a pure-Rust normalizing flow with data standardization, monotonic warps, MADE affine autoregressive layers, analytical reverse-mode gradients, and AdamW. It adds standalone DTC, S-information, O-information, Co-information, description complexity, TSE complexity, and connected information. It also adds PED, PID, GID, PhiID, `I_dep`, all five alpha-synergy spectra, and six conditional-flow information rates.
-5. Mixed fills all 16 open rows: CMI, chain-rule mixed KL divergence, multivariate MI, TSE complexity, and connected information. It also adds mixed PED, PID, GID, PhiID, `I_dep`, alpha-synergy, and mixed information rates. Every mixed measure supports `continuous_estimator` set to `"gaussian"`, `"knn"`, or `"neural"`.
+- **Information Impact ($\mu_i$):** Integrates transient lagged mutual information $I(s_i^\tau : S^{\tau + t}) - \omega_i$ over time with variable-projection double-exponential fitting.
+- **Asymptotic Information ($\omega_i$):** Extracts the long-time plateau $\lim_{t \to \infty} I(s_i^\tau : S^{\tau + t})$ that rises as a multistable network approaches a tipping point.
+- **Macrostate partitioning and node roles ($r_i$):** Computes conditional flows $I(s_i^\tau : S^{\tau + t} \mid \langle S^\tau \rangle)$ and classifies initiator versus stabilizer nodes with $r_i = \max_{\langle S \rangle} \mu^*(s_i \mid \langle S \rangle) - \max_{\langle S \rangle} \omega^*(s_i)$.
+- **Exact Markov propagation and interventional causal impact ($\Gamma$):** Evaluates exact matrix-vector transition flows, Panzeri-Treves bias correction, Hellinger distances, and nudged-versus-control KL decay curves.
 
-## Fixes relative to upstream syntropy
+### Scalable embedding-based PID (`jointly.epid`)
 
-When we compared `jointly` against upstream `syntropy`, we found and fixed three bugs in the upstream Python code:
+`jointly.epid` implements ePID by Hourican, Dignum, Quax, and Roy (2026):
 
-- `gaussian.total_correlation(cov, idxs)` called `covariance_to_correlation(cov)` instead of `covariance_to_correlation(cov_)`. That returned the full-matrix total correlation whenever `idxs` named a subset of a non-unit-diagonal covariance matrix.
-- `discrete.estimators.panzeri_treves_mutual_information` passed the original `idxs_x` and `idxs_y` after slicing `data`, rather than the local indices of the slice.
-- `neural.multivariate_mi` allocated output buffers with `data.shape[0]` instead of `eval_data.shape[0]`, which crashed whenever `data_test` had a different length.
+- **ACIB compression:** Uses a deterministic two-phase Agglomerative Conditional Information Bottleneck to compress the remainder $Z_{i \to k}$ into a compact proxy $E_{i \to k}$. It keeps relative CMI loss below a set tolerance.
+- **Tractable network-wide PID:** Runs two-source PID of $(X_i, E_{i \to k})$ about $X_k$ across all $p(p-1)$ directed edges in parallel with `mmi`, `imin`, `irr`, `ipm`, `isx`, or `idep` redundancy.
+- **Normalized effect sizes and validation:** Reports target-entropy atom shares, normalized CMI (`ncmi`), and the conservative multivariate lattice amalgamation rule for ground-truth benchmarking.
 
 ## Quick start
 
-Discrete distribution measures return bits (`log2`), as in `syntropy`. Finite-sample discrete estimators, Gaussian, KNN, neural, and mixed measures return nats (`ln`).
+Discrete distribution functions, `jointly.epid`, and discrete `jointly.impact` return bits (`log2`). Gaussian, KNN, neural, mixed, and finite-sample discrete estimator functions return nats (`ln`).
 
 ```python
 import numpy as np
 import jointly as jt
 from jointly.discrete.distributions import AND_DIST, XOR_DIST
 
-# 1. Discrete O-information and exact I_dep (bits)
+# 1. Higher-order interactions and exact PID (bits)
 _, omega = jt.discrete.o_information(XOR_DIST)
-idep_and = jt.discrete.idep_partial_information_decomposition(
-    inputs=((0,), (1,)), target=(2,), joint_distribution=AND_DIST
-)
-print(f"XOR O-info: {omega:.3f} bits")
-print("AND I_dep:", {k: round(v, 4) for k, v in idep_and.items()})
+_, pid_and = jt.discrete.partial_information_decomposition((0, 1), (2,), AND_DIST, "imin")
+idep_and = jt.discrete.idep_partial_information_decomposition(((0,), (1,)), (2,), AND_DIST)
+print(f"XOR O-info: {omega:.3f} bits | AND I_dep syn: {idep_and['syn']:.4f} bits")
 
-# 2. Gaussian connected information and alpha-synergy (nats)
+# 2. Gaussian, KNN, neural, and mixed estimators (nats)
 rng = np.random.default_rng(0)
 cov = np.array([[1.0, 0.6, 0.36], [0.6, 1.0, 0.6], [0.36, 0.6, 1.0]])
-data = rng.multivariate_normal(np.zeros(3), cov, size=5000).T
+data = rng.multivariate_normal(np.zeros(3), cov, size=4000).T
 ci = jt.gaussian.connected_information(cov)
-_, pes = jt.gaussian.partial_entropy_spectra(data, cov=cov)
-
-# 3. KNN Co-information and PID (nats)
-_, co = jt.knn.co_information(data, k=5)
-pid_knn = jt.knn.partial_information_decomposition(
-    (0, 1), (2,), data, k=5, redundancy_function="mmi"
-)
-
-# 4. Pure-Rust neural normalizing flow (no PyTorch needed)
+_, co_knn = jt.knn.co_information(data, k=5)
 _, mi_neural = jt.neural.mutual_information((0,), (1,), data.T)
 
-# 5. Mixed discrete-continuous higher-order synergy (nats)
-d0 = rng.integers(0, 2, size=5000)
-d1 = rng.integers(0, 2, size=5000)
-c = (3.0 * (d0 ^ d1) + 0.5 * rng.standard_normal(5000))[None, :]
-_, o_mixed = jt.mixed.o_information(
-    np.vstack([d0, d1]), c, continuous_estimator="knn", k=5
-)
+# 3. Information Impact, Asymptotic Information, and node roles (bits)
+n_steps = 8000
+fast = np.zeros(n_steps, dtype=np.int64)
+flips = rng.random(n_steps) > 0.85
+for t in range(1, n_steps):
+    fast[t] = fast[t - 1] ^ int(flips[t])
+slow = np.concatenate([np.zeros(n_steps // 2, dtype=np.int64), np.ones(n_steps // 2, dtype=np.int64)])
+imp = jt.discrete.information_impact(np.vstack([fast, slow]), lags=range(1, 20))
+print("Impact:", np.round(imp["impact"], 3), "Asymptotic:", np.round(imp["asymptotic"], 3))
+
+# 4. Scalable embedding-based PID (ePID with ACIB, bits)
+x0 = rng.integers(0, 2, size=4000, dtype=np.int64)
+x1 = rng.integers(0, 2, size=4000, dtype=np.int64)
+x2 = x0 ^ x1
+net = jt.epid.epid_network(np.vstack([x0, x1, x2, x1]), redundancy="mmi")
+print(f"ePID synergy (0 -> 2): {net['synergistic'][0, 2]:.3f} bits")
 ```
+
+## Documentation
+
+Full API documentation and tutorials are a work in progress (WIP). A one-page technical overview and benchmark summary lives in [paper/paper.md](paper/paper.md).
 
 ## Installation and testing
 
-Install a Rust toolchain (1.85+) and `maturin` to build from source.
+Install Rust (1.85+) and `maturin` to build from source. We plan to publish prebuilt PyPI wheels with the `v0.1.0` release.
 
 ```bash
-# Build and install the Python package in release mode
+# Build and install in release mode
 maturin develop --release
 
-# Run Rust unit tests (16 tests)
+# Run Rust unit tests (21 tests)
 cargo test --release
 
-# Run head-to-head comparison and full 19x5 matrix tests (28 tests)
+# Run analytical, ePID, Information Impact, and reference comparison tests (60+ tests)
 python -m pytest tests/ -v
 ```
 
-`jointly` also passes all 201 non-PyTorch tests from the upstream `syntropy` test suite.
+`jointly` passes 21 Rust tests, 60 Python verification tests, exact head-to-head checks against `dit` v2.4, and all 201 non-PyTorch tests from the `syntropy` suite.
 
-## Credits and citation
+## References and citation
 
-`jointly` builds on the API design, test fixtures, and conventions of [`thosvarley/syntropy`](https://github.com/thosvarley/syntropy) by Thomas F. Varley. If you use `jointly` in published work, cite `syntropy` as well:
+A Zenodo release and DOI for `jointly` will follow with `v0.1.0` (draft note in [paper/paper.md](paper/paper.md)).
+
+`jointly` implements methods from the following publications and builds on API conventions from [`syntropy`](https://github.com/thosvarley/syntropy) and [`dit`](https://github.com/dit/dit). Cite the relevant papers when you use these measures:
 
 ```bibtex
-@software{syntropy,
+@article{vanelteren2022dynamic,
+  author = {van Elteren, Casper and Quax, Rick and Sloot, Peter M. A.},
+  title = {Dynamic importance of network nodes is poorly predicted by static structural features},
+  journal = {Physica A: Statistical Mechanics and its Applications},
+  volume = {593},
+  pages = {126889},
+  year = {2022},
+  doi = {10.1016/j.physa.2022.126889},
+}
+
+@article{vanelteren2024cascades,
+  author = {van Elteren, Casper and Quax, Rick and Sloot, Peter M. A.},
+  title = {Cascades Towards Noise-Induced Transitions on Networks Revealed Using Information Flows},
+  journal = {Entropy},
+  volume = {26},
+  number = {12},
+  pages = {1050},
+  year = {2024},
+  doi = {10.3390/e26121050},
+}
+
+@article{hourican2026epid,
+  author = {Hourican, Cillian and Dignum, Eric and Quax, Rick and Roy, Debraj},
+  title = {Scalable partial information decomposition for symptom networks via supervised embeddings},
+  journal = {arXiv preprint arXiv:2609.13203},
+  year = {2026},
+}
+
+@article{james2018dit,
+  author = {James, Ryan G. and Ellison, Christopher J. and Crutchfield, James P.},
+  title = {dit: a Python package for discrete information theory},
+  journal = {Journal of Open Source Software},
+  volume = {3},
+  number = {25},
+  pages = {738},
+  year = {2018},
+  doi = {10.21105/joss.00738},
+}
+
+@software{varley_syntropy,
   author = {Varley, Thomas F.},
   title = {Syntropy: Multivariate Information Theory for Python},
   url = {https://github.com/thosvarley/syntropy},

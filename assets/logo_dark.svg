@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <!-- jointly Redundancy Lattice — Forge palette (Dark theme, high-contrast transparent background) -->
+  <g stroke-linecap="butt" stroke-linejoin="miter">
+    <!-- Connecting diagonal bars in warm alabaster for >14:1 contrast on dark backgrounds -->
+    <line x1="208" y1="167" x2="170" y2="207" stroke="#F4EAE2" stroke-width="20"/>
+    <line x1="304" y1="167" x2="342" y2="207" stroke="#F4EAE2" stroke-width="20"/>
+    <line x1="170" y1="305" x2="208" y2="345" stroke="#F4EAE2" stroke-width="20"/>
+    <line x1="342" y1="305" x2="304" y2="345" stroke="#F4EAE2" stroke-width="20"/>
+
+    <!-- Top apex: Synergy {0,1} (Luminous forge vermilion + bright coral halo) -->
+    <polygon points="256,54 310,85 310,147 256,178 202,147 202,85" fill="none" stroke="#FF785A" stroke-width="7"/>
+    <polygon points="256,70 296,93 296,139 256,162 216,139 216,93" fill="#EF583D"/>
+
+    <!-- Left middle: Unique {0} (Warm alabaster hollow ring) -->
+    <polygon points="124,208 166,232 166,280 124,304 82,280 82,232" fill="none" stroke="#F4EAE2" stroke-width="19"/>
+
+    <!-- Right middle: Unique {1} (Warm alabaster hollow ring) -->
+    <polygon points="388,208 430,232 430,280 388,304 346,280 346,232" fill="none" stroke="#F4EAE2" stroke-width="19"/>
+
+    <!-- Bottom base: Redundancy {0}{1} (Molten saffron gold) -->
+    <polygon points="256,340 304,368 304,424 256,452 208,424 208,368" fill="#F6B93B" stroke="#FFD678" stroke-width="4"/>
+  </g>
+</svg>

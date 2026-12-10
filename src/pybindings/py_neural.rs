@@ -117,7 +117,7 @@ impl PyNormalizingFlow {
     }
 }
 
-fn parse_flow_cfg(d: Option<&Bound<'_, PyDict>>) -> PyResult<FlowConfig> {
+pub(crate) fn parse_flow_cfg(d: Option<&Bound<'_, PyDict>>) -> PyResult<FlowConfig> {
     let mut cfg = FlowConfig::default();
     if let Some(dict) = d {
         if let Some(v) = dict.get_item("num_layers")? {
@@ -136,7 +136,7 @@ fn parse_flow_cfg(d: Option<&Bound<'_, PyDict>>) -> PyResult<FlowConfig> {
     Ok(cfg)
 }
 
-fn parse_train_cfg(d: Option<&Bound<'_, PyDict>>, verbose: bool) -> PyResult<TrainConfig> {
+pub(crate) fn parse_train_cfg(d: Option<&Bound<'_, PyDict>>, verbose: bool) -> PyResult<TrainConfig> {
     let mut cfg = TrainConfig::default();
     cfg.verbose = verbose;
     if let Some(dict) = d {

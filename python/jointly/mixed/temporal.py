@@ -126,3 +126,84 @@ def o_information_rate(
         continuous_estimator,
         int(k),
     )
+
+
+def information_decay(
+    discrete_vars: NDArray[np.integer],
+    continuous_vars: NDArray[np.floating],
+    lags: list[int] | tuple[int, ...] | NDArray[np.integer] | None = None,
+    target_idxs: tuple[int, ...] | None = None,
+    source_idxs: tuple[int, ...] | None = None,
+    mode: str = "node_to_system",
+    continuous_estimator: str = "gaussian",
+    k: int = 5,
+) -> NDArray[np.floating]:
+    """Lagged mixed discrete-continuous mutual information decay curves (in nats)."""
+    d, c = _check_mixed(discrete_vars, continuous_vars, continuous_estimator)
+    lag_list = list(range(1, 16)) if lags is None else [int(l) for l in lags]
+    return _core.impact.mixed_information_decay(
+        d,
+        c,
+        lag_list,
+        list(target_idxs) if target_idxs is not None else None,
+        list(source_idxs) if source_idxs is not None else None,
+        mode,
+        continuous_estimator,
+        int(k),
+    )
+
+
+def information_impact(
+    discrete_vars: NDArray[np.integer],
+    continuous_vars: NDArray[np.floating],
+    lags: list[int] | tuple[int, ...] | NDArray[np.integer] | None = None,
+    target_idxs: tuple[int, ...] | None = None,
+    source_idxs: tuple[int, ...] | None = None,
+    mode: str = "node_to_system",
+    model: str = "double_exp",
+    horizon: str = "infinite",
+    continuous_estimator: str = "gaussian",
+    k: int = 5,
+) -> dict:
+    """Information Impact (mu_i), Asymptotic Information (omega_i), and node roles
+    for mixed discrete-continuous time-series (in nats).
+    """
+    d, c = _check_mixed(discrete_vars, continuous_vars, continuous_estimator)
+    lag_list = list(range(1, 16)) if lags is None else [int(l) for l in lags]
+    return _core.impact.mixed_information_impact(
+        d,
+        c,
+        lag_list,
+        list(target_idxs) if target_idxs is not None else None,
+        list(source_idxs) if source_idxs is not None else None,
+        mode,
+        model,
+        horizon,
+        continuous_estimator,
+        int(k),
+    )
+
+
+def asymptotic_information(
+    discrete_vars: NDArray[np.integer],
+    continuous_vars: NDArray[np.floating],
+    lags: list[int] | tuple[int, ...] | NDArray[np.integer] | None = None,
+    target_idxs: tuple[int, ...] | None = None,
+    source_idxs: tuple[int, ...] | None = None,
+    mode: str = "node_to_system",
+    model: str = "double_exp",
+    continuous_estimator: str = "gaussian",
+    k: int = 5,
+) -> NDArray[np.floating]:
+    """Asymptotic Information (omega_i) for mixed discrete-continuous time-series (in nats)."""
+    return information_impact(
+        discrete_vars,
+        continuous_vars,
+        lags=lags,
+        target_idxs=target_idxs,
+        source_idxs=source_idxs,
+        mode=mode,
+        model=model,
+        continuous_estimator=continuous_estimator,
+        k=k,
+    )["asymptotic"]

@@ -1,6 +1,6 @@
 """
 Side-by-side accuracy and speed comparison between `dit` (James, Ellison &
-Crutchfield 2018, JOSS) and Rust-backed `jointly` on discrete multivariate
+Crutchfield 2018, JOSS) and Rust-backed `nthwise` on discrete multivariate
 information theory and Partial Information Decomposition (PID).
 
 Saves structured JSON results to `benchmarks/results_dit.json` for plotting
@@ -22,8 +22,8 @@ import dit.multivariate as dm
 import dit.pid as dpid
 from dit.profiles import ConnectedInformations as DitConnectedInformations
 
-import jointly as jt
-import jointly.discrete.distributions as dd
+import nthwise as jt
+import nthwise.discrete.distributions as dd
 
 
 def to_dit_dist(dist: dict[tuple[int, ...], float]) -> dit.Distribution:
@@ -159,7 +159,7 @@ def main():
 
     rows = []
     print(
-        f"{'Baseline':<10} | {'Benchmark':<30} | {'jointly (ms)':>12} | {'dit (ms)':>10} | {'Speedup':>9} | {'Max Diff':>10}"
+        f"{'Baseline':<10} | {'Benchmark':<30} | {'nthwise (ms)':>12} | {'dit (ms)':>10} | {'Speedup':>9} | {'Max Diff':>10}"
     )
     print("-" * 98)
     for group, name, fn_rs, fn_dit, reps in cases:

@@ -1,5 +1,5 @@
 {
-  "title": "jointly: High-Speed Multivariate Information Theory in Rust and Python",
+  "title": "nthwise: High-Speed Multivariate Information Theory in Rust and Python",
   "description": "Fast multivariate information theory in Rust with Python bindings across discrete, Gaussian, KNN, pure-Rust normalizing flow, and mixed estimators, including Partial Information Decomposition (PID/PED/GID/PhiID/I_dep/ePID) and dynamical Information Impact / Asymptotic Information.",
   "upload_type": "software",
   "license": "MIT",
@@ -24,7 +24,7 @@
   ],
   "related_identifiers": [
     {
-      "identifier": "https://github.com/cvanelteren/jointly",
+      "identifier": "https://github.com/cvanelteren/nthwise",
       "relation": "isSupplementTo",
       "scheme": "url"
     }

@@ -1,0 +1,64 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import NotebookCell from '../../components/NotebookCell.astro';
+import ApiCard from '../../components/ApiCard.astro';
+import { API_ENTRIES } from '../../data/apiReference';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
+const entries = API_ENTRIES.filter((e) => e.module === 'gaussian');
+
+const cell1Code = `import numpy as np
+import nthwise as nw
+
+# Three-variable Gaussian Markov chain X0 - X1 - X2
+cov = np.array([
+    [1.0,  0.7,  0.49],
+    [0.7,  1.0,  0.7 ],
+    [0.49, 0.7,  1.0 ],
+])
+
+h  = nw.gaussian.differential_entropy(cov)
+tc = nw.gaussian.total_correlation(cov)
+oi = nw.gaussian.o_information(cov)
+ci = nw.gaussian.connected_information(cov)
+print(f"H = {h:.4f} nats | TC = {tc:.4f} | O-info = {oi:.4f}")
+print("Connected Info (Markov chain):", [round(x, 6) for x in ci])`;
+
+const cell1Out = `H = 3.5835 nats | TC = 0.6733 | O-info = 0.1373
+Connected Info (Markov chain): [0.673345, 0.0]`;
+
+const cell2Code = `# Pointwise and average alpha-synergy partial entropy spectrum
+rng = np.random.default_rng(42)
+X = rng.multivariate_normal(np.zeros(3), cov, size=4000).T  # shape (d, n_samples)
+
+_, spectrum = nw.gaussian.partial_entropy_spectra(X, cov=cov)
+print("Partial entropy spectrum:", [round(float(x), 4) for x in spectrum])`;
+
+const cell2Out = `Partial entropy spectrum: [0.6103, 1.1719, 1.8162]`;
+---
+
+<Layout title="Multivariate Gaussian" showSidebar={true} currentPath="/tutorials/gaussian">
+  <p class="section-kicker">02 · nthwise.gaussian · nats</p>
+  <h1>Multivariate Gaussian</h1>
+  <p class="lead">
+    Closed-form covariance estimators, Speed-Kiiveri IPS connected information, Kay-Ince Gaussian
+    I_dep, alpha-synergy spectra, and Welch CSD information rates.
+  </p>
+
+  <div class="note-box">
+    <strong>Convention:</strong> Closed-form functions take a covariance matrix cov of shape (d, d).
+    Sample-based local and spectral functions take data of shape (d, n_samples). All outputs are in nats.
+  </div>
+
+  <NotebookCell index={1} title="Closed-form entropy, O-information, and IPS connected information" code={cell1Code} output={cell1Out} />
+  <NotebookCell index={2} title="Alpha-synergy partial entropy spectrum" code={cell2Code} output={cell2Out} />
+
+  <h2>API lookup</h2>
+  {entries.map((entry) => <ApiCard entry={entry} />)}
+
+  <div class="pager">
+    <a href={href('/tutorials/discrete')}>Previous: Discrete distributions</a>
+    <a href={href('/tutorials/knn')}>Next: Nearest neighbors</a>
+  </div>
+</Layout>

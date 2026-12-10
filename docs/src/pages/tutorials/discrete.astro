@@ -1,0 +1,71 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import NotebookCell from '../../components/NotebookCell.astro';
+import ApiCard from '../../components/ApiCard.astro';
+import { API_ENTRIES } from '../../data/apiReference';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
+const entries = API_ENTRIES.filter((e) => e.module === 'discrete');
+
+const cell1Code = `import nthwise as nw
+
+xor_dist = {(0, 0, 0): 0.25, (0, 1, 1): 0.25, (1, 0, 1): 0.25, (1, 1, 0): 0.25}
+gb_dist  = {(0, 0, 0): 0.5,  (1, 1, 1): 0.5}
+
+_, o_xor = nw.discrete.o_information(xor_dist)
+_, o_gb  = nw.discrete.o_information(gb_dist)
+print(f"O-info (XOR):       {o_xor:+.4f} bits")
+print(f"O-info (Giant Bit): {o_gb:+.4f} bits")`;
+
+const cell1Out = `O-info (XOR):       -1.0000 bits
+O-info (Giant Bit): +1.0000 bits`;
+
+const cell2Code = `and_dist = {(0, 0, 0): 0.25, (0, 1, 0): 0.25, (1, 0, 0): 0.25, (1, 1, 1): 0.25}
+
+# Exact Williams-Beer I_min PID and James-Emenheiser-Crutchfield I_dep PID
+_, pid_imin = nw.discrete.partial_information_decomposition(
+    (0, 1), (2,), and_dist, redundancy_function="imin"
+)
+pid_idep = nw.discrete.idep_partial_information_decomposition(
+    ((0,), (1,)), (2,), and_dist
+)
+print("AND PID (I_min):", {k: round(v, 4) for k, v in sorted(pid_imin.items())})
+print("AND PID (I_dep):", {k: round(v, 4) for k, v in pid_idep.items()})`;
+
+const cell2Out = `AND PID (I_min): {((0,),): 0.0, ((0,), (1,)): 0.3113, ((0, 1),): 0.5, ((1,),): 0.0}
+AND PID (I_dep): {'unq0': 0.2296, 'unq1': 0.2296, 'red': 0.0817, 'syn': 0.2704}`;
+
+const cell3Code = `# Schneidman k-th order connected information in Rust IPF
+ci_and = nw.discrete.connected_information(and_dist)
+print("AND Connected Info:", [round(x, 4) for x in ci_and])`;
+
+const cell3Out = `AND Connected Info: [0.8093, 0.002]`;
+---
+
+<Layout title="Discrete distributions and PID" showSidebar={true} currentPath="/tutorials/discrete">
+  <p class="section-kicker">01 · nthwise.discrete · bits</p>
+  <h1>Discrete distributions and PID</h1>
+  <p class="lead">
+    Exact Shannon measures, higher-order summaries, antichain lattice decompositions (PID, PED, GID,
+    PhiID, and I_dep), IPF connected information, and Lempel-Ziv rates for discrete variables.
+  </p>
+
+  <div class="note-box">
+    <strong>Convention:</strong> Pass a joint distribution as a Python dict that maps state tuples
+    (x0, x1, ..., xd) to probabilities. Functions return values in bits (base-2 logarithm), usually
+    as a pair (pointwise_dict, average_float).
+  </div>
+
+  <NotebookCell index={1} title="Synergy and redundancy with O-information" code={cell1Code} output={cell1Out} />
+  <NotebookCell index={2} title="Partial information decomposition with I_min and I_dep" code={cell2Code} output={cell2Out} />
+  <NotebookCell index={3} title="Connected information with Rust IPF" code={cell3Code} output={cell3Out} />
+
+  <h2>API lookup</h2>
+  {entries.map((entry) => <ApiCard entry={entry} />)}
+
+  <div class="pager">
+    <a href={href('/tutorials')}>Back to tutorials</a>
+    <a href={href('/tutorials/gaussian')}>Next: Multivariate Gaussian</a>
+  </div>
+</Layout>

@@ -1,0 +1,28 @@
+---
+import type { ApiEntry } from '../data/apiReference';
+
+interface Props {
+  entry: ApiEntry;
+}
+
+const { entry } = Astro.props;
+---
+
+<article
+  class="api-entry"
+  id={entry.id}
+  data-module={entry.module}
+  data-search={`${entry.module} ${entry.name} ${entry.signature} ${entry.summary}`.toLowerCase()}
+>
+  <div class="api-top">
+    <span class="api-sig">{entry.signature}</span>
+    <div class="api-tags">
+      nthwise.{entry.module} · <span>{entry.units}</span>
+    </div>
+  </div>
+  <p class="api-desc">{entry.summary}</p>
+  <div class="api-meta">
+    <div><strong>Parameters:</strong> {entry.params}</div>
+    <div><strong>Returns:</strong> {entry.returns}</div>
+  </div>
+</article>

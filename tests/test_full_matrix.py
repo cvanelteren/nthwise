@@ -35,12 +35,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-import jointly.discrete as disc
-from jointly.discrete import distributions as ddist
-import jointly.gaussian as gauss
-import jointly.knn as knn
-import jointly.neural as neural
-import jointly.mixed as mixed
+import nthwise.discrete as disc
+from nthwise.discrete import distributions as ddist
+import nthwise.gaussian as gauss
+import nthwise.knn as knn
+import nthwise.neural as neural
+import nthwise.mixed as mixed
 
 
 def _equicorr(n: int, rho: float) -> np.ndarray:

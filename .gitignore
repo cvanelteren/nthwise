@@ -14,3 +14,8 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+
+# Astro documentation site
+docs/node_modules/
+docs/dist/
+docs/.astro/

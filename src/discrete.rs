@@ -889,7 +889,7 @@ pub fn partial_entropy_decomposition(
     let n = dist.n_vars;
     if !(2..=4).contains(&n) {
         return Err(
-            "Currently, jointly only supports PEDs on 2, 3, and 4-dimensional distributions."
+            "Currently, nthwise only supports PEDs on 2, 3, and 4-dimensional distributions."
                 .into(),
         );
     }
@@ -1015,7 +1015,7 @@ pub fn partial_information_decomposition(
     }
     let num_inputs = inputs.len();
     if !(2..=4).contains(&num_inputs) {
-        return Err("Currently, jointly only supports PIDs on 2, 3, and 4 inputs.".into());
+        return Err("Currently, nthwise only supports PIDs on 2, 3, and 4 inputs.".into());
     }
 
     let lattice = build_single_lattice(num_inputs)?;
@@ -1087,10 +1087,10 @@ pub fn integrated_information_decomposition(
     let num_inputs = inputs.len();
     let num_target = target.len();
     if !(2..=4).contains(&num_inputs) {
-        return Err("Currently, jointly only supports Phi-IDs on 2, 3, and 4 inputs.".into());
+        return Err("Currently, nthwise only supports Phi-IDs on 2, 3, and 4 inputs.".into());
     }
     if !(2..=3).contains(&num_target) {
-        return Err("Currently, jointly only supports Phi-IDs on 2 and 3 targets.".into());
+        return Err("Currently, nthwise only supports Phi-IDs on 2 and 3 targets.".into());
     }
 
     let l1 = build_single_lattice(num_inputs)?;

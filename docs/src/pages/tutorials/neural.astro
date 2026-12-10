@@ -1,0 +1,63 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import NotebookCell from '../../components/NotebookCell.astro';
+import ApiCard from '../../components/ApiCard.astro';
+import { API_ENTRIES } from '../../data/apiReference';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
+const entries = API_ENTRIES.filter((e) => e.module === 'neural');
+
+const cell1Code = `import numpy as np
+import nthwise as nw
+
+rng = np.random.default_rng(7)
+cov2 = np.array([[1.0, 0.7], [0.7, 1.0]])
+X = rng.multivariate_normal(np.zeros(2), cov2, size=3000)  # shape (n_samples, d)
+
+flow_kw  = {"num_layers": 2, "hidden_features": 24, "seed": 0}
+train_kw = {"num_epochs": 60, "batch_size": 256, "lr": 0.01}
+
+_, h_nn, _ = nw.neural.differential_entropy((0, 1), X, flow_kwargs=flow_kw, train_kwargs=train_kw)
+_, mi_nn   = nw.neural.mutual_information((0,), (1,), X, flow_kwargs=flow_kw, train_kwargs=train_kw)
+
+print(f"Neural H(0, 1):  {h_nn:.4f} nats (analytic: {nw.gaussian.differential_entropy(cov2):.4f})")
+print(f"Neural MI(0; 1): {mi_nn:.4f} nats (analytic: {nw.gaussian.mutual_information((0,), (1,), cov2):.4f})")`;
+
+const cell1Out = `Neural H(0, 1):  2.4933 nats (analytic: 2.5012)
+Neural MI(0; 1): 0.3299 nats (analytic: 0.3367)`;
+
+const cell2Code = `# Higher-order O-information with normalizing flows
+cov3 = np.array([[1.0, 0.7, 0.49], [0.7, 1.0, 0.7], [0.49, 0.7, 1.0]])
+X3 = rng.multivariate_normal(np.zeros(3), cov3, size=3000)
+
+_, oi_nn = nw.neural.o_information((0, 1, 2), X3, flow_kwargs=flow_kw, train_kwargs=train_kw)
+print(f"Neural O-info: {oi_nn:.4f} nats (analytic: {nw.gaussian.o_information(cov3):.4f})")`;
+
+const cell2Out = `Neural O-info: 0.1345 nats (analytic: 0.1373)`;
+---
+
+<Layout title="Normalizing flows" showSidebar={true} currentPath="/tutorials/neural">
+  <p class="section-kicker">04 · nthwise.neural · nats</p>
+  <h1>Normalizing flows</h1>
+  <p class="lead">
+    Masked affine autoregressive normalizing flows (MADE) implemented directly in Rust with analytical
+    reverse-mode gradients and AdamW. This backend runs without PyTorch or JAX.
+  </p>
+
+  <div class="note-box">
+    <strong>Shape convention:</strong> Unlike gaussian and knn, nthwise.neural expects row-major data
+    with shape (n_samples, n_features). Variable index tuples come first.
+  </div>
+
+  <NotebookCell index={1} title="Joint entropy and mutual information" code={cell1Code} output={cell1Out} />
+  <NotebookCell index={2} title="Higher-order O-information" code={cell2Code} output={cell2Out} />
+
+  <h2>API lookup</h2>
+  {entries.map((entry) => <ApiCard entry={entry} />)}
+
+  <div class="pager">
+    <a href={href('/tutorials/knn')}>Previous: Nearest neighbors</a>
+    <a href={href('/tutorials/mixed')}>Next: Mixed variables</a>
+  </div>
+</Layout>

@@ -723,7 +723,7 @@ pub fn partial_information_decomposition(
     }
     let num_inputs = inputs.len();
     if !(2..=4).contains(&num_inputs) {
-        return Err("Currently, jointly only supports PIDs on 2, 3, and 4 inputs.".into());
+        return Err("Currently, nthwise only supports PIDs on 2, 3, and 4 inputs.".into());
     }
     let lattice = build_single_lattice(num_inputs)?;
 

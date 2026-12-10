@@ -1,0 +1,152 @@
+---
+import '../styles/global.css';
+
+interface Props {
+  title: string;
+  description?: string;
+  showSidebar?: boolean;
+  fullBleed?: boolean;
+  currentPath?: string;
+}
+
+const {
+  title,
+  description = 'nthwise: multivariate information theory in Rust with Python bindings.',
+  showSidebar = false,
+  fullBleed = false,
+  currentPath = '',
+} = Astro.props;
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
+
+const tutorialLinks = [
+  { path: '/tutorials', label: 'Overview' },
+  { path: '/tutorials/discrete', label: '01 · Discrete and PID' },
+  { path: '/tutorials/gaussian', label: '02 · Gaussian' },
+  { path: '/tutorials/knn', label: '03 · Nearest neighbors' },
+  { path: '/tutorials/neural', label: '04 · Normalizing flows' },
+  { path: '/tutorials/mixed', label: '05 · Mixed variables' },
+  { path: '/tutorials/impact', label: '06 · Information impact' },
+  { path: '/tutorials/epid', label: '07 · Scalable ePID' },
+];
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title} · nthwise</title>
+    <meta name="description" content={description} />
+    <link rel="icon" type="image/svg+xml" href={href('/favicon.svg')} />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <script is:inline>
+      (() => {
+        const stored = localStorage.getItem('nthwise-theme');
+        const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+        const theme = stored || (prefersDark ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', theme);
+      })();
+    </script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand-link" href={href('/')}>
+          <img class="logo-light" src={href('/logo-light.svg')} alt="nthwise mark" />
+          <img class="logo-dark" src={href('/logo-dark.svg')} alt="nthwise mark" />
+          <span>nthwise</span>
+        </a>
+        <nav class="nav-links" aria-label="Primary navigation">
+          <a href={href('/#speedups')}>Speedups</a>
+          <a href={href('/tutorials')} class={currentPath.startsWith('/tutorials') ? 'active' : ''}>Tutorials</a>
+          <a href={href('/api')} class={currentPath === '/api' ? 'active' : ''}>API</a>
+          <a href="https://github.com/cvanelteren/nthwise" target="_blank" rel="noreferrer">GitHub</a>
+          <button id="theme-toggle" class="theme-btn" type="button" aria-label="Switch color theme">Dark</button>
+        </nav>
+      </div>
+    </header>
+
+    {fullBleed ? (
+      <main>
+        <slot />
+      </main>
+    ) : (
+      <main class="docs-shell">
+        {showSidebar ? (
+          <div class="docs-grid">
+            <aside class="sidebar">
+              <h4>Tutorials</h4>
+              <ul>
+                {tutorialLinks.map((item) => (
+                  <li>
+                    <a href={href(item.path)} class={currentPath === item.path ? 'active' : ''}>
+                      {item.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+              <h4>Reference</h4>
+              <ul>
+                <li>
+                  <a href={href('/api')} class={currentPath === '/api' ? 'active' : ''}>
+                    API lookup
+                  </a>
+                </li>
+                <li>
+                  <a href="https://github.com/cvanelteren/nthwise/blob/main/paper/paper.md" target="_blank" rel="noreferrer">
+                    Technical note
+                  </a>
+                </li>
+              </ul>
+            </aside>
+            <div class="docs-body">
+              <slot />
+            </div>
+          </div>
+        ) : (
+          <slot />
+        )}
+      </main>
+    )}
+
+    <footer class="site-footer">
+      nthwise · Multivariate information theory in Rust and Python · MIT License ·{' '}
+      <a href="https://github.com/cvanelteren/nthwise">GitHub</a>
+    </footer>
+
+    <script is:inline>
+      const btn = document.getElementById('theme-toggle');
+      const syncLabel = () => {
+        const cur = document.documentElement.getAttribute('data-theme') || 'light';
+        if (btn) btn.textContent = cur === 'dark' ? 'Light' : 'Dark';
+      };
+      syncLabel();
+      btn?.addEventListener('click', () => {
+        const cur = document.documentElement.getAttribute('data-theme') || 'light';
+        const next = cur === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        localStorage.setItem('nthwise-theme', next);
+        syncLabel();
+      });
+
+      document.querySelectorAll('.nb-copy').forEach((copyBtn) => {
+        copyBtn.addEventListener('click', async () => {
+          const code = copyBtn.getAttribute('data-code') || '';
+          try {
+            await navigator.clipboard.writeText(code);
+            const orig = copyBtn.textContent;
+            copyBtn.textContent = 'Copied';
+            setTimeout(() => { copyBtn.textContent = orig; }, 1400);
+          } catch {}
+        });
+      });
+    </script>
+  </body>
+</html>

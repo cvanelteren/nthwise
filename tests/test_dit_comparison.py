@@ -1,5 +1,5 @@
 """
-Head-to-head correctness verification of `jointly` against `dit` (James, Ellison &
+Head-to-head correctness verification of `nthwise` against `dit` (James, Ellison &
 Crutchfield 2018) across multivariate information measures, connected information,
 and Partial Information Decomposition (I_min, I_mmi, I_pm, I_sx, I_dep).
 
@@ -8,8 +8,8 @@ Skips automatically if `dit` is not installed in the active Python environment.
 
 import numpy as np
 import pytest
-import jointly as jt
-import jointly.discrete.distributions as dd
+import nthwise as jt
+import nthwise.discrete.distributions as dd
 
 dit = pytest.importorskip("dit")
 import dit.multivariate as dm

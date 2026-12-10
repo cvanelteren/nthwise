@@ -1,0 +1,81 @@
+---
+import Layout from '../layouts/Layout.astro';
+import ApiCard from '../components/ApiCard.astro';
+import { API_ENTRIES, MODULE_META } from '../data/apiReference';
+
+const modules = Object.keys(MODULE_META) as (keyof typeof MODULE_META)[];
+---
+
+<Layout title="API reference" showSidebar={true} currentPath="/api">
+  <p class="section-kicker">Reference</p>
+  <h1>API lookup</h1>
+  <p class="lead">
+    Filter functions across all seven nthwise submodules by name, keyword, or backend.
+    Discrete functions and ePID return bits. Continuous backends return nats.
+  </p>
+
+  <div class="search-bar">
+    <input
+      id="api-search"
+      class="search-input"
+      type="search"
+      placeholder="Filter by function or measure (for example: o_information, idep, epid_network, markov)"
+      aria-label="Filter API entries"
+    />
+  </div>
+
+  <div class="filter-tabs" role="group" aria-label="Filter by module">
+    <button class="tab-btn active" type="button" data-filter="all">All ({API_ENTRIES.length})</button>
+    {modules.map((mod) => {
+      const count = API_ENTRIES.filter((e) => e.module === mod).length;
+      return (
+        <button class="tab-btn" type="button" data-filter={mod}>
+          nthwise.{mod} ({count})
+        </button>
+      );
+    })}
+  </div>
+
+  <div id="api-count" class="result-count">Showing {API_ENTRIES.length} of {API_ENTRIES.length} entries</div>
+
+  <div id="api-list">
+    {API_ENTRIES.map((entry) => (
+      <ApiCard entry={entry} />
+    ))}
+  </div>
+
+  <script is:inline>
+    const input = document.getElementById('api-search');
+    const tabs = document.querySelectorAll('.tab-btn');
+    const cards = document.querySelectorAll('#api-list .api-entry');
+    const counter = document.getElementById('api-count');
+    let activeMod = 'all';
+
+    const applyFilter = () => {
+      const q = (input?.value || '').trim().toLowerCase();
+      let shown = 0;
+      cards.forEach((card) => {
+        const mod = card.getAttribute('data-module');
+        const hay = card.getAttribute('data-search') || '';
+        const matchMod = activeMod === 'all' || mod === activeMod;
+        const matchText = !q || hay.includes(q);
+        const visible = matchMod && matchText;
+        card.style.display = visible ? '' : 'none';
+        if (visible) shown += 1;
+      });
+      if (counter) {
+        counter.textContent = `Showing ${shown} of ${cards.length} entries`;
+      }
+    };
+
+    input?.addEventListener('input', applyFilter);
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        tabs.forEach((t) => t.classList.remove('active'));
+        tab.classList.add('active');
+        activeMod = tab.getAttribute('data-filter') || 'all';
+        applyFilter();
+      });
+    });
+  </script>
+</Layout>

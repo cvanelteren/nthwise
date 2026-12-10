@@ -1,0 +1,76 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import NotebookCell from '../../components/NotebookCell.astro';
+import ApiCard from '../../components/ApiCard.astro';
+import { API_ENTRIES } from '../../data/apiReference';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
+const entries = API_ENTRIES.filter((e) => e.module === 'impact');
+
+const cell1Code = `import numpy as np
+import nthwise as nw
+
+# Fast transient node paired with a slow metastable regime node
+rng = np.random.default_rng(123)
+T = 10000
+fast = np.zeros(T, dtype=int)
+for t in range(1, T):
+    fast[t] = fast[t - 1] if rng.random() < 0.85 else 1 - fast[t - 1]
+slow = np.zeros(T, dtype=int)
+slow[T // 2:] = 1
+
+data = np.vstack([fast, slow])
+res = nw.discrete.information_impact(data, lags=range(1, 20), mode="node_to_system")
+print("Impact (mu):   ", np.round(res["impact"], 3))
+print("Asymptotic (w):", np.round(res["asymptotic"], 3))
+print("Roles (r_i):   ", np.round(res["roles"], 3))`;
+
+const cell1Out = `Impact (mu):    [0.561 0.259]
+Asymptotic (w): [0.    0.979]
+Roles (r_i):    [ 1. -1.]`;
+
+const cell2Code = `# Exact matrix-vector Markov propagation (van Elteren et al. 2024, Appendix A.5)
+# Node 0 drives node 1 with 0.90 fidelity
+states = np.array([[0, 0], [0, 1], [1, 0], [1, 1]], dtype=np.int64)
+P = np.zeros((4, 4))
+for i, (s0, s1) in enumerate(states):
+    for j, (n0, n1) in enumerate(states):
+        p0 = 0.85 if n0 == s0 else 0.15
+        p1 = 0.90 if n1 == s0 else 0.10
+        P[i, j] = p0 * p1
+
+exact = nw.impact.exact_markov_information_impact(P, states, lags=range(1, 15))
+print("Exact Markov impact (driver vs follower):", np.round(exact["impact"], 3))
+print("Exact Markov asymptotic:                 ", np.round(exact["asymptotic"], 3))`;
+
+const cell2Out = `Exact Markov impact (driver vs follower): [0.824 0.238]
+Exact Markov asymptotic:                  [0. 0.]`;
+---
+
+<Layout title="Information impact" showSidebar={true} currentPath="/tutorials/impact">
+  <p class="section-kicker">06 · nthwise.impact · bits or nats</p>
+  <h1>Information impact and asymptotic information</h1>
+  <p class="lead">
+    Separate transient influence (information impact) from long-time metastable memory (asymptotic
+    information) for each node. These measures come from van Elteren, Quax, and Sloot (2022, 2024).
+  </p>
+
+  <div class="note-box">
+    <strong>Backend support:</strong> information_impact, asymptotic_information, and
+    information_decay work on all five estimator modules (discrete, gaussian, knn, neural, and
+    mixed). Use nthwise.impact for exact Markov chains, macrostate-partitioned trajectories,
+    Panzeri-Treves bias correction, and interventional causal impact.
+  </div>
+
+  <NotebookCell index={1} title="Initiator (+1) and stabilizer (-1) roles from time series" code={cell1Code} output={cell1Out} />
+  <NotebookCell index={2} title="Exact Markov propagation on a directed driver-follower chain" code={cell2Code} output={cell2Out} />
+
+  <h2>API lookup</h2>
+  {entries.map((entry) => <ApiCard entry={entry} />)}
+
+  <div class="pager">
+    <a href={href('/tutorials/mixed')}>Previous: Mixed variables</a>
+    <a href={href('/tutorials/epid')}>Next: Scalable ePID</a>
+  </div>
+</Layout>

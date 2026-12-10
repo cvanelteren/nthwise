@@ -1,6 +1,6 @@
 """
 Head-to-head comparison tests between upstream Python `syntropy`
-(https://github.com/thosvarley/syntropy) and Rust-backed `jointly`.
+(https://github.com/thosvarley/syntropy) and Rust-backed `nthwise`.
 """
 
 from __future__ import annotations
@@ -13,21 +13,21 @@ import types
 import numpy as np
 import pytest
 
-import jointly as rs
-import jointly.discrete.distributions as rs_dd
-import jointly.discrete.estimators as rs_est
-import jointly.discrete.temporal as rs_dt
-import jointly.discrete.alpha_synergy as rs_da
-import jointly.discrete.optimization as rs_do
-import jointly.gaussian.utils as rs_gu
-import jointly.gaussian.temporal as rs_gt
-import jointly.gaussian.multivariate_mi as rs_gm
+import nthwise as rs
+import nthwise.discrete.distributions as rs_dd
+import nthwise.discrete.estimators as rs_est
+import nthwise.discrete.temporal as rs_dt
+import nthwise.discrete.alpha_synergy as rs_da
+import nthwise.discrete.optimization as rs_do
+import nthwise.gaussian.utils as rs_gu
+import nthwise.gaussian.temporal as rs_gt
+import nthwise.gaussian.multivariate_mi as rs_gm
 
 UPSTREAM_DIR_ENV = os.environ.get("SYNTROPY_UPSTREAM_DIR")
 
 
 def _load_upstream_syntropy() -> types.ModuleType:
-    """Import upstream pure-Python syntropy alongside jointly.
+    """Import upstream pure-Python syntropy alongside nthwise.
 
     Uses `SYNTROPY_UPSTREAM_DIR` if set (pointing at a checkout of
     thosvarley/syntropy), or an installed `syntropyx` package otherwise.

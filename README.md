@@ -1,44 +1,44 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/banner_dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/banner_light.svg" />
-    <img alt="jointly: High-speed multivariate information theory in Rust and Python" src="assets/banner_light.svg" width="680" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/banner_dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/banner_light.svg" />
+    <img alt="nthwise: Multivariate information theory in Rust and Python" src="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/banner_light.svg" width="560" />
   </picture>
 </p>
 
 <p align="center">
-  <a href="https://pepy.tech/project/jointly"><img src="https://static.pepy.tech/personalized-badge/jointly?period=total&units=international_system&left_color=black&right_color=orange&left_text=Downloads" alt="Downloads" /></a>
-  <a href="https://pypi.org/project/jointly/"><img src="https://img.shields.io/pypi/v/jointly?style=flat&color=53C334&logo=pypi&logoColor=white" alt="PyPI" /></a>
-  <a href="https://crates.io/crates/jointly"><img src="https://img.shields.io/crates/v/jointly?style=flat&color=C83E2B&logo=rust&logoColor=white" alt="crates.io" /></a>
-  <a href="#documentation"><img src="https://img.shields.io/badge/docs-WIP-E09419?style=flat&logo=readthedocs&logoColor=white" alt="Docs WIP" /></a>
+  <a href="https://pepy.tech/project/nthwise"><img src="https://static.pepy.tech/personalized-badge/nthwise?period=total&units=international_system&left_color=290C56&right_color=FD5F00&left_text=Downloads" alt="Downloads" /></a>
+  <a href="https://pypi.org/project/nthwise/"><img src="https://img.shields.io/pypi/v/nthwise?style=flat&color=53C334&logo=pypi&logoColor=white" alt="PyPI" /></a>
+  <a href="https://crates.io/crates/nthwise"><img src="https://img.shields.io/crates/v/nthwise?style=flat&color=FD5F00&logo=rust&logoColor=white" alt="crates.io" /></a>
+  <a href="https://cvanelteren.github.io/nthwise"><img src="https://img.shields.io/badge/docs-Astro-290C56?style=flat&logo=astro&logoColor=white" alt="Docs" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.9+-3776AB?style=flat&logo=python&logoColor=white" alt="Python 3.9+" /></a>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.85+-C83E2B?style=flat&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
-  <a href="https://github.com/cvanelteren/jointly/pulls"><img src="https://img.shields.io/badge/PRs-welcome-f77f00?style=flat&logo=github" alt="PRs Welcome" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/cvanelteren/jointly.svg?style=flat&color=808080" alt="License: MIT" /></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.85+-FD5F00?style=flat&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
+  <a href="https://github.com/cvanelteren/nthwise/pulls"><img src="https://img.shields.io/badge/PRs-welcome-FD5F00?style=flat&logo=github" alt="PRs Welcome" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/cvanelteren/nthwise.svg?style=flat&color=808080" alt="License: MIT" /></a>
 </p>
 
-`jointly` is a fast multivariate information theory library written in Rust with Python bindings. It estimates Shannon measures, higher-order interactions, partial information decompositions, and dynamical information flows from discrete, continuous, and mixed data.
+`nthwise` is a fast multivariate information theory library in Rust with Python bindings. It estimates Shannon measures, higher-order interactions, partial information decompositions, and dynamical information flows on discrete, continuous, and mixed data.
 
-The library covers five estimator families in one unified API: discrete, Gaussian, k-nearest-neighbor (KNN), pure-Rust normalizing flow (neural), and mixed discrete-continuous. It compiles all numerical kernels to native Rust with Rayon parallelism. The neural backend trains normalizing flows in pure Rust and requires no PyTorch installation.
+The package supports five estimator backends under one API: discrete, Gaussian, k-nearest-neighbor (KNN), normalizing flow (neural), and mixed discrete-continuous. All numerical kernels compile to native Rust with Rayon parallelism. The neural backend trains normalizing flows in pure Rust and needs no PyTorch installation.
 
 ## Benchmarks
 
 <p align="center">
-  <img src="assets/benchmarks_speedup.png" alt="jointly CPU speedups over dit and syntropy" width="100%" />
+  <img src="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_speedup.png" alt="nthwise CPU speedups over dit and syntropy" width="100%" />
 </p>
 
-We benchmark `jointly` against [`dit`](https://github.com/dit/dit) (v2.4) and [`syntropy`](https://github.com/thosvarley/syntropy) on the same inputs and check every result for numerical agreement.
+We benchmarked `nthwise` against [`dit`](https://github.com/dit/dit) (v2.4) and [`syntropy`](https://github.com/thosvarley/syntropy) on the same inputs. Every benchmark checks numerical agreement against the reference output.
 
-- **vs. `dit` (discrete and PID):** `jointly` runs **32.5x to 490.1x faster** across 9 discrete and PID benchmarks. All closed-form measures match `dit` to `<= 7.77e-16` bits. Iterative proportional fitting (IPF) measures match to `<= 8.95e-8` bits.
-- **vs. `syntropy` (multi-estimator):** `jointly` runs **1.3x to 311.4x faster** across 13 discrete, Gaussian, KNN, and mixed benchmarks. Every benchmark matches to `<= 2.62e-14`.
-- **Network-scale pipelines:** Full 8-variable `ePID` (56 ordered pairs, 25,000 samples, ACIB compression) runs in **88.6 ms**. Discrete Information Impact on 10 variables (20,000 samples, 16 lags) runs in **72.8 ms**.
+- Against `dit` (9 discrete and PID tasks), `nthwise` runs 32.5x to 490.1x faster. Closed-form measures agree within `7.77e-16` bits, and iterative proportional fitting (IPF) measures agree within `8.95e-8` bits.
+- Against `syntropy` (13 discrete, Gaussian, KNN, and mixed tasks), `nthwise` runs 1.3x to 311.4x faster. Every result agrees within `2.62e-14`.
+- At network scale, full 8-variable `ePID` (56 ordered pairs, 25,000 samples, ACIB compression) runs in 88.6 ms. Discrete Information Impact on 10 variables (20,000 samples, 16 lags) runs in 72.8 ms.
 
 <details>
 <summary>Full benchmark tables (dit and syntropy)</summary>
 
 ### Comparison with `dit` (v2.4)
 
-| Task | jointly (ms) | dit (ms) | Speedup | Max abs diff |
+| Task | nthwise (ms) | dit (ms) | Speedup | Max abs diff |
 |---|---:|---:|---:|---:|
 | PID `I_pm` (3->1, 18 atoms) | 0.23 | 111.28 | 490.1x | `2.14e-16` |
 | Connected Info (4 vars, IPF) | 0.05 | 16.56 | 327.9x | `8.95e-08` |
@@ -52,7 +52,7 @@ We benchmark `jointly` against [`dit`](https://github.com/dit/dit) (v2.4) and [`
 
 ### Comparison with `syntropy`
 
-| Estimator | Task | jointly (ms) | syntropy (ms) | Speedup | Max abs diff |
+| Estimator | Task | nthwise (ms) | syntropy (ms) | Speedup | Max abs diff |
 |---|---|---:|---:|---:|---:|
 | Gaussian | Simulated Annealing (8 vars) | 0.10 | 29.88 | 311.4x | `0.00e+00` |
 | Discrete | PhiID `i_sx` (4 vars, 16 atoms) | 0.24 | 12.98 | 53.8x | `3.67e-16` |
@@ -68,13 +68,13 @@ We benchmark `jointly` against [`dit`](https://github.com/dit/dit) (v2.4) and [`
 | Mixed | Mutual Info KNN (25k) | 16.80 | 89.27 | 5.3x | `2.62e-14` |
 | Gaussian | PED (4 vars x 10k) | 85.41 | 110.17 | 1.3x | `9.77e-15` |
 
-Run `python benchmarks/compare_dit.py` and `python benchmarks/compare_bench.py` to regenerate the JSON tables. Run `python benchmarks/plot_benchmarks.py` with `ultraplot` to redraw the figure.
+Run `python benchmarks/compare_dit.py` and `python benchmarks/compare_bench.py` to rebuild the JSON tables. Run `python benchmarks/plot_benchmarks.py` with `ultraplot` to redraw the chart.
 
 </details>
 
 ## Supported measures
 
-`jointly` implements all 105 cells across 21 measures and 5 estimator backends, plus dedicated modules for `ePID` (`jointly.epid`) and dynamical network flows (`jointly.impact`).
+`nthwise` covers all 105 cells across 21 measures and 5 estimator backends. It also includes dedicated modules for scalable `ePID` (`nthwise.epid`) and dynamical network flows (`nthwise.impact`).
 
 | Measure | Discrete | Gaussian | KNN | Neural | Mixed |
 |---|:---:|:---:|:---:|:---:|:---:|
@@ -100,45 +100,45 @@ Run `python benchmarks/compare_dit.py` and `python benchmarks/compare_bench.py` 
 | Information Impact ($\mu_i$) | Yes | Yes | Yes | Yes | Yes |
 | Asymptotic Information ($\omega_i$) | Yes | Yes | Yes | Yes | Yes |
 
-### Dynamical information impact and asymptotic information (`jointly.impact`)
+### Information impact and asymptotic information (`nthwise.impact`)
 
-`jointly.impact` implements the dynamical network measures of van Elteren, Quax, and Sloot (2022, 2024):
+`nthwise.impact` implements the dynamical network measures of van Elteren, Quax, and Sloot (2022, 2024).
 
-- **Information Impact ($\mu_i$):** Integrates transient lagged mutual information $I(s_i^\tau : S^{\tau + t}) - \omega_i$ over time with variable-projection double-exponential fitting.
-- **Asymptotic Information ($\omega_i$):** Extracts the long-time plateau $\lim_{t \to \infty} I(s_i^\tau : S^{\tau + t})$ that rises as a multistable network approaches a tipping point.
-- **Macrostate partitioning and node roles ($r_i$):** Computes conditional flows $I(s_i^\tau : S^{\tau + t} \mid \langle S^\tau \rangle)$ and classifies initiator versus stabilizer nodes with $r_i = \max_{\langle S \rangle} \mu^*(s_i \mid \langle S \rangle) - \max_{\langle S \rangle} \omega^*(s_i)$.
-- **Exact Markov propagation and interventional causal impact ($\Gamma$):** Evaluates exact matrix-vector transition flows, Panzeri-Treves bias correction, Hellinger distances, and nudged-versus-control KL decay curves.
+- Information impact ($\mu_i$) integrates transient lagged mutual information $I(s_i^\tau : S^{\tau + t}) - \omega_i$ over time with variable-projection double-exponential fitting.
+- Asymptotic information ($\omega_i$) extracts the long-time plateau $\lim_{t \to \infty} I(s_i^\tau : S^{\tau + t})$ that rises near tipping points in multistable networks.
+- Macrostate partitioning computes conditional flows $I(s_i^\tau : S^{\tau + t} \mid \langle S^\tau \rangle)$ and scores initiator versus stabilizer roles with $r_i = \max_{\langle S \rangle} \mu^*(s_i \mid \langle S \rangle) - \max_{\langle S \rangle} \omega^*(s_i)$.
+- Exact Markov propagation evaluates transition-matrix flows directly, alongside Panzeri-Treves bias correction, Hellinger distances, and nudged-versus-control causal impact ($\Gamma$).
 
-### Scalable embedding-based PID (`jointly.epid`)
+### Scalable embedding-based PID (`nthwise.epid`)
 
-`jointly.epid` implements ePID by Hourican, Dignum, Quax, and Roy (2026):
+`nthwise.epid` implements ePID from Hourican, Dignum, Quax, and Roy (2026).
 
-- **ACIB compression:** Uses a deterministic two-phase Agglomerative Conditional Information Bottleneck to compress the remainder $Z_{i \to k}$ into a compact proxy $E_{i \to k}$. It keeps relative CMI loss below a set tolerance.
-- **Tractable network-wide PID:** Runs two-source PID of $(X_i, E_{i \to k})$ about $X_k$ across all $p(p-1)$ directed edges in parallel with `mmi`, `imin`, `irr`, `ipm`, `isx`, or `idep` redundancy.
-- **Normalized effect sizes and validation:** Reports target-entropy atom shares, normalized CMI (`ncmi`), and the conservative multivariate lattice amalgamation rule for ground-truth benchmarking.
+- Deterministic two-phase Agglomerative Conditional Information Bottleneck (ACIB) compresses the remainder $Z_{i \to k}$ into a compact proxy $E_{i \to k}$. It keeps relative CMI loss below a set tolerance.
+- Parallel two-source PID runs on $(X_i, E_{i \to k})$ about $X_k$ across all $p(p-1)$ directed edges with `mmi`, `imin`, `irr`, `ipm`, `isx`, or `idep` redundancy.
+- Output dictionaries include target-entropy atom shares, normalized CMI (`ncmi`), and the conservative multivariate amalgamation rule for ground-truth checks.
 
 ## Quick start
 
-Discrete distribution functions, `jointly.epid`, and discrete `jointly.impact` return bits (`log2`). Gaussian, KNN, neural, mixed, and finite-sample discrete estimator functions return nats (`ln`).
+Discrete distribution functions, `nthwise.epid`, and discrete `nthwise.impact` return bits (`log2`). Gaussian, KNN, neural, mixed, and finite-sample discrete estimator functions return nats (`ln`).
 
 ```python
 import numpy as np
-import jointly as jt
-from jointly.discrete.distributions import AND_DIST, XOR_DIST
+import nthwise as nw
+from nthwise.discrete.distributions import AND_DIST, XOR_DIST
 
 # 1. Higher-order interactions and exact PID (bits)
-_, omega = jt.discrete.o_information(XOR_DIST)
-_, pid_and = jt.discrete.partial_information_decomposition((0, 1), (2,), AND_DIST, "imin")
-idep_and = jt.discrete.idep_partial_information_decomposition(((0,), (1,)), (2,), AND_DIST)
+_, omega = nw.discrete.o_information(XOR_DIST)
+_, pid_and = nw.discrete.partial_information_decomposition((0, 1), (2,), AND_DIST, "imin")
+idep_and = nw.discrete.idep_partial_information_decomposition(((0,), (1,)), (2,), AND_DIST)
 print(f"XOR O-info: {omega:.3f} bits | AND I_dep syn: {idep_and['syn']:.4f} bits")
 
 # 2. Gaussian, KNN, neural, and mixed estimators (nats)
 rng = np.random.default_rng(0)
 cov = np.array([[1.0, 0.6, 0.36], [0.6, 1.0, 0.6], [0.36, 0.6, 1.0]])
 data = rng.multivariate_normal(np.zeros(3), cov, size=4000).T
-ci = jt.gaussian.connected_information(cov)
-_, co_knn = jt.knn.co_information(data, k=5)
-_, mi_neural = jt.neural.mutual_information((0,), (1,), data.T)
+ci = nw.gaussian.connected_information(cov)
+_, co_knn = nw.knn.co_information(data, k=5)
+_, mi_neural = nw.neural.mutual_information((0,), (1,), data.T)
 
 # 3. Information Impact, Asymptotic Information, and node roles (bits)
 n_steps = 8000
@@ -147,43 +147,46 @@ flips = rng.random(n_steps) > 0.85
 for t in range(1, n_steps):
     fast[t] = fast[t - 1] ^ int(flips[t])
 slow = np.concatenate([np.zeros(n_steps // 2, dtype=np.int64), np.ones(n_steps // 2, dtype=np.int64)])
-imp = jt.discrete.information_impact(np.vstack([fast, slow]), lags=range(1, 20))
+imp = nw.discrete.information_impact(np.vstack([fast, slow]), lags=range(1, 20))
 print("Impact:", np.round(imp["impact"], 3), "Asymptotic:", np.round(imp["asymptotic"], 3))
 
 # 4. Scalable embedding-based PID (ePID with ACIB, bits)
 x0 = rng.integers(0, 2, size=4000, dtype=np.int64)
 x1 = rng.integers(0, 2, size=4000, dtype=np.int64)
 x2 = x0 ^ x1
-net = jt.epid.epid_network(np.vstack([x0, x1, x2, x1]), redundancy="mmi")
+net = nw.epid.epid_network(np.vstack([x0, x1, x2, x1]), redundancy="mmi")
 print(f"ePID synergy (0 -> 2): {net['synergistic'][0, 2]:.3f} bits")
 ```
 
 ## Documentation
 
-Full API documentation and tutorials are a work in progress (WIP). A one-page technical overview and benchmark summary lives in [paper/paper.md](paper/paper.md).
+The Astro website source lives in [docs/](docs/). It includes a landing page, short notebook tutorials for each method, and a searchable API lookup. Hosted documentation at [cvanelteren.github.io/nthwise](https://cvanelteren.github.io/nthwise) builds from `docs/`. A one-page technical note lives in [paper/paper.md](paper/paper.md).
 
 ## Installation and testing
 
-Install Rust (1.85+) and `maturin` to build from source. We plan to publish prebuilt PyPI wheels with the `v0.1.0` release.
+Install from PyPI, or build from source with Rust (1.85+) and `maturin`:
 
 ```bash
-# Build and install in release mode
+# Install from PyPI
+pip install nthwise
+
+# Or build from source in release mode
 maturin develop --release
 
 # Run Rust unit tests (21 tests)
 cargo test --release
 
-# Run analytical, ePID, Information Impact, and reference comparison tests (60+ tests)
+# Run Python verification tests (60+ tests)
 python -m pytest tests/ -v
 ```
 
-`jointly` passes 21 Rust tests, 60 Python verification tests, exact head-to-head checks against `dit` v2.4, and all 201 non-PyTorch tests from the `syntropy` suite.
+`nthwise` passes 21 Rust tests, 60 Python verification tests, exact checks against `dit` v2.4, and all 201 non-PyTorch tests from the `syntropy` suite.
 
 ## References and citation
 
-A Zenodo release and DOI for `jointly` will follow with `v0.1.0` (draft note in [paper/paper.md](paper/paper.md)).
+A Zenodo release and DOI for `nthwise` will follow with `v0.1.0` (draft note in [paper/paper.md](paper/paper.md)).
 
-`jointly` implements methods from the following publications and builds on API conventions from [`syntropy`](https://github.com/thosvarley/syntropy) and [`dit`](https://github.com/dit/dit). Cite the relevant papers when you use these measures:
+`nthwise` implements methods from the papers below and follows API patterns from [`syntropy`](https://github.com/thosvarley/syntropy) and [`dit`](https://github.com/dit/dit). Cite the matching papers when you use these measures:
 
 ```bibtex
 @article{vanelteren2022dynamic,

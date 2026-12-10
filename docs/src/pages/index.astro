@@ -1,0 +1,162 @@
+---
+import Layout from '../layouts/Layout.astro';
+import NotebookCell from '../components/NotebookCell.astro';
+import SpeedupChart from '../components/SpeedupChart.astro';
+import { MODULE_META } from '../data/apiReference';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
+
+const modules = Object.entries(MODULE_META) as [
+  keyof typeof MODULE_META,
+  (typeof MODULE_META)[keyof typeof MODULE_META]
+][];
+
+const quickCode = `import numpy as np
+import nthwise as nw
+
+# Exact discrete O-information and I_dep PID (bits)
+xor = {(0, 0, 0): 0.25, (0, 1, 1): 0.25, (1, 0, 1): 0.25, (1, 1, 0): 0.25}
+_, o_xor = nw.discrete.o_information(xor)
+pid_xor = nw.discrete.idep_partial_information_decomposition(((0,), (1,)), (2,), xor)
+print(f"XOR O-info: {o_xor:+.2f} bits | Synergy (I_dep): {pid_xor['syn']:.2f} bits")
+
+# Closed-form Gaussian connected information (nats)
+cov = np.array([[1.0, 0.7, 0.49], [0.7, 1.0, 0.7], [0.49, 0.7, 1.0]])
+print("Markov Connected Info:", [round(x, 4) for x in nw.gaussian.connected_information(cov)])`;
+
+const quickOut = `XOR O-info: -1.00 bits | Synergy (I_dep): 1.00 bits
+Markov Connected Info: [0.6733, 0.0]`;
+---
+
+<Layout title="Multivariate information theory in Rust and Python" fullBleed={true} currentPath="/">
+  <!-- 1. Big editorial banner with floating information-theory formulas behind -->
+  <section class="hero-stage">
+    <div class="formula-field" aria-hidden="true">
+      <span class="formula" style="top: 8%; left: 5%; font-size: 1.55rem; --dur: 26s; --dx: 18px; --dy: -14px; --rot: -3deg;">
+        H(X) = &minus;&sum;<sub>x</sub> p(x) log<sub>2</sub> p(x)
+      </span>
+      <span class="formula warm" style="top: 12%; right: 7%; font-size: 1.75rem; --dur: 22s; --delay: -4s; --dx: -16px; --dy: 16px; --rot: 2deg;">
+        &Omega;(X) = <span class="rm">TC</span>(X) &minus; <span class="rm">DTC</span>(X)
+      </span>
+      <span class="formula" style="top: 26%; left: 2%; font-size: 1.35rem; --dur: 29s; --delay: -9s; --dx: 14px; --dy: 20px; --rot: 1.5deg;">
+        I(S<sub>1</sub>, S<sub>2</sub>; T) = R + U<sub>1</sub> + U<sub>2</sub> + S
+      </span>
+      <span class="formula" style="top: 28%; right: 3%; font-size: 1.45rem; --dur: 25s; --delay: -2s; --dx: -18px; --dy: -16px; --rot: -2deg;">
+        &mu;<sub>i</sub> = &int;<sub>0</sub><sup>&infin;</sup> (I(s<sub>i</sub><sup>&tau;</sup> : S<sup>&tau;+t</sup>) &minus; &omega;<sub>i</sub>) dt
+      </span>
+      <span class="formula warm" style="top: 48%; left: 3%; font-size: 1.6rem; --dur: 23s; --delay: -7s; --dx: 16px; --dy: -18px; --rot: -1.5deg;">
+        &omega;<sub>i</sub> = lim<sub>t&rarr;&infin;</sub> I(s<sub>i</sub><sup>&tau;</sup> : S<sup>&tau;+t</sup>)
+      </span>
+      <span class="formula" style="top: 50%; right: 4%; font-size: 1.3rem; --dur: 28s; --delay: -11s; --dx: -14px; --dy: 14px; --rot: 2.5deg;">
+        I(X<sub>i</sub>; X<sub>k</sub> | E<sub>i&rarr;k</sub>) &approx; I(X<sub>i</sub>; X<sub>k</sub> | Z<sub>i&rarr;k</sub>)
+      </span>
+      <span class="formula" style="top: 68%; left: 6%; font-size: 1.4rem; --dur: 24s; --delay: -5s; --dx: 20px; --dy: 12px; --rot: 2deg;">
+        I<sup>(k)</sup> = H(P<sup>(k&minus;1)</sup>) &minus; H(P<sup>(k)</sup>)
+      </span>
+      <span class="formula warm" style="top: 70%; right: 6%; font-size: 1.55rem; --dur: 27s; --delay: -13s; --dx: -16px; --dy: -14px; --rot: -2.5deg;">
+        r<sub>i</sub> = max &mu;<sub>i</sub><sup>*</sup> &minus; max &omega;<sub>i</sub><sup>*</sup>
+      </span>
+      <span class="formula" style="bottom: 8%; left: 16%; font-size: 1.25rem; --dur: 30s; --delay: -6s; --dx: 12px; --dy: -16px; --rot: -1deg;">
+        I<sub>KSG</sub> = &psi;(k) + &psi;(N) &minus; &lang;&psi;(n<sub>x</sub> + 1) + &psi;(n<sub>y</sub> + 1)&rang;
+      </span>
+      <span class="formula" style="bottom: 10%; right: 14%; font-size: 1.3rem; --dur: 21s; --delay: -8s; --dx: -12px; --dy: 14px; --rot: 1deg;">
+        D<sub>KL</sub>(P &#8741; Q) = &sum;<sub>x</sub> p(x) log (p(x) / q(x))
+      </span>
+      <span class="formula warm" style="top: 16%; left: 36%; font-size: 1.2rem; --dur: 31s; --delay: -15s; --dx: 10px; --dy: 14px; --rot: 1deg;">
+        h(X) = &frac12; log ((2&pi;e)<sup>d</sup> |&Sigma;|)
+      </span>
+      <span class="formula" style="bottom: 17%; left: 42%; font-size: 1.18rem; --dur: 25s; --delay: -3s; --dx: -10px; --dy: -12px; --rot: -1deg;">
+        S(X) = <span class="rm">TC</span>(X) + <span class="rm">DTC</span>(X)
+      </span>
+    </div>
+
+    <div class="hero-vignette" aria-hidden="true"></div>
+
+    <div class="hero-foreground">
+      <img class="hero-banner logo-light" src={href('/banner-light.svg')} alt="nthwise" />
+      <img class="hero-banner logo-dark" src={href('/banner-dark.svg')} alt="nthwise" />
+      <p class="hero-subtitle">
+        Fast multivariate information theory in Rust with Python bindings, covering discrete,
+        Gaussian, nearest-neighbor, normalizing-flow, and mixed estimators.
+      </p>
+      <div class="hero-actions">
+        <div class="install-inline">
+          <span>pip install nthwise</span>
+          <button class="nb-copy" type="button" data-code="pip install nthwise">Copy</button>
+        </div>
+        <a class="editorial-link" href={href('/tutorials')}>Read tutorials</a>
+        <a class="editorial-link" href={href('/api')}>API reference</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. Speedups immediately below the hero -->
+  <section class="page-band" id="speedups">
+    <div class="prose-measure">
+      <p class="section-kicker">01 · Benchmarks</p>
+      <h2>Measured speedups</h2>
+      <p class="lead">
+        We benchmarked nthwise against dit (v2.4) and syntropy on the same inputs and checked
+        numerical agreement on every task.
+      </p>
+      <p>
+        Against dit, nthwise runs 32.5x to 490.1x faster across nine discrete and PID tasks.
+        Closed-form outputs agree within 7.77e-16 bits, and iterative proportional fitting agrees
+        within 8.95e-8 bits. Against syntropy, nthwise runs 1.3x to 311.4x faster across thirteen
+        discrete, Gaussian, KNN, and mixed tasks with agreement within 2.62e-14.
+      </p>
+    </div>
+
+    <SpeedupChart />
+  </section>
+
+  <!-- 3. Short notebook tutorials per method -->
+  <section class="page-band" id="tutorials">
+    <div class="prose-measure">
+      <p class="section-kicker">02 · Tutorials</p>
+      <h2>Methods and short notebooks</h2>
+      <p class="lead">
+        Each module has a short runnable notebook with verified outputs and a local API lookup for
+        its functions.
+      </p>
+    </div>
+
+    <ul class="chapter-list">
+      {modules.map(([_, meta]) => (
+        <li>
+          <a class="chapter-row" href={href(`/${meta.tutorial}`)}>
+            <span class="chapter-num">{meta.num}</span>
+            <div>
+              <div class="chapter-title">{meta.title}</div>
+              <p class="chapter-desc">{meta.summary}</p>
+            </div>
+            <div class="chapter-meta">{meta.badge} · {meta.units}</div>
+          </a>
+        </li>
+      ))}
+    </ul>
+  </section>
+
+  <!-- 4. One short example -->
+  <section class="page-band">
+    <div class="prose-measure">
+      <p class="section-kicker">03 · In practice</p>
+      <h2>A brief example</h2>
+      <p class="lead">
+        Exact discrete decompositions return bits. Continuous covariance and sample estimators
+        return nats.
+      </p>
+      <NotebookCell
+        index={1}
+        title="Discrete synergy and Gaussian connected information"
+        code={quickCode}
+        output={quickOut}
+      />
+      <p style="margin-top: 1.5rem;">
+        Browse all <a href={href('/tutorials')}>seven tutorials</a> or search every function in the{' '}
+        <a href={href('/api')}>API reference</a>.
+      </p>
+    </div>
+  </section>
+</Layout>

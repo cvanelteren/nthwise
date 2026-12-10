@@ -1,0 +1,95 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { MODULE_META } from '../../data/apiReference';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
+
+const modules = Object.entries(MODULE_META) as [
+  keyof typeof MODULE_META,
+  (typeof MODULE_META)[keyof typeof MODULE_META]
+][];
+---
+
+<Layout title="Tutorials" showSidebar={true} currentPath="/tutorials">
+  <p class="section-kicker">Tutorials</p>
+  <h1>Method notebooks</h1>
+  <p class="lead">
+    Each tutorial shows two or three runnable examples with verified output, followed by the API
+    lookup for that module.
+  </p>
+
+  <h2>Choosing an estimator</h2>
+  <div class="table-wrap">
+    <table class="spec-table">
+      <thead>
+        <tr>
+          <th>Module</th>
+          <th>Input format</th>
+          <th>Units</th>
+          <th>When to use</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><a href={href('/tutorials/discrete')}>nthwise.discrete</a></td>
+          <td>dict of state tuples or (d, N) int array</td>
+          <td>bits</td>
+          <td>Exact categorical distributions, PID, IPF connected information, Lempel-Ziv rates</td>
+        </tr>
+        <tr>
+          <td><a href={href('/tutorials/gaussian')}>nthwise.gaussian</a></td>
+          <td>cov (d, d) or data (d, N)</td>
+          <td>nats</td>
+          <td>Closed-form linear Gaussian systems, IPS connected information, spectral rates</td>
+        </tr>
+        <tr>
+          <td><a href={href('/tutorials/knn')}>nthwise.knn</a></td>
+          <td>data (d, N) float array</td>
+          <td>nats</td>
+          <td>Nonlinear continuous samples with KD-tree KSG and WKV estimators</td>
+        </tr>
+        <tr>
+          <td><a href={href('/tutorials/neural')}>nthwise.neural</a></td>
+          <td>data (N, d) float array</td>
+          <td>nats</td>
+          <td>Non-Gaussian or higher-dimensional continuous samples without PyTorch</td>
+        </tr>
+        <tr>
+          <td><a href={href('/tutorials/mixed')}>nthwise.mixed</a></td>
+          <td>D (d_d, N) and C (d_c, N)</td>
+          <td>nats</td>
+          <td>Joint discrete labels and continuous signals</td>
+        </tr>
+        <tr>
+          <td><a href={href('/tutorials/impact')}>nthwise.impact</a></td>
+          <td>Time series (d, T) or Markov P (M, M)</td>
+          <td>bits or nats</td>
+          <td>Transient impact, asymptotic memory, and initiator versus stabilizer roles</td>
+        </tr>
+        <tr>
+          <td><a href={href('/tutorials/epid')}>nthwise.epid</a></td>
+          <td>data (p, N) discrete array</td>
+          <td>bits</td>
+          <td>Networks with five or more variables where full lattice PID explodes</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2>All chapters</h2>
+  <ul class="chapter-list">
+    {modules.map(([_, meta]) => (
+      <li>
+        <a class="chapter-row" href={href(`/${meta.tutorial}`)}>
+          <span class="chapter-num">{meta.num}</span>
+          <div>
+            <div class="chapter-title">{meta.title}</div>
+            <p class="chapter-desc">{meta.summary}</p>
+          </div>
+          <div class="chapter-meta">{meta.badge}</div>
+        </a>
+      </li>
+    ))}
+  </ul>
+</Layout>

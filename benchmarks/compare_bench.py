@@ -1,6 +1,6 @@
 """
 Side-by-side accuracy and speed comparison between upstream Python `syntropy`
-and Rust-backed `jointly`.
+and Rust-backed `nthwise`.
 
 Saves structured JSON results to `benchmarks/results.json` for plotting with
 `benchmarks/plot_benchmarks.py`.
@@ -19,10 +19,10 @@ import sys
 import time
 import numpy as np
 
-import jointly as ft
-import jointly.discrete.distributions as dd
-import jointly.gaussian.temporal as ft_gt
-import jointly.gaussian.optimization as ft_go
+import nthwise as ft
+import nthwise.discrete.distributions as dd
+import nthwise.gaussian.temporal as ft_gt
+import nthwise.gaussian.optimization as ft_go
 
 UPSTREAM_DIR_ENV = os.environ.get("SYNTROPY_UPSTREAM_DIR")
 

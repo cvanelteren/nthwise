@@ -1,0 +1,65 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import NotebookCell from '../../components/NotebookCell.astro';
+import ApiCard from '../../components/ApiCard.astro';
+import { API_ENTRIES } from '../../data/apiReference';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
+const entries = API_ENTRIES.filter((e) => e.module === 'epid');
+
+const cell1Code = `import numpy as np
+import nthwise as nw
+
+# Six-variable network: redundant triad (0, 1, 2) and synergistic XOR triad (3, 4, 5)
+rng = np.random.default_rng(42)
+n = 5000
+x0 = rng.integers(0, 2, size=n)
+x1 = x0.copy()
+x2 = np.where(rng.random(n) < 0.9, x0, 1 - x0)
+x3 = rng.integers(0, 2, size=n)
+x4 = rng.integers(0, 2, size=n)
+x5 = x3 ^ x4
+
+data = np.vstack([x0, x1, x2, x3, x4, x5])
+net = nw.epid.epid_network(data, redundancy="mmi")
+
+print(f"Redundant edge (0 -> 2):   Red={net['redundant'][0, 2]:.3f}, Syn={net['synergistic'][0, 2]:.3f} bits")
+print(f"Synergistic edge (3 -> 5): Red={net['redundant'][3, 5]:.3f}, Syn={net['synergistic'][3, 5]:.3f} bits")`;
+
+const cell1Out = `Redundant edge (0 -> 2):   Red=0.306, Syn=0.001 bits
+Synergistic edge (3 -> 5): Red=0.000, Syn=1.000 bits`;
+
+const cell2Code = `# Inspect one directed edge with I_dep redundancy and check ACIB cardinality
+pair = nw.epid.epid_pair(data, source_idx=3, target_idx=5, redundancy="idep")
+print(f"ePID pair (3 -> 5, I_dep): Syn={pair['synergistic']:.3f}, CMI={pair['cmi']:.3f}, k={pair['k_realized']}")`;
+
+const cell2Out = `ePID pair (3 -> 5, I_dep): Syn=1.000, CMI=0.998, k=2`;
+---
+
+<Layout title="Scalable ePID" showSidebar={true} currentPath="/tutorials/epid">
+  <p class="section-kicker">07 · nthwise.epid · bits</p>
+  <h1>Scalable network ePID</h1>
+  <p class="lead">
+    Embedding-based PID (Hourican, Dignum, Quax, and Roy, 2026) compresses remainder variables with
+    a deterministic Agglomerative Conditional Information Bottleneck (ACIB) so two-source PID scales
+    across every directed pair in larger networks.
+  </p>
+
+  <div class="note-box">
+    <strong>Redundancy functions:</strong> Both epid_pair and Rayon-parallel epid_network support
+    mmi, imin, irr, ipm, isx, and idep. Results include raw bits, target-entropy shares, cmi, and
+    normalized ncmi.
+  </div>
+
+  <NotebookCell index={1} title="Parallel network-wide ePID across all p(p - 1) directed pairs" code={cell1Code} output={cell1Out} />
+  <NotebookCell index={2} title="Single-pair ePID with I_dep and ACIB summary" code={cell2Code} output={cell2Out} />
+
+  <h2>API lookup</h2>
+  {entries.map((entry) => <ApiCard entry={entry} />)}
+
+  <div class="pager">
+    <a href={href('/tutorials/impact')}>Previous: Information impact</a>
+    <a href={href('/api')}>Full API lookup</a>
+  </div>
+</Layout>

@@ -1,0 +1,34 @@
+---
+import { Code } from 'astro:components';
+
+interface Props {
+  index: number;
+  title?: string;
+  code: string;
+  output?: string;
+  lang?: 'python' | 'bash';
+}
+
+const { index, title, code, output, lang = 'python' } = Astro.props;
+const cleanCode = code.trim();
+const cleanOut = output?.trim();
+---
+
+<div class="nb-cell">
+  <div class="nb-head">
+    <div>
+      <span class="nb-step">Cell {index}</span>
+      {title && <span>{title}</span>}
+    </div>
+    <button class="nb-copy" type="button" data-code={cleanCode}>Copy</button>
+  </div>
+  <div class="nb-code">
+    <Code code={cleanCode} lang={lang} themes={{ light: 'github-light', dark: 'github-dark' }} />
+  </div>
+  {cleanOut && (
+    <div class="nb-out">
+      <div class="nb-out-label">Output {index}</div>
+      <pre>{cleanOut}</pre>
+    </div>
+  )}
+</div>

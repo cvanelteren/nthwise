@@ -64,21 +64,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
-name = "jointly"
-version = "0.1.0"
-dependencies = [
- "ndarray",
- "num-complex",
- "numpy",
- "pyo3",
- "rand",
- "rand_chacha",
- "rayon",
- "rustc-hash",
- "rustfft",
-]
-
-[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -107,6 +92,21 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "rawpointer",
+]
+
+[[package]]
+name = "nthwise"
+version = "0.1.0"
+dependencies = [
+ "ndarray",
+ "num-complex",
+ "numpy",
+ "pyo3",
+ "rand",
+ "rand_chacha",
+ "rayon",
+ "rustc-hash",
+ "rustfft",
 ]
 
 [[package]]

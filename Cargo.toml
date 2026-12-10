@@ -1,13 +1,13 @@
 [package]
-name = "jointly"
+name = "nthwise"
 version = "0.1.0"
 edition = "2024"
 authors = ["Casper van Elteren <caspervanelteren@gmail.com>"]
-description = "Multivariate information theory in Rust with Python bindings, inspired by Syntropy, covering the complete 19x5 measure-estimator matrix."
+description = "High-speed multivariate information theory in Rust and Python across discrete, Gaussian, KNN, neural, and mixed estimators, including PID, ePID, and Information Impact."
 license = "MIT"
 readme = "README.md"
-repository = "https://github.com/cvanelteren/jointly"
-homepage = "https://github.com/cvanelteren/jointly"
+repository = "https://github.com/cvanelteren/nthwise"
+homepage = "https://cvanelteren.github.io/nthwise"
 keywords = ["information-theory", "entropy", "mutual-information", "pid", "synergy"]
 categories = ["science", "mathematics", "algorithms"]
 

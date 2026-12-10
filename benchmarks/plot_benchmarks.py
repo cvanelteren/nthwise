@@ -1,5 +1,5 @@
 """
-Generate a publication-grade ultraplot speedup figure comparing `jointly`
+Generate a publication-grade ultraplot speedup figure comparing `nthwise`
 against BOTH `dit` (benchmarks/results_dit.json) and `syntropy`
 (benchmarks/results.json).
 
@@ -21,18 +21,18 @@ RESULTS_DIT = ROOT / "benchmarks" / "results_dit.json"
 OUT_PNG = ROOT / "assets" / "benchmarks_speedup.png"
 OUT_SVG = ROOT / "assets" / "benchmarks_speedup.svg"
 
-# Warm Forge palette (Terracotta / Espresso / Saffron / Claret / Burnt Copper)
+# nthwise Brand Palette (Deep Royal Indigo #290C56 + Vibrant Tangerine #FD5F00)
 GROUP_COLORS = {
-    "Discrete": "#C83E2B",  # Terracotta vermilion
-    "Gaussian": "#E09419",  # Burnished saffron
-    "KNN": "#7C3238",       # Deep rust-claret
-    "Mixed": "#D96B27",     # Warm burnt copper
+    "Discrete": "#FD5F00",  # Tangerine orange
+    "Gaussian": "#290C56",  # Royal indigo
+    "KNN": "#6E3CBC",       # Vivid violet
+    "Mixed": "#F2994A",     # Warm amber
 }
-DIT_BAR_COLOR = "#C83E2B"
-DIT_PID_COLOR = "#D96B27"
-DARK_INK = "#1E120E"
-MUTED_INK = "#6E5A54"
-GRID_COLOR = "#ECE5DF"
+DIT_BAR_COLOR = "#290C56"
+DIT_PID_COLOR = "#FD5F00"
+DARK_INK = "#1E0B3B"
+MUTED_INK = "#5C4F73"
+GRID_COLOR = "#ECE8F2"
 
 
 def _fmt_ms(ms: float) -> str:
@@ -74,7 +74,7 @@ def main():
     )
 
     # ------------------------------------------------------------------
-    # Panel (a): jointly vs dit (Discrete & PID)
+    # Panel (a): nthwise vs dit (Discrete & PID)
     # ------------------------------------------------------------------
     ax0 = axs[0]
     y0 = np.arange(len(rows_dit))
@@ -137,7 +137,7 @@ def main():
     )
 
     # ------------------------------------------------------------------
-    # Panel (b): jointly vs syntropy (Discrete, Gaussian, KNN, Mixed)
+    # Panel (b): nthwise vs syntropy (Discrete, Gaussian, KNN, Mixed)
     # ------------------------------------------------------------------
     ax1 = axs[1]
     y1 = np.arange(len(rows_syn))
@@ -200,7 +200,7 @@ def main():
     )
 
     fig.suptitle(
-        "jointly CPU speedup over Python information theory libraries (same-output verified)",
+        "nthwise CPU speedup over Python information theory libraries (same-output verified)",
         fontsize=11.5,
         fontweight="bold",
         color=DARK_INK,

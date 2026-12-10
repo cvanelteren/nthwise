@@ -7,8 +7,8 @@ axioms, textbook gates, and exact information-theoretic laws.
 import numpy as np
 import pytest
 from scipy.special import roots_hermite
-import jointly as jt
-from jointly.discrete.distributions import AND_DIST, XOR_DIST, GIANT_BIT as RDN_DIST, TWO_BIT_COPY as COPY_DIST
+import nthwise as jt
+from nthwise.discrete.distributions import AND_DIST, XOR_DIST, GIANT_BIT as RDN_DIST, TWO_BIT_COPY as COPY_DIST
 
 UNQ_DIST = {(0, 0, 0): 0.25, (0, 1, 0): 0.25, (1, 0, 1): 0.25, (1, 1, 1): 0.25}
 

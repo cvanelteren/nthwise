@@ -10,7 +10,7 @@ against exact worked examples and consistency laws from:
 
 import numpy as np
 import pytest
-import jointly as jt
+import nthwise as jt
 
 
 def _stylised_h(x1: np.ndarray, x2: np.ndarray) -> np.ndarray:

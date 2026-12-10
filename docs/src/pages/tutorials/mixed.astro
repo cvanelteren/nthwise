@@ -1,0 +1,65 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import NotebookCell from '../../components/NotebookCell.astro';
+import ApiCard from '../../components/ApiCard.astro';
+import { API_ENTRIES } from '../../data/apiReference';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
+const entries = API_ENTRIES.filter((e) => e.module === 'mixed');
+
+const cell1Code = `import numpy as np
+import nthwise as nw
+
+# Two binary inputs driving a noisy continuous XOR target
+rng = np.random.default_rng(1)
+n = 5000
+d0 = rng.integers(0, 2, size=n)
+d1 = rng.integers(0, 2, size=n)
+c_xor = 3.0 * (d0 ^ d1) + 0.4 * rng.standard_normal(n)
+
+D = np.vstack([d0, d1])  # shape (n_discrete, n_samples)
+C = c_xor[None, :]       # shape (n_continuous, n_samples)
+
+_, mi_mix = nw.mixed.mutual_information(D, C, continuous_estimator="knn", k=5)
+_, o_mix  = nw.mixed.o_information(D, C, continuous_estimator="knn", k=5)
+print(f"Mixed MI((d0, d1); c_xor): {mi_mix:.4f} nats")
+print(f"Mixed O-info:              {o_mix:+.4f} nats (synergistic!)")`;
+
+const cell1Out = `Mixed MI((d0, d1); c_xor): 0.6908 nats
+Mixed O-info:              -0.6955 nats (synergistic!)`;
+
+const cell2Code = `# Indices 0 and 1 address discrete variables; index 2 addresses the continuous target
+pid_mix = nw.mixed.partial_information_decomposition(
+    (0, 1), (2,), D, C, redundancy_function="mmi", continuous_estimator="knn", k=5
+)
+print("Mixed PID (MMI):", {k: round(float(v), 4) for k, v in sorted(pid_mix.items())})`;
+
+const cell2Out = `Mixed PID (MMI): {((0,),): 0.0, ((0,), (1,)): -0.0024, ((0, 1),): 0.6931, ((1,),): 0.0001}`;
+---
+
+<Layout title="Mixed variables" showSidebar={true} currentPath="/tutorials/mixed">
+  <p class="section-kicker">05 · nthwise.mixed · nats</p>
+  <h1>Mixed discrete and continuous</h1>
+  <p class="lead">
+    Chain-rule estimators for joint discrete labels and continuous signals using Gaussian, KNN, or
+    neural continuous backends. Continuous variables stay unbinned.
+  </p>
+
+  <div class="note-box">
+    <strong>Indexing:</strong> Pass discrete_vars with shape (n_d, n_samples) and continuous_vars
+    with shape (n_c, n_samples). Joint indices 0 to n_d - 1 refer to discrete variables, and n_d to
+    n_d + n_c - 1 refer to continuous variables.
+  </div>
+
+  <NotebookCell index={1} title="Mixed mutual information and synergistic O-information" code={cell1Code} output={cell1Out} />
+  <NotebookCell index={2} title="Mixed PID (synergy recovers ln 2 = 0.6931 nats)" code={cell2Code} output={cell2Out} />
+
+  <h2>API lookup</h2>
+  {entries.map((entry) => <ApiCard entry={entry} />)}
+
+  <div class="pager">
+    <a href={href('/tutorials/neural')}>Previous: Normalizing flows</a>
+    <a href={href('/tutorials/impact')}>Next: Information impact</a>
+  </div>
+</Layout>

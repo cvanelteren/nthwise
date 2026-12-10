@@ -13,7 +13,7 @@ References
 
 import numpy as np
 import pytest
-import jointly as jt
+import nthwise as jt
 
 
 # ---------------------------------------------------------------------------

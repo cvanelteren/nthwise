@@ -1,0 +1,451 @@
+---
+import { BENCH_DIT, BENCH_SYNTROPY } from '../data/benchmarks';
+const payload = JSON.stringify({ dit: BENCH_DIT, syntropy: BENCH_SYNTROPY });
+---
+
+<div class="d3-bench" id="d3-bench" data-bench={payload}>
+  <div class="d3-toolbar">
+    <div class="d3-tabs" role="tablist" aria-label="Benchmark view">
+      <button class="d3-tab active" type="button" data-mode="dit" role="tab" aria-selected="true">
+        Speedup vs dit (9)
+      </button>
+      <button class="d3-tab" type="button" data-mode="syntropy" role="tab" aria-selected="false">
+        Speedup vs syntropy (13)
+      </button>
+      <button class="d3-tab" type="button" data-mode="runtime" role="tab" aria-selected="false">
+        Runtime comparison (ms)
+      </button>
+    </div>
+    <div class="d3-legend" id="d3-legend" aria-hidden="true"></div>
+  </div>
+
+  <div class="d3-stage" id="d3-stage"></div>
+  <div class="d3-tooltip" id="d3-tooltip" role="status" aria-live="polite"></div>
+
+  <div class="d3-footnote">
+    Hover any row to inspect wall-clock timings and maximum numerical difference against the reference library.
+    Reproduce all timings from the <a href="https://github.com/cvanelteren/nthwise/tree/main/benchmarks" target="_blank" rel="noreferrer">benchmarks directory</a>.
+  </div>
+</div>
+
+<script>
+  import * as d3 from 'd3';
+
+  interface Row {
+    baseline: 'dit' | 'syntropy';
+    group: string;
+    name: string;
+    rustMs: number;
+    pythonMs: number;
+    speedup: number;
+    maxDiff: number;
+  }
+
+  const root = document.getElementById('d3-bench');
+  const stage = document.getElementById('d3-stage');
+  const legendEl = document.getElementById('d3-legend');
+  const tooltip = document.getElementById('d3-tooltip');
+  const tabs = root?.querySelectorAll<HTMLButtonElement>('.d3-tab') ?? [];
+
+  if (root && stage && legendEl && tooltip) {
+    const raw = JSON.parse(root.getAttribute('data-bench') || '{}') as {
+      dit: Row[];
+      syntropy: Row[];
+    };
+
+    let currentMode: 'dit' | 'syntropy' | 'runtime' = 'dit';
+
+    const getPalette = () => {
+      const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+      return {
+        ink: dark ? '#F2EEE7' : '#1E1926',
+        muted: dark ? '#ADA5BA' : '#585064',
+        faint: dark ? '#7E768C' : '#847B90',
+        grid: dark ? 'rgba(255,255,255,0.08)' : 'rgba(41,12,86,0.09)',
+        axis: dark ? 'rgba(255,255,255,0.22)' : 'rgba(41,12,86,0.24)',
+        groups: {
+          PID: dark ? '#FF741F' : '#FD5F00',
+          'Multivariate / IPF': dark ? '#B79AF8' : '#290C56',
+          Discrete: dark ? '#FF741F' : '#FD5F00',
+          Gaussian: dark ? '#B79AF8' : '#290C56',
+          KNN: dark ? '#8C6AF5' : '#6E3CBC',
+          Mixed: dark ? '#F5A962' : '#D97706',
+        } as Record<string, string>,
+        rustDot: dark ? '#FF741F' : '#FD5F00',
+        pyDot: dark ? '#B79AF8' : '#290C56',
+        linkLine: dark ? 'rgba(255,255,255,0.24)' : 'rgba(41,12,86,0.24)',
+      };
+    };
+
+    const fmtMs = (v: number) =>
+      v < 0.1 ? `${v.toFixed(3)} ms` : v < 10 ? `${v.toFixed(2)} ms` : v < 100 ? `${v.toFixed(1)} ms` : `${Math.round(v)} ms`;
+
+    const fmtDiff = (v: number) => (v === 0 ? '0 (exact)' : v.toExponential(2));
+
+    const showTip = (event: MouseEvent, d: Row) => {
+      const baseLabel = d.baseline === 'dit' ? 'dit v2.4' : 'syntropy';
+      tooltip.innerHTML = `
+        <div class="tip-title">${d.name}</div>
+        <div class="tip-sub">${d.group} · compared with ${baseLabel}</div>
+        <div class="tip-grid">
+          <span>nthwise</span><strong>${fmtMs(d.rustMs)}</strong>
+          <span>${baseLabel}</span><strong>${fmtMs(d.pythonMs)}</strong>
+          <span>Speedup</span><strong class="tip-accent">${d.speedup.toFixed(1)}×</strong>
+          <span>Max abs diff</span><strong>${fmtDiff(d.maxDiff)}</strong>
+        </div>
+      `;
+      tooltip.classList.add('visible');
+      moveTip(event);
+    };
+
+    const moveTip = (event: MouseEvent) => {
+      const box = root.getBoundingClientRect();
+      const tipW = tooltip.offsetWidth || 250;
+      const tipH = tooltip.offsetHeight || 130;
+      let left = event.clientX - box.left + 16;
+      let top = event.clientY - box.top - tipH / 2;
+      if (left + tipW > box.width - 8) left = event.clientX - box.left - tipW - 16;
+      if (left < 8) left = 8;
+      if (top < 8) top = 8;
+      tooltip.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+    };
+
+    const hideTip = () => {
+      tooltip.classList.remove('visible');
+    };
+
+    const renderLegend = (items: { label: string; color: string }[]) => {
+      legendEl.innerHTML = items
+        .map(
+          (it) =>
+            `<span class="d3-leg-item"><i style="background:${it.color}"></i>${it.label}</span>`
+        )
+        .join('');
+    };
+
+    const render = (animate = false) => {
+      const pal = getPalette();
+      const width = Math.max(stage.clientWidth || 920, 320);
+      const compact = width < 640;
+
+      const rows: Row[] =
+        currentMode === 'dit'
+          ? raw.dit
+          : currentMode === 'syntropy'
+            ? raw.syntropy
+            : [...raw.dit, ...raw.syntropy].sort((a, b) => b.speedup - a.speedup);
+
+      const rowH = currentMode === 'runtime' ? 30 : 38;
+      const margin = {
+        top: 14,
+        right: compact ? 86 : 158,
+        bottom: 54,
+        left: compact ? 150 : 242,
+      };
+      const innerW = Math.max(width - margin.left - margin.right, 120);
+      const innerH = rows.length * rowH;
+      const height = innerH + margin.top + margin.bottom;
+
+      stage.innerHTML = '';
+
+      const svg = d3
+        .select(stage)
+        .append('svg')
+        .attr('viewBox', `0 0 ${width} ${height}`)
+        .attr('width', '100%')
+        .attr('height', height)
+        .style('display', 'block')
+        .style('overflow', 'visible');
+
+      const g = svg.append('g').attr('transform', `translate(${margin.left},${margin.top})`);
+
+      const y = d3
+        .scaleBand<string>()
+        .domain(rows.map((d) => `${d.baseline}:${d.name}`))
+        .range([0, innerH])
+        .padding(currentMode === 'runtime' ? 0.34 : 0.3);
+
+      if (currentMode === 'dit' || currentMode === 'syntropy') {
+        const uniqGroups = Array.from(new Set(rows.map((d) => d.group)));
+        renderLegend(uniqGroups.map((gr) => ({ label: gr, color: pal.groups[gr] || pal.rustDot })));
+
+        const xMax = currentMode === 'dit' ? 750 : 500;
+        const x = d3.scaleLog().domain([1, xMax]).range([0, innerW]).clamp(true);
+        const ticks = currentMode === 'dit' ? [1, 10, 50, 100, 500] : [1, 5, 10, 50, 100, 300];
+
+        // Vertical hairline grid
+        g.selectAll('.grid-line')
+          .data(ticks)
+          .join('line')
+          .attr('x1', (t) => x(t))
+          .attr('x2', (t) => x(t))
+          .attr('y1', 0)
+          .attr('y2', innerH)
+          .attr('stroke', (t) => (t === 1 ? pal.axis : pal.grid))
+          .attr('stroke-dasharray', (t) => (t === 1 ? 'none' : '2,3'));
+
+        // Bottom axis ticks
+        g.selectAll('.x-tick')
+          .data(ticks)
+          .join('text')
+          .attr('x', (t) => x(t))
+          .attr('y', innerH + 22)
+          .attr('text-anchor', 'middle')
+          .attr('fill', pal.faint)
+          .attr('font-size', '12px')
+          .text((t) => `${t}×`);
+
+        g.append('text')
+          .attr('x', innerW / 2)
+          .attr('y', innerH + 46)
+          .attr('text-anchor', 'middle')
+          .attr('fill', pal.muted)
+          .attr('font-size', '12px')
+          .text(
+            currentMode === 'dit'
+              ? 'Speedup factor over dit v2.4 (logarithmic scale)'
+              : 'Speedup factor over syntropy (logarithmic scale)'
+          );
+
+        const rowG = g
+          .selectAll<SVGGElement, Row>('.bar-row')
+          .data(rows)
+          .join('g')
+          .attr('class', 'bar-row')
+          .style('cursor', 'pointer')
+          .on('mouseenter', function (event, d) {
+            rowG.transition().duration(140).style('opacity', (o) => (o === d ? 1 : 0.36));
+            showTip(event, d);
+          })
+          .on('mousemove', (event) => moveTip(event))
+          .on('mouseleave', () => {
+            rowG.transition().duration(180).style('opacity', 1);
+            hideTip();
+          });
+
+        // Subtle full-row hit target
+        rowG
+          .append('rect')
+          .attr('x', -margin.left)
+          .attr('y', (d) => (y(`${d.baseline}:${d.name}`) ?? 0) - 4)
+          .attr('width', width)
+          .attr('height', y.bandwidth() + 8)
+          .attr('fill', 'transparent');
+
+        // Left task label
+        rowG
+          .append('text')
+          .attr('x', -14)
+          .attr('y', (d) => (y(`${d.baseline}:${d.name}`) ?? 0) + y.bandwidth() / 2)
+          .attr('dy', '0.35em')
+          .attr('text-anchor', 'end')
+          .attr('fill', pal.ink)
+          .attr('font-size', compact ? '11.5px' : '13px')
+          .attr('font-weight', 500)
+          .text((d) => (compact && d.name.length > 21 ? `${d.name.slice(0, 20)}…` : d.name));
+
+        // Bar (immediate on initial paint, smooth D3 transition on tab switch)
+        const bars = rowG
+          .append('rect')
+          .attr('x', 0)
+          .attr('y', (d) => y(`${d.baseline}:${d.name}`) ?? 0)
+          .attr('height', y.bandwidth())
+          .attr('rx', 4)
+          .attr('fill', (d) => pal.groups[d.group] || pal.rustDot);
+
+        if (animate) {
+          bars
+            .attr('width', 0)
+            .transition()
+            .duration(440)
+            .delay((_, i) => i * 20)
+            .ease(d3.easeCubicOut)
+            .attr('width', (d) => Math.max(x(d.speedup), 4));
+        } else {
+          bars.attr('width', (d) => Math.max(x(d.speedup), 4));
+        }
+
+        // Right-hand inline value + runtime
+        const labels = rowG
+          .append('text')
+          .attr('x', (d) => x(d.speedup) + 10)
+          .attr('y', (d) => (y(`${d.baseline}:${d.name}`) ?? 0) + y.bandwidth() / 2)
+          .attr('dy', '0.35em')
+          .attr('font-size', compact ? '11.5px' : '12.5px')
+          .style('opacity', animate ? 0 : 1);
+
+        labels
+          .append('tspan')
+          .attr('fill', pal.ink)
+          .attr('font-weight', 700)
+          .text((d) => `${d.speedup.toFixed(1)}×`);
+
+        if (!compact) {
+          labels
+            .append('tspan')
+            .attr('fill', pal.faint)
+            .attr('font-weight', 400)
+            .text((d) => `  (${fmtMs(d.rustMs)})`);
+        }
+
+        if (animate) {
+          labels
+            .transition()
+            .duration(340)
+            .delay((_, i) => 110 + i * 18)
+            .style('opacity', 1);
+        }
+      } else {
+        // Runtime dumbbell comparison across all 22 workloads (ms, log scale)
+        renderLegend([
+          { label: 'nthwise (Rust)', color: pal.rustDot },
+          { label: 'dit / syntropy (Python)', color: pal.pyDot },
+        ]);
+
+        const x = d3.scaleLog().domain([0.03, 2500]).range([0, innerW]).clamp(true);
+        const ticks = [0.05, 0.1, 1, 10, 100, 1000];
+
+        g.selectAll('.grid-line')
+          .data(ticks)
+          .join('line')
+          .attr('x1', (t) => x(t))
+          .attr('x2', (t) => x(t))
+          .attr('y1', 0)
+          .attr('y2', innerH)
+          .attr('stroke', pal.grid)
+          .attr('stroke-dasharray', '2,3');
+
+        g.selectAll('.x-tick')
+          .data(ticks)
+          .join('text')
+          .attr('x', (t) => x(t))
+          .attr('y', innerH + 22)
+          .attr('text-anchor', 'middle')
+          .attr('fill', pal.faint)
+          .attr('font-size', '12px')
+          .text((t) => (t < 1 ? `${t} ms` : `${t} ms`));
+
+        g.append('text')
+          .attr('x', innerW / 2)
+          .attr('y', innerH + 46)
+          .attr('text-anchor', 'middle')
+          .attr('fill', pal.muted)
+          .attr('font-size', '12px')
+          .text('Wall-clock runtime in milliseconds (left is faster, logarithmic scale)');
+
+        const rowG = g
+          .selectAll<SVGGElement, Row>('.db-row')
+          .data(rows)
+          .join('g')
+          .attr('class', 'db-row')
+          .style('cursor', 'pointer')
+          .on('mouseenter', function (event, d) {
+            rowG.transition().duration(140).style('opacity', (o) => (o === d ? 1 : 0.3));
+            showTip(event, d);
+          })
+          .on('mousemove', (event) => moveTip(event))
+          .on('mouseleave', () => {
+            rowG.transition().duration(180).style('opacity', 1);
+            hideTip();
+          });
+
+        rowG
+          .append('rect')
+          .attr('x', -margin.left)
+          .attr('y', (d) => (y(`${d.baseline}:${d.name}`) ?? 0) - 3)
+          .attr('width', width)
+          .attr('height', y.bandwidth() + 6)
+          .attr('fill', 'transparent');
+
+        rowG
+          .append('text')
+          .attr('x', -14)
+          .attr('y', (d) => (y(`${d.baseline}:${d.name}`) ?? 0) + y.bandwidth() / 2)
+          .attr('dy', '0.35em')
+          .attr('text-anchor', 'end')
+          .attr('fill', pal.ink)
+          .attr('font-size', compact ? '11px' : '12.2px')
+          .attr('font-weight', 500)
+          .text((d) => {
+            const tag = d.baseline === 'dit' ? 'dit' : 'syn';
+            const full = `${d.name} (${tag})`;
+            return compact && full.length > 22 ? `${full.slice(0, 21)}…` : full;
+          });
+
+        // Connector line
+        const lines = rowG
+          .append('line')
+          .attr('x1', (d) => x(d.rustMs))
+          .attr('y1', (d) => (y(`${d.baseline}:${d.name}`) ?? 0) + y.bandwidth() / 2)
+          .attr('y2', (d) => (y(`${d.baseline}:${d.name}`) ?? 0) + y.bandwidth() / 2)
+          .attr('stroke', pal.linkLine)
+          .attr('stroke-width', 2);
+
+        if (animate) {
+          lines
+            .attr('x2', (d) => x(d.rustMs))
+            .transition()
+            .duration(420)
+            .delay((_, i) => i * 14)
+            .ease(d3.easeCubicOut)
+            .attr('x2', (d) => x(d.pythonMs));
+        } else {
+          lines.attr('x2', (d) => x(d.pythonMs));
+        }
+
+        // nthwise dot
+        rowG
+          .append('circle')
+          .attr('cx', (d) => x(d.rustMs))
+          .attr('cy', (d) => (y(`${d.baseline}:${d.name}`) ?? 0) + y.bandwidth() / 2)
+          .attr('r', 5)
+          .attr('fill', pal.rustDot);
+
+        // baseline dot
+        rowG
+          .append('circle')
+          .attr('cx', (d) => x(d.pythonMs))
+          .attr('cy', (d) => (y(`${d.baseline}:${d.name}`) ?? 0) + y.bandwidth() / 2)
+          .attr('r', 4.5)
+          .attr('fill', pal.pyDot);
+
+        // Right speedup annotation
+        rowG
+          .append('text')
+          .attr('x', innerW + 12)
+          .attr('y', (d) => (y(`${d.baseline}:${d.name}`) ?? 0) + y.bandwidth() / 2)
+          .attr('dy', '0.35em')
+          .attr('fill', pal.muted)
+          .attr('font-size', '12px')
+          .attr('font-weight', 600)
+          .text((d) => `${d.speedup.toFixed(1)}× faster`);
+      }
+    };
+
+    tabs.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.getAttribute('data-mode') as 'dit' | 'syntropy' | 'runtime';
+        if (!mode || mode === currentMode) return;
+        currentMode = mode;
+        tabs.forEach((t) => {
+          const active = t === btn;
+          t.classList.toggle('active', active);
+          t.setAttribute('aria-selected', String(active));
+        });
+        render(true);
+      });
+    });
+
+    render(false);
+
+    // Re-render cleanly on viewport resize or dark/light theme change
+    let resizeTimer: number | undefined;
+    window.addEventListener('resize', () => {
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => render(false), 120);
+    });
+
+    const obs = new MutationObserver(() => render(false));
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  }
+</script>

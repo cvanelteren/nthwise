@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="https://pypi.org/project/nthwise/"><img src="https://img.shields.io/pypi/v/nthwise?style=flat&color=FD5F00&labelColor=290C56&logo=pypi&logoColor=white" alt="PyPI" /></a>
+  <a href="https://crates.io/crates/nthwise"><img src="https://img.shields.io/crates/v/nthwise?style=flat&color=FD5F00&labelColor=290C56&logo=rust&logoColor=white" alt="crates.io" /></a>
   <a href="https://nthwise.readthedocs.io"><img src="https://img.shields.io/readthedocs/nthwise?style=flat&labelColor=290C56&logo=readthedocs&logoColor=white" alt="Documentation" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.9+-3776AB?style=flat&logo=python&logoColor=white" alt="Python 3.9+" /></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.85+-FD5F00?style=flat&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>

@@ -231,8 +231,8 @@ fn finalize_lattice<A>(
     })
 }
 
-/// Scalar Möbius inversion over a lattice: given total_info[i] for each node i,
-/// returns pi[i] = total_info[i] - sum_{d in descendants[i]} pi[d].
+/// Scalar Möbius inversion over a lattice: given `total_info[i]` for each node `i`,
+/// returns `pi[i] = total_info[i] - sum_{d in descendants[i]} pi[d]`.
 pub fn mobius_inversion_scalar<A>(lattice: &Lattice<A>, total_info: &[f64]) -> Vec<f64> {
     let n = lattice.atoms.len();
     let mut pi = vec![0.0; n];
@@ -246,7 +246,7 @@ pub fn mobius_inversion_scalar<A>(lattice: &Lattice<A>, total_info: &[f64]) -> V
     pi
 }
 
-/// Vectorized Möbius inversion over a lattice for sample arrays (each node has a Vec<f64> of length T).
+/// Vectorized Möbius inversion over a lattice for sample arrays (each node has a `Vec<f64>` of length `T`).
 pub fn mobius_inversion_vec<A>(lattice: &Lattice<A>, total_info: &[Vec<f64>]) -> Vec<Vec<f64>> {
     let n = lattice.atoms.len();
     let t = if n > 0 { total_info[0].len() } else { 0 };

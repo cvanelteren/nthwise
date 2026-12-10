@@ -7,12 +7,25 @@ description = "High-speed multivariate information theory in Rust and Python acr
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/cvanelteren/nthwise"
-homepage = "https://cvanelteren.github.io/nthwise"
+homepage = "https://nthwise.readthedocs.io"
+documentation = "https://docs.rs/nthwise"
 keywords = ["information-theory", "entropy", "mutual-information", "pid", "synergy"]
 categories = ["science", "mathematics", "algorithms"]
+exclude = [
+    "assets/",
+    "benchmarks/",
+    "docs/",
+    "paper/",
+    "python/",
+    "tests/",
+    ".github/",
+    ".readthedocs.yaml",
+    ".zenodo.json",
+    "pyproject.toml",
+]
 
 [lib]
-name = "_core"
+name = "nthwise"
 crate-type = ["cdylib", "rlib"]
 
 [features]

@@ -7,11 +7,11 @@
 //! - van Elteren, C., Quax, R., & Sloot, P. M. A. (2022).
 //!   The dynamic importance of nodes is poorly predicted by static structural features.
 //!   Physica A: Statistical Mechanics and its Applications, 593, 126889.
-//!   https://arxiv.org/abs/1904.06654
+//!   <https://arxiv.org/abs/1904.06654>
 //! - van Elteren, C., Quax, R., & Sloot, P. M. A. (2024).
 //!   Cascades Towards Noise-Induced Transitions on Networks Revealed Using Information Flows.
 //!   Entropy, 26(12), 1050.
-//!   https://doi.org/10.3390/e26121050
+//!   <https://doi.org/10.3390/e26121050>
 
 use crate::core_math::cov_matrix;
 use crate::gaussian;

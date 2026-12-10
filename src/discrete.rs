@@ -663,7 +663,7 @@ pub fn connected_information(
 // Decompositions (PED, PID, GID, Phi-ID, Representational Complexity, I_dep)
 // =========================================================================
 
-/// For each state index `si` in `dist`, map subset (sorted Vec<usize>) -> local entropy `-log2(p)`.
+/// For each state index `si` in `dist`, map subset (sorted `Vec<usize>`) -> local entropy `-log2(p)`.
 pub fn local_precompute_sources(
     dist: &DiscreteDist,
 ) -> FxHashMap<State, FxHashMap<Vec<usize>, f64>> {

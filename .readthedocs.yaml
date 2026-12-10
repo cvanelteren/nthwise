@@ -1,0 +1,11 @@
+version: 2
+
+build:
+  os: ubuntu-lts-latest
+  tools:
+    nodejs: "22"
+  commands:
+    - npm --prefix docs ci
+    - ASTRO_TELEMETRY_DISABLED=1 npm --prefix docs run build
+    - mkdir -p "$READTHEDOCS_OUTPUT/html"
+    - cp -r docs/dist/* "$READTHEDOCS_OUTPUT/html/"

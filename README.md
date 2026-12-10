@@ -114,11 +114,11 @@ maturin develop --release
 # Run Rust unit tests (21 tests)
 cargo test --release
 
-# Run Python verification tests (60+ tests)
+# Run Python verification tests (69 tests)
 python -m pytest tests/ -v
 ```
 
-`nthwise` passes 21 Rust tests, 60 Python verification tests, exact checks against `dit` v2.4, and all 201 non-PyTorch tests from the `syntropy` suite.
+`nthwise` passes 21 Rust tests, 69 Python verification tests, exact checks against `dit` v2.4, and all 201 non-PyTorch tests from the `syntropy` suite.
 
 ## References and citation
 

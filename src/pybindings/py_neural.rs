@@ -120,17 +120,19 @@ impl PyNormalizingFlow {
 pub(crate) fn parse_flow_cfg(d: Option<&Bound<'_, PyDict>>) -> PyResult<FlowConfig> {
     let mut cfg = FlowConfig::default();
     if let Some(dict) = d {
-        if let Some(v) = dict.get_item("num_layers")? {
-            cfg.num_layers = v.extract()?;
-        }
-        if let Some(v) = dict.get_item("hidden_features")? {
-            cfg.hidden_features = v.extract()?;
-        }
-        if let Some(v) = dict.get_item("dropout_probability")? {
-            cfg.dropout_probability = v.extract()?;
-        }
-        if let Some(v) = dict.get_item("seed")? {
-            cfg.seed = v.extract()?;
+        for (k, v) in dict.iter() {
+            let key: String = k.extract()?;
+            match key.as_str() {
+                "num_layers" => cfg.num_layers = v.extract()?,
+                "hidden_features" => cfg.hidden_features = v.extract()?,
+                "dropout_probability" => cfg.dropout_probability = v.extract()?,
+                "seed" => cfg.seed = v.extract()?,
+                _ => {
+                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                        "Unknown flow_kwargs key '{key}'. Expected one of: num_layers, hidden_features, dropout_probability, seed."
+                    )));
+                }
+            }
         }
     }
     Ok(cfg)
@@ -140,26 +142,22 @@ pub(crate) fn parse_train_cfg(d: Option<&Bound<'_, PyDict>>, verbose: bool) -> P
     let mut cfg = TrainConfig::default();
     cfg.verbose = verbose;
     if let Some(dict) = d {
-        if let Some(v) = dict.get_item("batch_size")? {
-            cfg.batch_size = v.extract()?;
-        }
-        if let Some(v) = dict.get_item("lr")? {
-            cfg.lr = v.extract()?;
-        }
-        if let Some(v) = dict.get_item("num_epochs")? {
-            cfg.num_epochs = v.extract()?;
-        }
-        if let Some(v) = dict.get_item("weight_decay")? {
-            cfg.weight_decay = v.extract()?;
-        }
-        if let Some(v) = dict.get_item("convergence_threshold")? {
-            cfg.convergence_threshold = v.extract()?;
-        }
-        if let Some(v) = dict.get_item("alpha")? {
-            cfg.alpha = v.extract()?;
-        }
-        if let Some(v) = dict.get_item("seed")? {
-            cfg.seed = v.extract()?;
+        for (k, v) in dict.iter() {
+            let key: String = k.extract()?;
+            match key.as_str() {
+                "batch_size" => cfg.batch_size = v.extract()?,
+                "lr" => cfg.lr = v.extract()?,
+                "num_epochs" | "epochs" => cfg.num_epochs = v.extract()?,
+                "weight_decay" => cfg.weight_decay = v.extract()?,
+                "convergence_threshold" => cfg.convergence_threshold = v.extract()?,
+                "alpha" => cfg.alpha = v.extract()?,
+                "seed" => cfg.seed = v.extract()?,
+                _ => {
+                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                        "Unknown train_kwargs key '{key}'. Expected one of: batch_size, lr, num_epochs, epochs, weight_decay, convergence_threshold, alpha, seed."
+                    )));
+                }
+            }
         }
     }
     Ok(cfg)

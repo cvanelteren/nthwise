@@ -131,6 +131,9 @@ pub fn local_differential_entropy_1d(data: &ArrayView1<f64>) -> Array1<f64> {
     let mean = data.iter().sum::<f64>() / (n as f64);
     let var = data.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / (n as f64);
     let std = var.sqrt();
+    if std == 0.0 {
+        return Array1::from_elem(n, f64::NEG_INFINITY);
+    }
     let const_term = 0.5 * TWO_PI.ln() + std.ln();
     Array1::from_iter(data.iter().map(|&v| {
         let z = (v - mean) / std;

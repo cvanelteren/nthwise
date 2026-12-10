@@ -340,7 +340,7 @@ def test_neural_analytical_gaussian_entropy_and_mi():
     mi_exact = -0.5 * np.log(1.0 - rho**2)
 
     flow_kw = {"num_layers": 3, "hidden_features": 24, "seed": 0}
-    train_kw = {"epochs": 80, "batch_size": 256, "lr": 0.01}
+    train_kw = {"num_epochs": 80, "batch_size": 256, "lr": 0.01}
 
     _, h_neural, _ = jt.neural.differential_entropy((0, 1), data, flow_kwargs=flow_kw, train_kwargs=train_kw)
     _, mi_neural = jt.neural.mutual_information(

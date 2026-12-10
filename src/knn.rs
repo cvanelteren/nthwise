@@ -1487,10 +1487,10 @@ pub fn sample_entropy(
     let counts_small = tree_small.count_neighbors_from_rows(&embed_small, n, r, norm) - (n as u64);
     let counts_big = tree_big.count_neighbors_from_rows(&embed_big, n, r, norm) - (n as u64);
 
-    if counts_big == 0 {
+    if counts_big == 0 || counts_small == 0 {
         f64::INFINITY
     } else {
-        -((counts_big as f64) / (counts_small as f64)).ln()
+        (-((counts_big as f64) / (counts_small as f64)).ln()).max(0.0)
     }
 }
 
@@ -1513,7 +1513,11 @@ pub fn cross_sample_entropy(
         let mean = s.iter().sum::<f64>() / (total as f64);
         let var = s.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / (total as f64);
         let std = var.sqrt();
-        s.into_iter().map(|v| (v - mean) / std).collect()
+        if std == 0.0 {
+            vec![0.0; total]
+        } else {
+            s.into_iter().map(|v| (v - mean) / std).collect()
+        }
     };
 
     let sx = zscore_row(idx_x);
@@ -1537,10 +1541,10 @@ pub fn cross_sample_entropy(
     let b = tree_y_small.count_neighbors_from_rows(&ex_small, n, r, norm);
     let a = tree_y_big.count_neighbors_from_rows(&ex_big, n, r, norm);
 
-    if a == 0 {
+    if a == 0 || b == 0 {
         f64::INFINITY
     } else {
-        -((a as f64) / (b as f64)).ln()
+        (-((a as f64) / (b as f64)).ln()).max(0.0)
     }
 }
 

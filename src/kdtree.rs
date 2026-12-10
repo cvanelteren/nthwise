@@ -457,6 +457,9 @@ impl KdTree {
 
     /// Count how many points in the tree fall within distance <= raw_r of `q`.
     fn count_ball_node(&self, node_idx: usize, q: &[f64], raw_r: f64, metric: Metric) -> usize {
+        if raw_r.is_nan() || q.iter().any(|x| x.is_nan()) {
+            return 0;
+        }
         match &self.nodes[node_idx] {
             Node::Leaf { start, end } => {
                 let dim = self.dim;

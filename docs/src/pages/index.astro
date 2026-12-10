@@ -2,15 +2,10 @@
 import Layout from '../layouts/Layout.astro';
 import NotebookCell from '../components/NotebookCell.astro';
 import SpeedupChart from '../components/SpeedupChart.astro';
-import { MODULE_META } from '../data/apiReference';
+import { MODULE_META, TUTORIAL_REGIMES } from '../data/apiReference';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
-
-const modules = Object.entries(MODULE_META) as [
-  keyof typeof MODULE_META,
-  (typeof MODULE_META)[keyof typeof MODULE_META]
-][];
 
 const quickCode = `import numpy as np
 import nthwise as nw
@@ -30,44 +25,50 @@ Markov Connected Info: [0.6733, 0.0]`;
 ---
 
 <Layout title="Multivariate information theory in Rust and Python" fullBleed={true} currentPath="/">
-  <!-- 1. Big editorial banner with floating information-theory formulas behind -->
+  <!-- Big hero banner with floating formulas drifting in and out of subtle focus -->
   <section class="hero-stage">
     <div class="formula-field" aria-hidden="true">
-      <span class="formula" style="top: 8%; left: 5%; font-size: 1.55rem; --dur: 26s; --dx: 18px; --dy: -14px; --rot: -3deg;">
+      <span class="formula" style="top: 8%; left: 5%; font-size: 1.75rem; --dur: 28s; --delay: -11s; --dx: 38px; --dy: -22px; --s0: 0.86; --s1: 1.28; --s2: 0.9; --peak: 0.28; --rot: -2.5deg;">
         H(X) = &minus;&sum;<sub>x</sub> p(x) log<sub>2</sub> p(x)
       </span>
-      <span class="formula warm" style="top: 12%; right: 7%; font-size: 1.75rem; --dur: 22s; --delay: -4s; --dx: -16px; --dy: 16px; --rot: 2deg;">
+      <span class="formula warm" style="top: 10%; right: 6%; font-size: 1.9rem; --dur: 31s; --delay: -14s; --dx: -36px; --dy: 24px; --s0: 0.84; --s1: 1.3; --s2: 0.88; --peak: 0.27; --rot: 2deg;">
         &Omega;(X) = <span class="rm">TC</span>(X) &minus; <span class="rm">DTC</span>(X)
       </span>
-      <span class="formula" style="top: 26%; left: 2%; font-size: 1.35rem; --dur: 29s; --delay: -9s; --dx: 14px; --dy: 20px; --rot: 1.5deg;">
+      <span class="formula" style="top: 25%; left: 2%; font-size: 1.45rem; --dur: 34s; --delay: -4s; --dx: 32px; --dy: 28px; --s0: 0.85; --s1: 1.22; --s2: 0.9; --peak: 0.24; --rot: 1.5deg;">
         I(S<sub>1</sub>, S<sub>2</sub>; T) = R + U<sub>1</sub> + U<sub>2</sub> + S
       </span>
-      <span class="formula" style="top: 28%; right: 3%; font-size: 1.45rem; --dur: 25s; --delay: -2s; --dx: -18px; --dy: -16px; --rot: -2deg;">
+      <span class="formula" style="top: 26%; right: 3%; font-size: 1.65rem; --dur: 27s; --delay: -22s; --dx: -34px; --dy: -24px; --s0: 0.84; --s1: 1.28; --s2: 0.92; --peak: 0.27; --rot: -2deg;">
         &mu;<sub>i</sub> = &int;<sub>0</sub><sup>&infin;</sup> (I(s<sub>i</sub><sup>&tau;</sup> : S<sup>&tau;+t</sup>) &minus; &omega;<sub>i</sub>) dt
       </span>
-      <span class="formula warm" style="top: 48%; left: 3%; font-size: 1.6rem; --dur: 23s; --delay: -7s; --dx: 16px; --dy: -18px; --rot: -1.5deg;">
+      <span class="formula warm" style="top: 47%; left: 3%; font-size: 1.85rem; --dur: 29s; --delay: -13s; --dx: 34px; --dy: -26px; --s0: 0.85; --s1: 1.32; --s2: 0.9; --peak: 0.29; --rot: -1.5deg;">
         &omega;<sub>i</sub> = lim<sub>t&rarr;&infin;</sub> I(s<sub>i</sub><sup>&tau;</sup> : S<sup>&tau;+t</sup>)
       </span>
-      <span class="formula" style="top: 50%; right: 4%; font-size: 1.3rem; --dur: 28s; --delay: -11s; --dx: -14px; --dy: 14px; --rot: 2.5deg;">
+      <span class="formula" style="top: 49%; right: 3%; font-size: 1.4rem; --dur: 32s; --delay: -6s; --dx: -30px; --dy: 24px; --s0: 0.86; --s1: 1.24; --s2: 0.92; --peak: 0.24; --rot: 2deg;">
         I(X<sub>i</sub>; X<sub>k</sub> | E<sub>i&rarr;k</sub>) &approx; I(X<sub>i</sub>; X<sub>k</sub> | Z<sub>i&rarr;k</sub>)
       </span>
-      <span class="formula" style="top: 68%; left: 6%; font-size: 1.4rem; --dur: 24s; --delay: -5s; --dx: 20px; --dy: 12px; --rot: 2deg;">
+      <span class="formula" style="top: 68%; left: 5%; font-size: 1.55rem; --dur: 26s; --delay: -19s; --dx: 40px; --dy: 18px; --s0: 0.84; --s1: 1.26; --s2: 0.88; --peak: 0.26; --rot: 1.8deg;">
         I<sup>(k)</sup> = H(P<sup>(k&minus;1)</sup>) &minus; H(P<sup>(k)</sup>)
       </span>
-      <span class="formula warm" style="top: 70%; right: 6%; font-size: 1.55rem; --dur: 27s; --delay: -13s; --dx: -16px; --dy: -14px; --rot: -2.5deg;">
+      <span class="formula warm" style="top: 69%; right: 6%; font-size: 1.7rem; --dur: 30s; --delay: -12s; --dx: -34px; --dy: -20px; --s0: 0.85; --s1: 1.28; --s2: 0.9; --peak: 0.28; --rot: -2deg;">
         r<sub>i</sub> = max &mu;<sub>i</sub><sup>*</sup> &minus; max &omega;<sub>i</sub><sup>*</sup>
       </span>
-      <span class="formula" style="bottom: 8%; left: 16%; font-size: 1.25rem; --dur: 30s; --delay: -6s; --dx: 12px; --dy: -16px; --rot: -1deg;">
+      <span class="formula" style="bottom: 7%; left: 12%; font-size: 1.32rem; --dur: 35s; --delay: -15s; --dx: 28px; --dy: -24px; --s0: 0.86; --s1: 1.2; --s2: 0.9; --peak: 0.23; --rot: -1deg;">
         I<sub>KSG</sub> = &psi;(k) + &psi;(N) &minus; &lang;&psi;(n<sub>x</sub> + 1) + &psi;(n<sub>y</sub> + 1)&rang;
       </span>
-      <span class="formula" style="bottom: 10%; right: 14%; font-size: 1.3rem; --dur: 21s; --delay: -8s; --dx: -12px; --dy: 14px; --rot: 1deg;">
+      <span class="formula" style="bottom: 8%; right: 11%; font-size: 1.42rem; --dur: 25s; --delay: -2s; --dx: -26px; --dy: 20px; --s0: 0.86; --s1: 1.24; --s2: 0.9; --peak: 0.25; --rot: 1deg;">
         D<sub>KL</sub>(P &#8741; Q) = &sum;<sub>x</sub> p(x) log (p(x) / q(x))
       </span>
-      <span class="formula warm" style="top: 16%; left: 36%; font-size: 1.2rem; --dur: 31s; --delay: -15s; --dx: 10px; --dy: 14px; --rot: 1deg;">
+      <span class="formula warm" style="top: 14%; left: 37%; font-size: 1.3rem; --dur: 33s; --delay: -24s; --dx: 24px; --dy: 18px; --s0: 0.86; --s1: 1.22; --s2: 0.92; --peak: 0.22; --rot: 1deg;">
         h(X) = &frac12; log ((2&pi;e)<sup>d</sup> |&Sigma;|)
       </span>
-      <span class="formula" style="bottom: 17%; left: 42%; font-size: 1.18rem; --dur: 25s; --delay: -3s; --dx: -10px; --dy: -12px; --rot: -1deg;">
+      <span class="formula" style="bottom: 16%; left: 42%; font-size: 1.32rem; --dur: 27s; --delay: -8s; --dx: -24px; --dy: -18px; --s0: 0.85; --s1: 1.22; --s2: 0.9; --peak: 0.23; --rot: -1deg;">
         S(X) = <span class="rm">TC</span>(X) + <span class="rm">DTC</span>(X)
+      </span>
+      <span class="formula" style="top: 37%; left: 16%; font-size: 1.38rem; --dur: 36s; --delay: -27s; --dx: 30px; --dy: -20px; --s0: 0.84; --s1: 1.25; --s2: 0.9; --peak: 0.22; --rot: -1.2deg;">
+        <span class="rm">TC</span>(X) = &sum;<sub>i</sub> H(X<sub>i</sub>) &minus; H(X)
+      </span>
+      <span class="formula warm" style="top: 38%; right: 16%; font-size: 1.35rem; --dur: 32s; --delay: -20s; --dx: -28px; --dy: 22px; --s0: 0.85; --s1: 1.24; --s2: 0.92; --peak: 0.22; --rot: 1.4deg;">
+        log p(x) = log p<sub>Z</sub>(f(x)) + log |det J<sub>f</sub>(x)|
       </span>
     </div>
 
@@ -85,16 +86,15 @@ Markov Connected Info: [0.6733, 0.0]`;
           <span>pip install nthwise</span>
           <button class="nb-copy" type="button" data-code="pip install nthwise">Copy</button>
         </div>
-        <a class="editorial-link" href={href('/tutorials')}>Read tutorials</a>
+        <a class="editorial-link" href={href('/tutorials')}>Tutorials</a>
         <a class="editorial-link" href={href('/api')}>API reference</a>
       </div>
     </div>
   </section>
 
-  <!-- 2. Speedups immediately below the hero -->
+  <!-- Speedups immediately below the hero -->
   <section class="page-band" id="speedups">
     <div class="prose-measure">
-      <p class="section-kicker">01 · Benchmarks</p>
       <h2>Measured speedups</h2>
       <p class="lead">
         We benchmarked nthwise against dit (v2.4) and syntropy on the same inputs and checked
@@ -111,37 +111,48 @@ Markov Connected Info: [0.6733, 0.0]`;
     <SpeedupChart />
   </section>
 
-  <!-- 3. Short notebook tutorials per method -->
+  <!-- Tutorials organized by regime -->
   <section class="page-band" id="tutorials">
     <div class="prose-measure">
-      <p class="section-kicker">02 · Tutorials</p>
-      <h2>Methods and short notebooks</h2>
+      <h2>Tutorials</h2>
       <p class="lead">
-        Each module has a short runnable notebook with verified outputs and a local API lookup for
+        Short runnable notebooks organized by analysis regime, each paired with an API lookup for
         its functions.
       </p>
     </div>
 
-    <ul class="chapter-list">
-      {modules.map(([_, meta]) => (
-        <li>
-          <a class="chapter-row" href={href(`/${meta.tutorial}`)}>
-            <span class="chapter-num">{meta.num}</span>
-            <div>
-              <div class="chapter-title">{meta.title}</div>
-              <p class="chapter-desc">{meta.summary}</p>
-            </div>
-            <div class="chapter-meta">{meta.badge} · {meta.units}</div>
-          </a>
-        </li>
-      ))}
-    </ul>
+    {TUTORIAL_REGIMES.map((regime) => (
+      <div class="regime-block">
+        <div class="regime-head">
+          <h3>{regime.name}</h3>
+          <p>{regime.description}</p>
+        </div>
+        <ul class="chapter-list">
+          {regime.modules.map((key) => {
+            const meta = MODULE_META[key];
+            return (
+              <li>
+                <a class="chapter-row" href={href(`/${meta.tutorial}`)}>
+                  <div>
+                    <div class="chapter-title">{meta.title}</div>
+                    <p class="chapter-desc">{meta.summary}</p>
+                  </div>
+                  <div class="chapter-meta">
+                    {meta.badge}
+                    <span>{meta.units}</span>
+                  </div>
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    ))}
   </section>
 
-  <!-- 4. One short example -->
+  <!-- Brief example -->
   <section class="page-band">
     <div class="prose-measure">
-      <p class="section-kicker">03 · In practice</p>
       <h2>A brief example</h2>
       <p class="lead">
         Exact discrete decompositions return bits. Continuous covariance and sample estimators
@@ -154,7 +165,7 @@ Markov Connected Info: [0.6733, 0.0]`;
         output={quickOut}
       />
       <p style="margin-top: 1.5rem;">
-        Browse all <a href={href('/tutorials')}>seven tutorials</a> or search every function in the{' '}
+        Open the <a href={href('/tutorials')}>tutorials</a> or search every function in the{' '}
         <a href={href('/api')}>API reference</a>.
       </p>
     </div>

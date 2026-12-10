@@ -11,18 +11,30 @@ export interface ApiEntry {
 
 export const MODULE_META: Record<
   ApiEntry['module'],
-  { num: string; title: string; badge: string; units: string; summary: string; tutorial: string }
+  { title: string; badge: string; units: string; summary: string; tutorial: string }
 > = {
+  impact: {
+    title: 'Information impact and asymptotic information',
+    badge: 'nthwise.impact',
+    units: 'bits or nats',
+    summary: 'Lagged mutual information decay, transient impact, asymptotic plateaus, exact Markov flows, and dynamical node roles.',
+    tutorial: 'tutorials/impact',
+  },
   discrete: {
-    num: '01',
     title: 'Discrete distributions and PID',
     badge: 'nthwise.discrete',
     units: 'bits',
     summary: 'Exact Shannon measures, higher-order summaries, lattice decompositions, IPF connected information, and Lempel-Ziv rates.',
     tutorial: 'tutorials/discrete',
   },
+  epid: {
+    title: 'Scalable network ePID',
+    badge: 'nthwise.epid',
+    units: 'bits',
+    summary: 'Agglomerative Conditional Information Bottleneck compression for parallel network-wide PID on every directed pair.',
+    tutorial: 'tutorials/epid',
+  },
   gaussian: {
-    num: '02',
     title: 'Multivariate Gaussian',
     badge: 'nthwise.gaussian',
     units: 'nats',
@@ -30,7 +42,6 @@ export const MODULE_META: Record<
     tutorial: 'tutorials/gaussian',
   },
   knn: {
-    num: '03',
     title: 'Nearest neighbors (KSG and WKV)',
     badge: 'nthwise.knn',
     units: 'nats',
@@ -38,7 +49,6 @@ export const MODULE_META: Record<
     tutorial: 'tutorials/knn',
   },
   neural: {
-    num: '04',
     title: 'Normalizing flows',
     badge: 'nthwise.neural',
     units: 'nats',
@@ -46,30 +56,42 @@ export const MODULE_META: Record<
     tutorial: 'tutorials/neural',
   },
   mixed: {
-    num: '05',
     title: 'Mixed discrete and continuous',
     badge: 'nthwise.mixed',
     units: 'nats',
     summary: 'Chain-rule estimators for joint discrete and continuous variables with Gaussian, KNN, or neural backends.',
     tutorial: 'tutorials/mixed',
   },
-  impact: {
-    num: '06',
-    title: 'Information impact and asymptotic information',
-    badge: 'nthwise.impact',
-    units: 'bits or nats',
-    summary: 'Lagged mutual information decay, transient impact, asymptotic plateaus, exact Markov flows, and dynamical node roles.',
-    tutorial: 'tutorials/impact',
-  },
-  epid: {
-    num: '07',
-    title: 'Scalable ePID',
-    badge: 'nthwise.epid',
-    units: 'bits',
-    summary: 'Agglomerative Conditional Information Bottleneck compression for parallel network-wide PID on every directed pair.',
-    tutorial: 'tutorials/epid',
-  },
 };
+
+export interface TutorialRegime {
+  name: string;
+  description: string;
+  modules: ApiEntry['module'][];
+}
+
+export const TUTORIAL_REGIMES: TutorialRegime[] = [
+  {
+    name: 'Predictability and dynamical flows',
+    description: 'Track how single nodes shape transient future trajectories or hold long-term metastable memory.',
+    modules: ['impact'],
+  },
+  {
+    name: 'Information decomposition',
+    description: 'Separate redundancy, unique information, and synergy across exact antichain lattices or scalable network embeddings.',
+    modules: ['discrete', 'epid'],
+  },
+  {
+    name: 'Continuous estimation and normalizing flows',
+    description: 'Estimate multivariate interactions from continuous signals with closed-form covariance, KD-tree nearest neighbors, or pure-Rust flows.',
+    modules: ['gaussian', 'knn', 'neural'],
+  },
+  {
+    name: 'Mixed variables',
+    description: 'Combine discrete labels and continuous signals directly without binning continuous observations.',
+    modules: ['mixed'],
+  },
+];
 
 export const API_ENTRIES: ApiEntry[] = [
   // ---- DISCRETE ----

@@ -20,15 +20,41 @@ const {
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
 
-const tutorialLinks = [
-  { path: '/tutorials', label: 'Overview' },
-  { path: '/tutorials/discrete', label: '01 · Discrete and PID' },
-  { path: '/tutorials/gaussian', label: '02 · Gaussian' },
-  { path: '/tutorials/knn', label: '03 · Nearest neighbors' },
-  { path: '/tutorials/neural', label: '04 · Normalizing flows' },
-  { path: '/tutorials/mixed', label: '05 · Mixed variables' },
-  { path: '/tutorials/impact', label: '06 · Information impact' },
-  { path: '/tutorials/epid', label: '07 · Scalable ePID' },
+const sidebarGroups = [
+  {
+    heading: 'Tutorials',
+    items: [{ path: '/tutorials', label: 'Overview' }],
+  },
+  {
+    heading: 'Predictability',
+    items: [{ path: '/tutorials/impact', label: 'Information impact' }],
+  },
+  {
+    heading: 'Information decomposition',
+    items: [
+      { path: '/tutorials/discrete', label: 'Discrete and PID' },
+      { path: '/tutorials/epid', label: 'Scalable ePID' },
+    ],
+  },
+  {
+    heading: 'Continuous and flows',
+    items: [
+      { path: '/tutorials/gaussian', label: 'Multivariate Gaussian' },
+      { path: '/tutorials/knn', label: 'Nearest neighbors' },
+      { path: '/tutorials/neural', label: 'Normalizing flows' },
+    ],
+  },
+  {
+    heading: 'Mixed variables',
+    items: [{ path: '/tutorials/mixed', label: 'Mixed discrete and continuous' }],
+  },
+  {
+    heading: 'Reference',
+    items: [
+      { path: '/api', label: 'API lookup' },
+      { path: 'https://github.com/cvanelteren/nthwise/blob/main/paper/paper.md', label: 'Technical note', external: true },
+    ],
+  },
 ];
 ---
 
@@ -37,7 +63,7 @@ const tutorialLinks = [
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{title} · nthwise</title>
+    <title>{title} | nthwise</title>
     <meta name="description" content={description} />
     <link rel="icon" type="image/svg+xml" href={href('/favicon.svg')} />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -82,29 +108,26 @@ const tutorialLinks = [
         {showSidebar ? (
           <div class="docs-grid">
             <aside class="sidebar">
-              <h4>Tutorials</h4>
-              <ul>
-                {tutorialLinks.map((item) => (
-                  <li>
-                    <a href={href(item.path)} class={currentPath === item.path ? 'active' : ''}>
-                      {item.label}
-                    </a>
-                  </li>
-                ))}
-              </ul>
-              <h4>Reference</h4>
-              <ul>
-                <li>
-                  <a href={href('/api')} class={currentPath === '/api' ? 'active' : ''}>
-                    API lookup
-                  </a>
-                </li>
-                <li>
-                  <a href="https://github.com/cvanelteren/nthwise/blob/main/paper/paper.md" target="_blank" rel="noreferrer">
-                    Technical note
-                  </a>
-                </li>
-              </ul>
+              {sidebarGroups.map((group) => (
+                <div>
+                  <h4>{group.heading}</h4>
+                  <ul>
+                    {group.items.map((item) => (
+                      <li>
+                        {item.external ? (
+                          <a href={item.path} target="_blank" rel="noreferrer">
+                            {item.label}
+                          </a>
+                        ) : (
+                          <a href={href(item.path)} class={currentPath === item.path ? 'active' : ''}>
+                            {item.label}
+                          </a>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
             </aside>
             <div class="docs-body">
               <slot />
@@ -117,7 +140,7 @@ const tutorialLinks = [
     )}
 
     <footer class="site-footer">
-      nthwise · Multivariate information theory in Rust and Python · MIT License ·{' '}
+      nthwise, multivariate information theory in Rust and Python (MIT License) |{' '}
       <a href="https://github.com/cvanelteren/nthwise">GitHub</a>
     </footer>
 

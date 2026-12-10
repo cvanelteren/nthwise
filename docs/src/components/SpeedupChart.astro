@@ -86,7 +86,7 @@ const payload = JSON.stringify({ dit: BENCH_DIT, syntropy: BENCH_SYNTROPY });
       const baseLabel = d.baseline === 'dit' ? 'dit v2.4' : 'syntropy';
       tooltip.innerHTML = `
         <div class="tip-title">${d.name}</div>
-        <div class="tip-sub">${d.group} · compared with ${baseLabel}</div>
+        <div class="tip-sub">${d.group}, compared with ${baseLabel}</div>
         <div class="tip-grid">
           <span>nthwise</span><strong>${fmtMs(d.rustMs)}</strong>
           <span>${baseLabel}</span><strong>${fmtMs(d.pythonMs)}</strong>

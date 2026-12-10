@@ -39,6 +39,9 @@ from .temporal import (
     lempel_ziv_s_information,
     lempel_ziv_o_information,
     cross_lempel_ziv_complexity,
+    information_decay,
+    information_impact,
+    asymptotic_information,
 )
 from .optimization import constrained_maximum_entropy_distributions
 
@@ -75,5 +78,8 @@ __all__ = [
     "lempel_ziv_s_information",
     "lempel_ziv_o_information",
     "cross_lempel_ziv_complexity",
+    "information_decay",
+    "information_impact",
+    "asymptotic_information",
     "constrained_maximum_entropy_distributions",
 ]

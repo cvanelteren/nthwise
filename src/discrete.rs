@@ -949,15 +949,68 @@ pub type DiscretePidResult = (
     Vec<(Atom, f64)>,
 );
 
+fn imin_discrete_redundancy_pid(
+    atom: &Atom,
+    inputs: &[usize],
+    target: &[usize],
+    dist: &DiscreteDist,
+) -> f64 {
+    let target_marg = get_marginal_distribution(target, dist);
+    // Precompute specific information I_spec(source_subset; T = t) for each source in atom
+    let mut specs: Vec<FxHashMap<State, f64>> = Vec::with_capacity(atom.len());
+    for src in atom {
+        let global_src: Vec<usize> = src.iter().map(|&i| inputs[i]).collect();
+        let src_marg = get_marginal_distribution(&global_src, dist);
+        let mut joint_idxs = global_src.clone();
+        joint_idxs.extend_from_slice(target);
+        let joint_marg = get_marginal_distribution(&joint_idxs, dist);
+        let ns = global_src.len();
+
+        let mut map: FxHashMap<State, f64> = FxHashMap::default();
+        for (st, &p_st) in joint_marg.states.iter().zip(joint_marg.probs.iter()) {
+            if p_st <= 0.0 {
+                continue;
+            }
+            let s_part = &st[..ns];
+            let t_part = &st[ns..];
+            let p_s = src_marg.get(s_part).unwrap_or(0.0);
+            let p_t = target_marg.get(t_part).unwrap_or(0.0);
+            if p_s > 0.0 && p_t > 0.0 {
+                let contrib = (p_st / p_t) * (p_st / (p_s * p_t)).log2();
+                *map.entry(t_part.to_vec()).or_insert(0.0) += contrib;
+            }
+        }
+        specs.push(map);
+    }
+
+    let mut total = 0.0;
+    for (t_state, &p_t) in target_marg.states.iter().zip(target_marg.probs.iter()) {
+        if p_t <= 0.0 {
+            continue;
+        }
+        let mut mn = f64::INFINITY;
+        for sp in &specs {
+            let v = *sp.get(t_state).unwrap_or(&0.0);
+            if v < mn {
+                mn = v;
+            }
+        }
+        if mn.is_finite() {
+            total += p_t * mn;
+        }
+    }
+    total
+}
+
 pub fn partial_information_decomposition(
     inputs: &[usize],
     target: &[usize],
     dist: &DiscreteDist,
     redundancy_function: &str,
 ) -> Result<DiscretePidResult, String> {
-    if !matches!(redundancy_function, "mmi" | "ipm" | "isx") {
+    if !matches!(redundancy_function, "mmi" | "imin" | "ipm" | "isx") {
         return Err(
-            "The available redundancy functions are 'mmi', 'ipm', and 'isx'.".into(),
+            "The available redundancy functions are 'mmi', 'imin', 'ipm', and 'isx'.".into(),
         );
     }
     let num_inputs = inputs.len();
@@ -968,11 +1021,17 @@ pub fn partial_information_decomposition(
     let lattice = build_single_lattice(num_inputs)?;
     let n_nodes = lattice.atoms.len();
 
-    if redundancy_function == "mmi" {
+    if redundancy_function == "mmi" || redundancy_function == "imin" {
         let total: Vec<f64> = lattice
             .atoms
             .iter()
-            .map(|atom| mmi_discrete_redundancy_pid(atom, inputs, target, dist))
+            .map(|atom| {
+                if redundancy_function == "mmi" {
+                    mmi_discrete_redundancy_pid(atom, inputs, target, dist)
+                } else {
+                    imin_discrete_redundancy_pid(atom, inputs, target, dist)
+                }
+            })
             .collect();
         let pi = mobius_inversion_scalar(&lattice, &total);
         let avg = lattice.atoms.into_iter().zip(pi).collect();

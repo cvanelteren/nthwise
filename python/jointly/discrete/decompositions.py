@@ -184,7 +184,7 @@ def partial_information_decomposition(
     joint_distribution: DiscreteDist,
     redundancy_function: str,
 ) -> tuple[dict | None, dict[Atom, float]]:
-    assert redundancy_function in {"mmi", "ipm", "isx"}
+    assert redundancy_function in {"mmi", "imin", "ipm", "isx"}
     assert len(inputs) in (2, 3, 4)
     states, probs, dec = encode_dist(joint_distribution)
     ix, it = list(inputs), list(target)

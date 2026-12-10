@@ -1,0 +1,32 @@
+{
+  "title": "jointly: High-Speed Multivariate Information Theory in Rust and Python",
+  "description": "Fast multivariate information theory in Rust with Python bindings across discrete, Gaussian, KNN, pure-Rust normalizing flow, and mixed estimators, including Partial Information Decomposition (PID/PED/GID/PhiID/I_dep/ePID) and dynamical Information Impact / Asymptotic Information.",
+  "upload_type": "software",
+  "license": "MIT",
+  "access_right": "open",
+  "creators": [
+    {
+      "name": "van Elteren, Casper",
+      "affiliation": "Computational Science Lab, University of Amsterdam"
+    }
+  ],
+  "keywords": [
+    "information theory",
+    "multivariate information theory",
+    "partial information decomposition",
+    "ePID",
+    "information impact",
+    "asymptotic information",
+    "higher-order interactions",
+    "complex networks",
+    "rust",
+    "python"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/cvanelteren/jointly",
+      "relation": "isSupplementTo",
+      "scheme": "url"
+    }
+  ]
+}

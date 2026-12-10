@@ -6,19 +6,23 @@ covering discrete, Gaussian, KNN, neural, and mixed estimators.
 __version__ = "0.1.0"
 
 from . import discrete
+from . import epid
 from . import gaussian
 from . import knn
 from . import mixed
 from . import neural
+from . import impact
 from . import lattices
 from . import utils
 
 __all__ = [
     "discrete",
+    "epid",
     "gaussian",
     "knn",
     "neural",
     "mixed",
+    "impact",
     "lattices",
     "utils",
     "__version__",

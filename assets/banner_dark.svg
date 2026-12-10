@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 220" width="860" height="220">
+  <defs>
+    <linearGradient id="forgeAccentDark" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F05D43"/>
+      <stop offset="55%" stop-color="#F28A30"/>
+      <stop offset="100%" stop-color="#F6B93B"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Subtle dark obsidian emblem card with warm rim for crisp pop on GitHub dark canvas -->
+  <rect x="24" y="18" width="184" height="184" rx="34" fill="#1A1615" stroke="#3E322D" stroke-width="2.5"/>
+
+  <!-- Forge Redundancy Lattice symbol centered at (116, 110), scaled 0.34 -->
+  <g transform="translate(29, 23) scale(0.34)" stroke-linecap="butt" stroke-linejoin="miter">
+    <line x1="208" y1="167" x2="170" y2="207" stroke="#F4EAE2" stroke-width="21"/>
+    <line x1="304" y1="167" x2="342" y2="207" stroke="#F4EAE2" stroke-width="21"/>
+    <line x1="170" y1="305" x2="208" y2="345" stroke="#F4EAE2" stroke-width="21"/>
+    <line x1="342" y1="305" x2="304" y2="345" stroke="#F4EAE2" stroke-width="21"/>
+
+    <polygon points="256,54 310,85 310,147 256,178 202,147 202,85" fill="none" stroke="#FF785A" stroke-width="8"/>
+    <polygon points="256,70 296,93 296,139 256,162 216,139 216,93" fill="#EF583D"/>
+
+    <polygon points="124,208 166,232 166,280 124,304 82,280 82,232" fill="none" stroke="#F4EAE2" stroke-width="20"/>
+    <polygon points="388,208 430,232 430,280 388,304 346,280 346,232" fill="none" stroke="#F4EAE2" stroke-width="20"/>
+
+    <polygon points="256,340 304,368 304,424 256,452 208,424 208,368" fill="#F6B93B" stroke="#FFD678" stroke-width="4.5"/>
+  </g>
+
+  <!-- Title and tagline to the right of the logo -->
+  <text x="242" y="104"
+        font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif"
+        font-size="88" font-weight="800" letter-spacing="-2.5" fill="#FAF4F0">jointly</text>
+
+  <!-- Warm Forge accent bar (clear of j/y descenders) -->
+  <rect x="245" y="138" width="236" height="5" rx="2.5" fill="url(#forgeAccentDark)"/>
+
+  <text x="245" y="176"
+        font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif"
+        font-size="22.5" font-weight="500" fill="#C9BCB5">High-speed multivariate information theory in Rust &amp; Python</text>
+</svg>

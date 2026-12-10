@@ -2,10 +2,12 @@ pub mod core_math;
 pub mod kdtree;
 pub mod lattices;
 pub mod discrete;
+pub mod epid;
 pub mod gaussian;
 pub mod knn;
 pub mod neural;
 pub mod mixed;
+pub mod impact;
 
 #[cfg(feature = "python")]
 mod pybindings;

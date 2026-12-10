@@ -39,6 +39,9 @@ from .temporal import (
     dual_total_correlation_rate,
     s_information_rate,
     o_information_rate,
+    information_decay,
+    information_impact,
+    asymptotic_information,
 )
 
 __all__ = [
@@ -77,4 +80,7 @@ __all__ = [
     "dual_total_correlation_rate",
     "s_information_rate",
     "o_information_rate",
+    "information_decay",
+    "information_impact",
+    "asymptotic_information",
 ]

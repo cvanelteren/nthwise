@@ -1,0 +1,92 @@
+[
+  {
+    "baseline": "dit",
+    "group": "Discrete",
+    "name": "TSE Complexity (6 vars)",
+    "label": "TSE Complexity (6 vars)",
+    "rust_ms": 0.3153,
+    "python_ms": 10.2523,
+    "speedup": 32.51,
+    "max_diff": 7.771561172376096e-16
+  },
+  {
+    "baseline": "dit",
+    "group": "Discrete",
+    "name": "O-Information (6 vars)",
+    "label": "O-Information (6 vars)",
+    "rust_ms": 0.1465,
+    "python_ms": 5.4076,
+    "speedup": 36.9,
+    "max_diff": 0.0
+  },
+  {
+    "baseline": "dit",
+    "group": "Discrete",
+    "name": "Connected Info (4 vars, IPF)",
+    "label": "Connected Info (4 vars, IPF)",
+    "rust_ms": 0.0505,
+    "python_ms": 16.558,
+    "speedup": 327.91,
+    "max_diff": 8.952360985858832e-08
+  },
+  {
+    "baseline": "dit",
+    "group": "Discrete",
+    "name": "PID I_dep (3 vars, IPF)",
+    "label": "PID I_dep (3 vars, IPF)",
+    "rust_ms": 0.0424,
+    "python_ms": 13.2822,
+    "speedup": 313.3,
+    "max_diff": 5.748320148699082e-08
+  },
+  {
+    "baseline": "dit",
+    "group": "Discrete",
+    "name": "PID I_min (3->1, 18 atoms)",
+    "label": "PID I_min (3->1, 18 atoms)",
+    "rust_ms": 0.109,
+    "python_ms": 7.1974,
+    "speedup": 66.06,
+    "max_diff": 1.3877787807814457e-17
+  },
+  {
+    "baseline": "dit",
+    "group": "Discrete",
+    "name": "PID I_mmi (4->1, 166 atoms)",
+    "label": "PID I_mmi (4->1, 166 atoms)",
+    "rust_ms": 2.8981,
+    "python_ms": 147.5691,
+    "speedup": 50.92,
+    "max_diff": 1.6653345369377348e-16
+  },
+  {
+    "baseline": "dit",
+    "group": "Discrete",
+    "name": "PID I_min (4->1, 166 atoms)",
+    "label": "PID I_min (4->1, 166 atoms)",
+    "rust_ms": 2.4927,
+    "python_ms": 139.8143,
+    "speedup": 56.09,
+    "max_diff": 5.551115123125783e-17
+  },
+  {
+    "baseline": "dit",
+    "group": "Discrete",
+    "name": "PID I_sx (3->1, 18 atoms)",
+    "label": "PID I_sx (3->1, 18 atoms)",
+    "rust_ms": 0.2567,
+    "python_ms": 62.3341,
+    "speedup": 242.86,
+    "max_diff": 3.400058012914542e-16
+  },
+  {
+    "baseline": "dit",
+    "group": "Discrete",
+    "name": "PID I_pm (3->1, 18 atoms)",
+    "label": "PID I_pm (3->1, 18 atoms)",
+    "rust_ms": 0.2271,
+    "python_ms": 111.2769,
+    "speedup": 490.09,
+    "max_diff": 2.1423834928313568e-16
+  }
+]

@@ -51,6 +51,9 @@ from .temporal import (
     dual_total_correlation_rate,
     s_information_rate,
     o_information_rate,
+    information_decay,
+    information_impact,
+    asymptotic_information,
 )
 from .optimization import (
     neg_o_information,
@@ -104,6 +107,9 @@ __all__ = [
     "dual_total_correlation_rate",
     "s_information_rate",
     "o_information_rate",
+    "information_decay",
+    "information_impact",
+    "asymptotic_information",
     "neg_o_information",
     "simulated_annealing",
     "irreducible_synergy",

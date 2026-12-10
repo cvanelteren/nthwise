@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "nthwise"
-version = "0.1.0"
+version = "0.1.1"
 authors = [{ name = "Casper van Elteren", email = "caspervanelteren@gmail.com" }]
 description = "High-speed multivariate information theory in Rust and Python across discrete, Gaussian, KNN, neural, and mixed estimators, including PID, ePID, and Information Impact."
 readme = "README.md"

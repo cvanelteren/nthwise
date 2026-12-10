@@ -3,7 +3,7 @@
 Exposes discrete, Gaussian, KNN, neural, mixed, EPID, impact, and lattice modules.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 from . import discrete
 from . import epid

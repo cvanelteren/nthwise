@@ -13,6 +13,8 @@ pub mod lattices;
 pub mod discrete;
 pub mod epid;
 pub mod gaussian;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub mod knn;
 pub mod neural;
 pub mod mixed;

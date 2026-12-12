@@ -12,11 +12,14 @@ lake env lean -DwarningAsError=true AxiomAudit.lean
 ```
 
 The first build needs the packages locked in `lake-manifest.json`.
-[AxiomAudit.lean](AxiomAudit.lean) checks all theorems in the compiled
-module, including generated lemmas, and prints dependencies for the named
+[AxiomAudit.lean](AxiomAudit.lean) checks all theorems in both compiled
+modules, including generated lemmas, and prints dependencies for the named
 results in `Nthwise`. It fails on new axioms or a proof that depends on
 any axiom beyond `propext`, `Classical.choice` and `Quot.sound`. The
-audit run verified 69 named theorems.
+audit covers 69 named theorems in the measure audit and five in
+[TemplateCounts.lean](TemplateCounts.lean) for the experimental sample entropy
+counter. These five results concern exact ranks and counts. Tests check the
+floating-point comparisons and GPU execution.
 
 | What is checked | Where to start |
 |---|---|
@@ -35,6 +38,7 @@ audit run verified 69 named theorems.
 | Binary distributions fixed up to parity by their leave-one-out marginals | `binary_fibre`, `binary_boundary`, `binary_optimum` |
 | Inclusion weights, strict correction at unit coverage and finite-support MI bias | `inclusion_weight`, `inclusion_probability`, `chao_coverage_one`, `chao_two_pairs`, `pt_support`, `pt_full_support` |
 | Nearest-neighbor distances, open and closed balls, length units and the WKV density ratio | `lp_rescale`, `radius_events`, `knn_entropy_scale`, `wkv_ratio` |
+| Inclusive rank intervals and counting each unordered pair once in sample entropy | `initial_segment`, `rank_window`, `wrapped_interval`, `symmetric_pairs`, `count_once` |
 | Spectral units and closing a periodic grid | `spectral_units`, `periodic_quadrature` |
 | Certified MMI interval in Kay and Ince's Gaussian Example 4 | `kay_ince_mmi` |
 | Geometric sums of sampled exponentials | `finite_impact`, `impact_sum` |

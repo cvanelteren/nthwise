@@ -1480,7 +1480,7 @@ pub fn partial_information_spectra(
 
 /// Subtract the common offset before summing, then scale before squaring.
 /// A constant row represents the same standardized template at every time.
-fn standardize_templates(series: &mut [f64]) {
+pub(crate) fn standardize_templates(series: &mut [f64]) {
     let origin = series[0];
     let scale = series.iter().map(|&v| (v - origin).abs()).fold(0.0, f64::max);
     if scale == 0.0 {

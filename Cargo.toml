@@ -32,8 +32,12 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = []
 python = ["dep:pyo3", "dep:numpy"]
+gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 
 [dependencies]
+wgpu = { version = "26.0.1", default-features = false, features = ["std", "vulkan", "metal", "wgsl"], optional = true }
+pollster = { version = "0.4", optional = true }
+bytemuck = { version = "1.25", optional = true }
 ndarray = "0.17"
 num-complex = "0.4"
 rand = "0.9"

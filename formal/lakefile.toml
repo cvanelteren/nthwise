@@ -1,6 +1,6 @@
 name = "nthwise"
 version = "0.1.0"
-defaultTargets = ["Information"]
+defaultTargets = ["Information", "TemplateCounts"]
 leanOptions = { warningAsError = true }
 
 [[require]]
@@ -10,3 +10,6 @@ rev = "v4.36.0"
 
 [[lean_lib]]
 name = "Information"
+
+[[lean_lib]]
+name = "TemplateCounts"

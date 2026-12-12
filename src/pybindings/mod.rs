@@ -1,6 +1,8 @@
 mod py_discrete;
 mod py_epid;
 mod py_gaussian;
+#[cfg(feature = "gpu")]
+mod py_gpu;
 mod py_impact;
 mod py_knn;
 mod py_mixed;
@@ -83,6 +85,8 @@ fn build_product_lattice_py<'py>(
 }
 
 pub fn register_module(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+    #[cfg(feature = "gpu")]
+    py_gpu::register(py, m)?;
     let lat_mod = PyModule::new(py, "lattices")?;
     lat_mod.add_function(wrap_pyfunction!(build_single_lattice_py, &lat_mod)?)?;
     lat_mod.add_function(wrap_pyfunction!(build_product_lattice_py, &lat_mod)?)?;

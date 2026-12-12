@@ -1,0 +1,114 @@
+---
+const assets = import.meta.env.BASE_URL.replace(/\/$/, '') + '/benchmarks';
+const plots = [
+  {
+    name: 'sample-length',
+    alt: 'After setup, speedup rose from 0.91× to 1.94× on the RTX 2060 and from 0.71× to 1.28× on the Radeon as signals grew from 1,024 to 100,000 samples.',
+  },
+  {
+    name: 'sample-session',
+    alt: 'Including setup, the RTX 2060 first beat the CPU at 19 signals of 100,000 samples each and 359 signals of 20,000 samples each.',
+  },
+];
+---
+
+<aside id="gpu-sample-entropy" aria-labelledby="gpu-title">
+  <div class="prose-measure">
+    <h3 id="gpu-title">When does a GPU help with sample entropy?</h3>
+    <p>
+      The CPU was faster at 1,024 samples. After setup the RTX 2060 took
+      <strong>15.4&nbsp;ms</strong> per 100,000-sample signal, compared with
+      <strong>29.9&nbsp;ms</strong> on the CPU. On our laptop, setup paid off after
+      about 20 such signals or 360 signals of 20,000 samples each.
+    </p>
+  </div>
+  <figure>
+    <div class="plots">
+      {plots.map(({ name, alt }) => (
+        <div>
+          <img class="light" src={`${assets}/${name}.svg`} alt={alt} loading="lazy" />
+          <img class="dark" src={`${assets}/${name}-dark.svg`} alt={alt} loading="lazy" />
+        </div>
+      ))}
+    </div>
+    <figcaption>
+      Above 1× the GPU was faster. All devices used the same experimental algorithm.
+      The CPU remains the default.
+    </figcaption>
+  </figure>
+  <details>
+    <summary>How we measured speedup</summary>
+    <p>
+      We divided median CPU time by median GPU time for Gaussian noise with a template
+      length of two and a maximum distance of 0.2 standard deviations. We used a Ryzen 9
+      4900HS with 16 threads, its integrated Radeon GPU and a GeForce RTX 2060 Max-Q.
+    </p>
+    <p>
+      We timed 20 rounds after setup. For the session totals we timed six fresh
+      processes per device, including setup and processing each new signal. All timings
+      include data transfers and exclude imports and signal generation.
+    </p>
+    <p>
+      Results varied across runs. For 64 signals of 100,000 samples, the RTX finished
+      first in five of six runs. For 400 signals of 20,000 samples, it finished first
+      in four of six runs. <a href={`${assets}/sample-entropy.csv`} download>Download the median times (CSV)</a>.
+    </p>
+  </details>
+</aside>
+
+<style>
+  aside {
+    margin-top: 2.75rem;
+    scroll-margin-top: 6rem;
+  }
+  h3 {
+    margin: 0 0 0.65rem;
+    font-size: clamp(1.35rem, 2.2vw, 1.7rem);
+  }
+  p {
+    margin: 0 0 0.9rem;
+    text-wrap: pretty;
+  }
+  figure {
+    margin: 1.25rem 0 0.65rem;
+    padding: clamp(0.75rem, 2vw, 1.5rem);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-elevated);
+  }
+  .plots {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 23rem));
+    justify-content: center;
+    gap: clamp(1rem, 3vw, 2.5rem);
+  }
+  img {
+    display: block;
+    width: 100%;
+    aspect-ratio: 1;
+    object-fit: contain;
+  }
+  .dark, :global([data-theme='dark']) .light { display: none; }
+  :global([data-theme='dark']) .dark { display: block; }
+  figcaption, details {
+    font-size: 0.9rem;
+    color: var(--text-muted);
+  }
+  figcaption {
+    margin-top: 1rem;
+    padding-top: 0.85rem;
+    border-top: 1px solid var(--border);
+  }
+  details {
+    max-width: 720px;
+  }
+  summary {
+    cursor: pointer;
+    color: var(--accent-ink);
+    font-weight: 600;
+    margin-bottom: 0.5rem;
+  }
+  @media (max-width: 680px) {
+    .plots { grid-template-columns: minmax(0, 23rem); }
+  }
+</style>

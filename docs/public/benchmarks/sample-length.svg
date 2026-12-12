@@ -1,0 +1,276 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="248.4pt" height="249.12pt" viewBox="0 0 248.4 249.12" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 249.12
+L 248.4 249.12
+L 248.4 0
+L 0 0
+z
+" style="fill: #fdfbf7"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 49.34 211.084
+L 240.636738 211.084
+L 240.636738 19.86
+L 49.34 19.86
+z
+" style="fill: #fdfbf7"/>
+   </g>
+   <g id="matplotlib.axis_1">
+    <g id="xtick_1">
+     <g id="line2d_1">
+      <defs>
+       <path id="mcaa7ae4990" d="M 0 0
+L 0 4
+" style="stroke: #342c43; stroke-width: 0.6"/>
+      </defs>
+      <g>
+       <use xlink:href="#mcaa7ae4990" x="57.79036" y="211.084" style="fill: #342c43; stroke: #342c43; stroke-width: 0.6"/>
+      </g>
+     </g>
+     <g id="text_1">
+      <text style="font-size: 11px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #342c43" x="57.79036" y="225.103688" transform="rotate(-0 57.79036 225.103688)">1k</text>
+     </g>
+    </g>
+    <g id="xtick_2">
+     <g id="line2d_2">
+      <g>
+       <use xlink:href="#mcaa7ae4990" x="110.288793" y="211.084" style="fill: #342c43; stroke: #342c43; stroke-width: 0.6"/>
+      </g>
+     </g>
+     <g id="text_2">
+      <text style="font-size: 11px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #342c43" x="110.288793" y="225.103688" transform="rotate(-0 110.288793 225.103688)">4k</text>
+     </g>
+    </g>
+    <g id="xtick_3">
+     <g id="line2d_3">
+      <g>
+       <use xlink:href="#mcaa7ae4990" x="171.237585" y="211.084" style="fill: #342c43; stroke: #342c43; stroke-width: 0.6"/>
+      </g>
+     </g>
+     <g id="text_3">
+      <text style="font-size: 11px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #342c43" x="171.237585" y="225.103688" transform="rotate(-0 171.237585 225.103688)">20k</text>
+     </g>
+    </g>
+    <g id="xtick_4">
+     <g id="line2d_4">
+      <g>
+       <use xlink:href="#mcaa7ae4990" x="232.186378" y="211.084" style="fill: #342c43; stroke: #342c43; stroke-width: 0.6"/>
+      </g>
+     </g>
+     <g id="text_4">
+      <text style="font-size: 11px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #342c43" x="232.186378" y="225.103688" transform="rotate(-0 232.186378 225.103688)">100k</text>
+     </g>
+    </g>
+    <g id="text_5">
+     <text style="font-size: 11px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #342c43" x="144.988369" y="239.697031" transform="rotate(-0 144.988369 239.697031)">Samples per signal</text>
+    </g>
+   </g>
+   <g id="matplotlib.axis_2">
+    <g id="ytick_1">
+     <g id="line2d_5">
+      <path d="M 49.34 205.820954
+L 240.636738 205.820954
+" clip-path="url(#p02f48fe5d3)" style="fill: none; stroke: #dcd5ca; stroke-opacity: 0.1; stroke-width: 0.55; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_6">
+      <defs>
+       <path id="m7bde8e8d1a" d="M 0 0
+L -4 0
+" style="stroke: #342c43; stroke-width: 0.6"/>
+      </defs>
+      <g>
+       <use xlink:href="#m7bde8e8d1a" x="49.34" y="205.820954" style="fill: #342c43; stroke: #342c43; stroke-width: 0.6"/>
+      </g>
+     </g>
+     <g id="text_6">
+      <text style="font-size: 11px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: end; fill: #342c43" x="43.34" y="209.830454" transform="rotate(-0 43.34 209.830454)">0</text>
+     </g>
+    </g>
+    <g id="ytick_2">
+     <g id="line2d_7">
+      <path d="M 49.34 161.962239
+L 240.636738 161.962239
+" clip-path="url(#p02f48fe5d3)" style="fill: none; stroke: #dcd5ca; stroke-opacity: 0.1; stroke-width: 0.55; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_8">
+      <g>
+       <use xlink:href="#m7bde8e8d1a" x="49.34" y="161.962239" style="fill: #342c43; stroke: #342c43; stroke-width: 0.6"/>
+      </g>
+     </g>
+     <g id="text_7">
+      <text style="font-size: 11px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: end; fill: #342c43" x="43.34" y="165.971739" transform="rotate(-0 43.34 165.971739)">0.5×</text>
+     </g>
+    </g>
+    <g id="ytick_3">
+     <g id="line2d_9">
+      <path d="M 49.34 118.103523
+L 240.636738 118.103523
+" clip-path="url(#p02f48fe5d3)" style="fill: none; stroke: #dcd5ca; stroke-opacity: 0.1; stroke-width: 0.55; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_10">
+      <g>
+       <use xlink:href="#m7bde8e8d1a" x="49.34" y="118.103523" style="fill: #342c43; stroke: #342c43; stroke-width: 0.6"/>
+      </g>
+     </g>
+     <g id="text_8">
+      <text style="font-size: 11px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: end; fill: #342c43" x="43.34" y="122.113023" transform="rotate(-0 43.34 122.113023)">1×</text>
+     </g>
+    </g>
+    <g id="ytick_4">
+     <g id="line2d_11">
+      <path d="M 49.34 74.244807
+L 240.636738 74.244807
+" clip-path="url(#p02f48fe5d3)" style="fill: none; stroke: #dcd5ca; stroke-opacity: 0.1; stroke-width: 0.55; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_12">
+      <g>
+       <use xlink:href="#m7bde8e8d1a" x="49.34" y="74.244807" style="fill: #342c43; stroke: #342c43; stroke-width: 0.6"/>
+      </g>
+     </g>
+     <g id="text_9">
+      <text style="font-size: 11px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: end; fill: #342c43" x="43.34" y="78.254307" transform="rotate(-0 43.34 78.254307)">1.5×</text>
+     </g>
+    </g>
+    <g id="ytick_5">
+     <g id="line2d_13">
+      <path d="M 49.34 30.386092
+L 240.636738 30.386092
+" clip-path="url(#p02f48fe5d3)" style="fill: none; stroke: #dcd5ca; stroke-opacity: 0.1; stroke-width: 0.55; stroke-linecap: square"/>
+     </g>
+     <g id="line2d_14">
+      <g>
+       <use xlink:href="#m7bde8e8d1a" x="49.34" y="30.386092" style="fill: #342c43; stroke: #342c43; stroke-width: 0.6"/>
+      </g>
+     </g>
+     <g id="text_10">
+      <text style="font-size: 11px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: end; fill: #342c43" x="43.34" y="34.395592" transform="rotate(-0 43.34 34.395592)">2×</text>
+     </g>
+    </g>
+    <g id="text_11">
+     <text style="font-size: 11px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #342c43" x="15.229375" y="115.472" transform="rotate(-90 15.229375 115.472)">GPU speedup</text>
+    </g>
+   </g>
+   <g id="line2d_15">
+    <path d="M 49.34 118.103523
+L 240.636738 118.103523
+" clip-path="url(#p02f48fe5d3)" style="fill: none; stroke-dasharray: 3.7,1.6; stroke-dashoffset: 0; stroke: #342c43; stroke-opacity: 0.75"/>
+   </g>
+   <g id="line2d_16">
+    <path d="M 58.688496 125.806616
+L 111.186928 108.939031
+L 171.237585 98.666076
+L 205.937162 71.71371
+L 232.186378 36.00614
+" clip-path="url(#p02f48fe5d3)" style="fill: none; stroke: #0072b2; stroke-width: 2; stroke-linecap: square"/>
+    <defs>
+     <path id="m8691e99dcc" d="M 0 2.5
+C 0.663008 2.5 1.29895 2.236584 1.767767 1.767767
+C 2.236584 1.29895 2.5 0.663008 2.5 0
+C 2.5 -0.663008 2.236584 -1.29895 1.767767 -1.767767
+C 1.29895 -2.236584 0.663008 -2.5 0 -2.5
+C -0.663008 -2.5 -1.29895 -2.236584 -1.767767 -1.767767
+C -2.236584 -1.29895 -2.5 -0.663008 -2.5 0
+C -2.5 0.663008 -2.236584 1.29895 -1.767767 1.767767
+C -1.29895 2.236584 -0.663008 2.5 0 2.5
+z
+" style="stroke: #0072b2"/>
+    </defs>
+    <g clip-path="url(#p02f48fe5d3)">
+     <use xlink:href="#m8691e99dcc" x="58.688496" y="125.806616" style="fill: #0072b2; stroke: #0072b2"/>
+     <use xlink:href="#m8691e99dcc" x="111.186928" y="108.939031" style="fill: #0072b2; stroke: #0072b2"/>
+     <use xlink:href="#m8691e99dcc" x="171.237585" y="98.666076" style="fill: #0072b2; stroke: #0072b2"/>
+     <use xlink:href="#m8691e99dcc" x="205.937162" y="71.71371" style="fill: #0072b2; stroke: #0072b2"/>
+     <use xlink:href="#m8691e99dcc" x="232.186378" y="36.00614" style="fill: #0072b2; stroke: #0072b2"/>
+    </g>
+   </g>
+   <g id="line2d_17">
+    <path d="M 58.688496 143.961018
+L 111.186928 134.185963
+L 171.237585 134.683621
+L 205.937162 103.287619
+L 232.186378 93.92209
+" clip-path="url(#p02f48fe5d3)" style="fill: none; stroke-dasharray: 12.8,3.2,2,3.2; stroke-dashoffset: 0; stroke: #bf5000; stroke-width: 2"/>
+    <defs>
+     <path id="mf8fceec1c2" d="M -2.5 2.5
+L 2.5 2.5
+L 2.5 -2.5
+L -2.5 -2.5
+z
+" style="stroke: #bf5000; stroke-linejoin: miter"/>
+    </defs>
+    <g clip-path="url(#p02f48fe5d3)">
+     <use xlink:href="#mf8fceec1c2" x="58.688496" y="143.961018" style="fill: #bf5000; stroke: #bf5000; stroke-linejoin: miter"/>
+     <use xlink:href="#mf8fceec1c2" x="111.186928" y="134.185963" style="fill: #bf5000; stroke: #bf5000; stroke-linejoin: miter"/>
+     <use xlink:href="#mf8fceec1c2" x="171.237585" y="134.683621" style="fill: #bf5000; stroke: #bf5000; stroke-linejoin: miter"/>
+     <use xlink:href="#mf8fceec1c2" x="205.937162" y="103.287619" style="fill: #bf5000; stroke: #bf5000; stroke-linejoin: miter"/>
+     <use xlink:href="#mf8fceec1c2" x="232.186378" y="93.92209" style="fill: #bf5000; stroke: #bf5000; stroke-linejoin: miter"/>
+    </g>
+   </g>
+   <g id="patch_3">
+    <path d="M 49.34 211.084
+L 49.34 19.86
+" style="fill: none; stroke: #342c43; stroke-width: 0.6; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 49.34 211.084
+L 240.636738 211.084
+" style="fill: none; stroke: #342c43; stroke-width: 0.6; stroke-linejoin: miter; stroke-linecap: square"/>
+   </g>
+   <g id="text_12">
+    <text style="font-weight: 700; font-size: 12.1px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #342c43" x="144.988369" y="14.86" transform="rotate(-0 144.988369 14.86)">After setup</text>
+   </g>
+   <g id="legend_1">
+    <g id="line2d_18">
+     <path d="M 54.09 28.3625
+L 63.59 28.3625
+L 73.09 28.3625
+" style="fill: none; stroke: #0072b2; stroke-width: 2"/>
+     <g>
+      <use xlink:href="#m8691e99dcc" x="63.59" y="28.3625" style="fill: #0072b2; stroke: #0072b2"/>
+     </g>
+    </g>
+    <g id="text_13">
+     <text style="font-size: 9.5px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #342c43" x="77.84" y="32.115" transform="rotate(-0 77.84 32.115)">RTX 2060</text>
+    </g>
+    <g id="line2d_19">
+     <path d="M 54.09 42.6695
+L 63.59 42.6695
+L 73.09 42.6695
+" style="fill: none; stroke-dasharray: 12.8,3.2,2,3.2; stroke-dashoffset: 0; stroke: #bf5000; stroke-width: 2"/>
+     <g>
+      <use xlink:href="#mf8fceec1c2" x="63.59" y="42.6695" style="fill: #bf5000; stroke: #bf5000; stroke-linejoin: miter"/>
+     </g>
+    </g>
+    <g id="text_14">
+     <text style="font-size: 9.5px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #342c43" x="77.84" y="46.422" transform="rotate(-0 77.84 46.422)">Radeon</text>
+    </g>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p02f48fe5d3">
+   <rect x="49.34" y="19.86" width="191.296738" height="191.224"/>
+  </clipPath>
+ </defs>
+</svg>

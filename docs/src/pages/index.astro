@@ -2,6 +2,7 @@
 import Layout from '../layouts/Layout.astro';
 import NotebookCell from '../components/NotebookCell.astro';
 import SpeedupChart from '../components/SpeedupChart.astro';
+import GpuBenchmark from '../components/GpuBenchmark.astro';
 import { MODULE_META, TUTORIAL_REGIMES } from '../data/apiReference';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
@@ -111,6 +112,7 @@ Markov Connected Info: [0.6733, 0.0]`;
     </div>
 
     <SpeedupChart />
+    <GpuBenchmark />
   </section>
 
   <!-- Tutorials organized by regime -->

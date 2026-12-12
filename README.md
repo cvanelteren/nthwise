@@ -34,6 +34,8 @@ We benchmarked `nthwise` against [`dit`](https://github.com/dit/dit) (v2.4) and 
 - Against `syntropy` (13 discrete, Gaussian, KNN, and mixed tasks), `nthwise` runs 1.3x to 311.4x faster. Every result agrees within `2.62e-14`.
 - At network scale, full 8-variable `ePID` (56 ordered pairs, 25,000 samples, ACIB compression) runs in 88.6 ms. Discrete Information Impact on 10 variables (20,000 samples, 16 lags) runs in 72.8 ms.
 
+The [experimental GPU benchmark](benchmarks/GPU.md#when-does-the-gpu-save-time) compares sample entropy on the same counting algorithm across devices. The largest savings came from reusing a GPU for long signals.
+
 <details>
 <summary>Full benchmark tables (dit and syntropy)</summary>
 

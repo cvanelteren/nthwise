@@ -89,13 +89,17 @@ pub fn reduce_state(state: &[i64], idxs: &[usize]) -> State {
     idxs.iter().map(|&i| state[i]).collect()
 }
 
-pub fn get_marginal_distribution(idxs: &[usize], dist: &DiscreteDist) -> DiscreteDist {
-    let mut map: FxHashMap<State, f64> = FxHashMap::default();
+fn marginal_probabilities(idxs: &[usize], dist: &DiscreteDist) -> FxHashMap<State, f64> {
+    let mut map = FxHashMap::default();
     for (s, &p) in dist.states.iter().zip(dist.probs.iter()) {
         let r = reduce_state(s, idxs);
         *map.entry(r).or_insert(0.0) += p;
     }
-    DiscreteDist::from_map(map)
+    map
+}
+
+pub fn get_marginal_distribution(idxs: &[usize], dist: &DiscreteDist) -> DiscreteDist {
+    DiscreteDist::from_map(marginal_probabilities(idxs, dist))
 }
 
 pub fn marginalize_out(idxs: &[usize], dist: &DiscreteDist) -> DiscreteDist {
@@ -323,23 +327,32 @@ pub fn mutual_information(
     let mut idxs_xy = Vec::with_capacity(nx + idxs_y.len());
     idxs_xy.extend_from_slice(idxs_x);
     idxs_xy.extend_from_slice(idxs_y);
-    let marginal_xy = get_marginal_distribution(&idxs_xy, dist);
-    let marginal_x = get_marginal_distribution(idxs_x, dist);
-    let marginal_y = get_marginal_distribution(idxs_y, dist);
+    // Keep the joint iteration order from get_marginal_distribution.
+    // Individual marginals only need probability lookups, so they can
+    // skip sorting and building a second index.
+    let projected;
+    let marginal_xy = if idxs_xy.iter().copied().eq(0..dist.n_vars) && dist.states.is_sorted() {
+        dist
+    } else {
+        projected = get_marginal_distribution(&idxs_xy, dist);
+        &projected
+    };
+    let marginal_x = marginal_probabilities(idxs_x, dist);
+    let marginal_y = marginal_probabilities(idxs_y, dist);
 
     let mut ptw = FxHashMap::default();
     let mut avg = ProductKl::default();
     for (s, &p_xy) in marginal_xy.states.iter().zip(&marginal_xy.probs) {
         let (sx, sy) = s.split_at(nx);
-        let p_x = marginal_x.get(sx).unwrap();
-        let p_y = marginal_y.get(sy).unwrap();
+        let p_x = marginal_x[sx];
+        let p_y = marginal_y[sy];
         let mi = avg.add(p_xy, p_x * p_y, || p_x.ln() + p_y.ln());
         if p_xy > 0.0 {
             ptw.insert((sx.to_vec(), sy.to_vec()), mi);
         }
     }
     let complete = marginal_x.len().checked_mul(marginal_y.len()) == Some(marginal_xy.len());
-    (ptw, avg.bits(complete, || missing_product_mass(&marginal_xy, [nx, idxs_xy.len()])))
+    (ptw, avg.bits(complete, || missing_product_mass(marginal_xy, [nx, idxs_xy.len()])))
 }
 
 pub fn conditional_mutual_information(
@@ -449,8 +462,12 @@ pub fn delta_k(k: i64, dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
         let reduced = get_marginal_distribution(&residual, dist);
         let (scores, part) = total_correlation(&reduced);
         avg -= part;
+        let mut key = Vec::with_capacity(n - 1);
         for (s, v) in &mut ptw {
-            *v -= scores[&reduce_state(s, &residual)];
+            key.clear();
+            key.extend_from_slice(&s[..i]);
+            key.extend_from_slice(&s[i + 1..]);
+            *v -= scores[&key];
         }
     }
     (ptw, avg)

@@ -458,11 +458,11 @@ fn paired_local_entropies_subset(
                 let k_q = k.min(nq);
                 let tree_p = KdTree::from_cols(cp);
                 let tree_q = KdTree::from_cols(cq);
-                let (dp, _) = tree_p.query_batch_knn(cp, k_p + 1, f64::INFINITY);
-                let (dq, _) = tree_q.query_batch_knn(cp, k_q, f64::INFINITY);
+                let dp = tree_p.kth_distances(&tree_p, k_p + 1, f64::INFINITY);
+                let dq = tree_q.kth_distances(&tree_p, k_q, f64::INFINITY);
                 let psi_kp = digamma(k_p as f64);
                 let psi_kq = digamma(k_q as f64);
-                if (0..np).any(|i| dp[[i, k_p]] <= 0.0 || dq[[i, k_q - 1]] <= 0.0) {
+                if (0..np).any(|i| dp[i] <= 0.0 || dq[i] <= 0.0) {
                     return Err(
                         "KNN divergence requires positive within- and cross-sample radii".into(),
                     );
@@ -471,10 +471,10 @@ fn paired_local_entropies_subset(
                 let ln_nq = (nq as f64).ln();
                 let df = dim as f64;
                 let hp: Vec<f64> = (0..np)
-                    .map(|i| -psi_kp + ln_np1 + df * (LOG_2 + dp[[i, k_p]].ln()))
+                    .map(|i| -psi_kp + ln_np1 + df * (LOG_2 + dp[i].ln()))
                     .collect();
                 let hq: Vec<f64> = (0..np)
-                    .map(|i| -psi_kq + ln_nq + df * (LOG_2 + dq[[i, k_q - 1]].ln()))
+                    .map(|i| -psi_kq + ln_nq + df * (LOG_2 + dq[i].ln()))
                     .collect();
                 Ok((hp, hq))
             }

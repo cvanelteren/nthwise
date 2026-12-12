@@ -11,6 +11,7 @@
 use crate::discrete::{self, DiscreteDist};
 use ndarray::{Array2, ArrayView2};
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 
 /// Result of compressing a multivariate discrete remainder $Z_{i \to k}$
@@ -73,7 +74,7 @@ fn remap_1d(vals: &[i64]) -> (Vec<usize>, usize) {
     let mut uniq: Vec<i64> = vals.to_vec();
     uniq.sort_unstable();
     uniq.dedup();
-    let mut map = HashMap::with_capacity(uniq.len());
+    let mut map = FxHashMap::with_capacity_and_hasher(uniq.len(), Default::default());
     for (idx, &v) in uniq.iter().enumerate() {
         map.insert(v, idx);
     }
@@ -85,35 +86,35 @@ fn remap_1d(vals: &[i64]) -> (Vec<usize>, usize) {
 /// ordered deterministically by lexicographic tuple order.
 fn remap_joint_columns(mat: &ArrayView2<i64>) -> (Vec<usize>, usize) {
     let (n_vars, n_samples) = mat.dim();
-    let mut map: HashMap<Vec<i64>, usize> = HashMap::new();
-    let mut tuples: Vec<Vec<i64>> = Vec::new();
-    let mut raw_ids = Vec::with_capacity(n_samples);
-
+    let mut map = FxHashMap::default();
+    let mut ids = Vec::with_capacity(n_samples);
+    let mut key = vec![0; n_vars];
     for t in 0..n_samples {
-        let mut key = Vec::with_capacity(n_vars);
         for v in 0..n_vars {
-            key.push(mat[[v, t]]);
+            key[v] = mat[[v, t]];
         }
-        let id = if let Some(&existing) = map.get(&key) {
-            existing
-        } else {
-            let next = tuples.len();
-            tuples.push(key.clone());
-            map.insert(key, next);
-            next
+        let id = match map.get(&key) {
+            Some(&id) => id,
+            None => {
+                let id = map.len();
+                map.insert(key.clone(), id);
+                id
+            }
         };
-        raw_ids.push(id);
+        ids.push(id);
     }
 
-    // Sort unique tuples lexicographically for complete determinism across hash seeds
-    let mut order: Vec<usize> = (0..tuples.len()).collect();
-    order.sort_by(|&a, &b| tuples[a].cmp(&tuples[b]));
-    let mut inv = vec![0usize; tuples.len()];
-    for (new_id, &old_id) in order.iter().enumerate() {
-        inv[old_id] = new_id;
+    // Only distinct states need owned keys. Rank them once by tuple order.
+    let mut states: Vec<_> = map.into_iter().collect();
+    states.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut rank = vec![0; states.len()];
+    for (new_id, (_, old_id)) in states.into_iter().enumerate() {
+        rank[old_id] = new_id;
     }
-    let mapped = raw_ids.into_iter().map(|id| inv[id]).collect();
-    (mapped, tuples.len())
+    for id in &mut ids {
+        *id = rank[*id];
+    }
+    (ids, rank.len())
 }
 
 /// Frequency-based cardinality cap (Hourican et al. Section 2.5.2):
@@ -123,7 +124,7 @@ pub fn cap_cardinality(vals: &[i64], max_card: usize) -> Vec<i64> {
     if max_card < 2 || vals.is_empty() {
         return vals.to_vec();
     }
-    let mut freq: HashMap<i64, usize> = HashMap::new();
+    let mut freq: FxHashMap<i64, usize> = FxHashMap::default();
     for &v in vals {
         *freq.entry(v).or_insert(0) += 1;
     }
@@ -134,7 +135,7 @@ pub fn cap_cardinality(vals: &[i64], max_card: usize) -> Vec<i64> {
     items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     let keep = max_card - 1;
-    let mut remap: HashMap<i64, i64> = HashMap::with_capacity(items.len());
+    let mut remap = FxHashMap::with_capacity_and_hasher(items.len(), Default::default());
     for (rank, &(val, _)) in items.iter().enumerate() {
         if rank < keep {
             remap.insert(val, rank as i64);
@@ -168,13 +169,13 @@ fn weighted_js_bits(p: &[f64], q: &[f64], w1: f64, w2: f64) -> f64 {
 
 /// KL divergence $D_{\text{KL}}(p \| q)$ in bits.
 #[inline]
-fn kl_bits(p: &[f64], q: &[f64]) -> f64 {
+fn kl_bits(p: &[f64], log_p: &[f64], log_q: &[f64]) -> f64 {
     let mut kl = 0.0;
     for i in 0..p.len() {
         let pi = p[i];
         if pi > 0.0 {
             // With zero smoothing a missing target gives infinite divergence.
-            kl += pi * (pi.log2() - q[i].log2());
+            kl += pi * (log_p[i] - log_q[i]);
         }
     }
     kl.max(0.0)
@@ -206,14 +207,16 @@ fn cmi_and_mi_from_counts(
     let mut cmi = 0.0;
     let mut h_y_given_c = 0.0;
 
+    let mut ncs = vec![0u64; n_s];
+    let mut ncy = vec![0u64; n_y];
     for c in 0..n_c {
         if !active[c] {
             continue;
         }
         let base = c * stride_c;
         let mut nc = 0u64;
-        let mut ncs = vec![0u64; n_s];
-        let mut ncy = vec![0u64; n_y];
+        ncs.fill(0);
+        ncy.fill(0);
         for s in 0..n_s {
             let row = base + s * n_y;
             for y in 0..n_y {
@@ -422,33 +425,47 @@ pub fn acib_embedding(
             }
         }
 
-        // Initialize cluster prototypes q_c from seeds
-        let mut q_c = vec![0.0f64; k_curr * stride];
-        for (c, &seed_z) in seeds.iter().enumerate() {
-            q_c[c * stride..(c + 1) * stride]
-                .copy_from_slice(&q_z[seed_z * stride..(seed_z + 1) * stride]);
+        // Each state is compared with every prototype on every iteration.
+        // Cache the logarithms while preserving the original per-cell
+        // subtraction, summation order and treatment of zero probabilities.
+        let log_q_z: Vec<_> = q_z.iter().map(|p| p.log2()).collect();
+        let mut log_q_c = Vec::with_capacity(k_curr * stride);
+        for &seed in &seeds {
+            log_q_c.extend_from_slice(&log_q_z[seed * stride..(seed + 1) * stride]);
         }
-
-        // Initial assignment
-        for z in 0..n_z {
-            let mut best_c = 0;
-            let mut best_cost = f64::INFINITY;
-            for c in 0..k_curr {
-                let mut cost = 0.0;
-                for s in 0..n_s {
-                    let w = w_z[z * n_s + s];
-                    if w > 0.0 {
-                        let pz = &q_z[z * stride + s * n_y..z * stride + (s + 1) * n_y];
-                        let pc = &q_c[c * stride + s * n_y..c * stride + (s + 1) * n_y];
-                        cost += w * kl_bits(pz, pc);
+        let assignment_cost = |z: usize, log_c: &[f64], best: f64| {
+            let mut cost = 0.0;
+            for s in 0..n_s {
+                let w = w_z[z * n_s + s];
+                if w > 0.0 {
+                    let i = z * stride + s * n_y;
+                    let j = s * n_y;
+                    cost += w * kl_bits(
+                        &q_z[i..i + n_y],
+                        &log_q_z[i..i + n_y],
+                        &log_c[j..j + n_y],
+                    );
+                    // Each weighted KL term is nonnegative. Ties keep the incumbent.
+                    if cost >= best {
+                        break;
                     }
                 }
+            }
+            cost
+        };
+
+        // Initial assignment
+        for (z, cluster) in z_to_c.iter_mut().enumerate() {
+            let mut best_c = 0;
+            let mut best_cost = f64::INFINITY;
+            for (c, log_c) in log_q_c.chunks_exact(stride).enumerate() {
+                let cost = assignment_cost(z, log_c, best_cost);
                 if cost < best_cost {
                     best_cost = cost;
                     best_c = c;
                 }
             }
-            z_to_c[z] = best_c;
+            *cluster = best_c;
         }
 
         // A seed has zero distance to its own prototype. Keep that assignment
@@ -484,16 +501,16 @@ pub fn acib_embedding(
                     let total = c_ns_tmp[c * n_s + s];
                     let base = c * stride + s * n_y;
                     for y in 0..n_y {
-                        q_c[base + y] =
-                            conditional_probability(c_counts_tmp[base + y], total, n_y, alpha);
+                        log_q_c[base + y] =
+                            conditional_probability(c_counts_tmp[base + y], total, n_y, alpha).log2();
                     }
                 }
             }
 
             // Reassign states to lowest conditional-KL cluster
             let mut changed = false;
-            for z in 0..n_z {
-                let current = z_to_c[z];
+            for (z, cluster) in z_to_c.iter_mut().enumerate() {
+                let current = *cluster;
                 // Cardinality reduction belongs to the loss-checked merge phase.
                 if members[current] == 1 {
                     continue;
@@ -501,15 +518,8 @@ pub fn acib_embedding(
                 let mut best_c = current;
                 let mut best_cost = f64::INFINITY;
                 for c in std::iter::once(current).chain((0..k_curr).filter(|&c| c != current)) {
-                    let mut cost = 0.0;
-                    for s in 0..n_s {
-                        let w = w_z[z * n_s + s];
-                        if w > 0.0 {
-                            let pz = &q_z[z * stride + s * n_y..z * stride + (s + 1) * n_y];
-                            let pc = &q_c[c * stride + s * n_y..c * stride + (s + 1) * n_y];
-                            cost += w * kl_bits(pz, pc);
-                        }
-                    }
+                    let log_c = &log_q_c[c * stride..(c + 1) * stride];
+                    let cost = assignment_cost(z, log_c, best_cost);
                     if cost + 1e-14 < best_cost {
                         best_cost = cost;
                         best_c = c;
@@ -518,7 +528,7 @@ pub fn acib_embedding(
                 if best_c != current {
                     members[current] -= 1;
                     members[best_c] += 1;
-                    z_to_c[z] = best_c;
+                    *cluster = best_c;
                     changed = true;
                 }
             }
@@ -698,13 +708,13 @@ pub fn acib_embedding(
 fn empirical_3var_dist(s: &[i64], e: &[i64], y: &[i64]) -> DiscreteDist {
     let n = s.len();
     let inv_n = 1.0 / (n as f64);
-    let mut counts: HashMap<Vec<i64>, u64> = HashMap::new();
+    let mut counts: FxHashMap<[i64; 3], u64> = FxHashMap::default();
     for t in 0..n {
-        *counts.entry(vec![s[t], e[t], y[t]]).or_insert(0) += 1;
+        *counts.entry([s[t], e[t], y[t]]).or_insert(0) += 1;
     }
     let mut pairs: Vec<(Vec<i64>, f64)> = counts
         .into_iter()
-        .map(|(k, c)| (k, (c as f64) * inv_n))
+        .map(|(k, c)| (k.to_vec(), (c as f64) * inv_n))
         .collect();
     pairs.sort_by(|a, b| a.0.cmp(&b.0));
     DiscreteDist::from_pairs(pairs)
@@ -787,9 +797,9 @@ fn two_source_pid_bits(
 /// Compute plug-in discrete mutual information $I(X; Y)$ (in bits) between two 1D slices.
 fn mi_1d_bits(x: &[i64], y: &[i64]) -> f64 {
     let n = x.len() as f64;
-    let mut cx: HashMap<i64, u64> = HashMap::new();
-    let mut cy: HashMap<i64, u64> = HashMap::new();
-    let mut cxy: HashMap<(i64, i64), u64> = HashMap::new();
+    let mut cx: FxHashMap<i64, u64> = FxHashMap::default();
+    let mut cy: FxHashMap<i64, u64> = FxHashMap::default();
+    let mut cxy: FxHashMap<(i64, i64), u64> = FxHashMap::default();
     for i in 0..x.len() {
         *cx.entry(x[i]).or_insert(0) += 1;
         *cy.entry(y[i]).or_insert(0) += 1;
@@ -810,7 +820,7 @@ fn mi_1d_bits(x: &[i64], y: &[i64]) -> f64 {
 /// Compute Shannon entropy $H(X)$ in bits of a 1D discrete vector.
 fn entropy_1d_bits(x: &[i64]) -> f64 {
     let n = x.len() as f64;
-    let mut cx: HashMap<i64, u64> = HashMap::new();
+    let mut cx: FxHashMap<i64, u64> = FxHashMap::default();
     for &v in x {
         *cx.entry(v).or_insert(0) += 1;
     }
@@ -936,7 +946,11 @@ pub fn epid_pair(
 
     let h_y = entropy_1d_bits(&y_pid);
     let inv_hy = if h_y > 1e-15 { 1.0 / h_y } else { 0.0 };
-    let h_y_raw = entropy_1d_bits(&target_vec);
+    let h_y_raw = if y_pid == target_vec {
+        h_y
+    } else {
+        entropy_1d_bits(&target_vec)
+    };
     let ncmi = if h_y_raw > 1e-15 {
         acib.cmi_full / h_y_raw
     } else {
@@ -994,7 +1008,7 @@ pub fn epid_network(
     let results: Result<Vec<EpidPairResult>, String> = pairs
         .into_par_iter()
         .map(|(i, k)| {
-            epid_pair(
+            let mut pair = epid_pair(
                 data,
                 i,
                 k,
@@ -1007,7 +1021,11 @@ pub fn epid_network(
                 loss_tol,
                 max_iter,
                 max_cardinality,
-            )
+            )?;
+            // Only scalar summaries enter the network matrices. Release
+            // each sample-sized embedding as soon as its pair is complete.
+            pair.embedding = Vec::new();
+            Ok(pair)
         })
         .collect();
     let results = results?;
@@ -1098,6 +1116,26 @@ mod tests {
     use rand::Rng;
     use rand::SeedableRng;
     use rand_chacha::ChaCha8Rng;
+
+    #[test]
+    fn cached_kl_preserves_zero_mass_and_missing_support() {
+        let p = [0.25_f64, 0.0, 0.75];
+        let q = [0.5_f64, 0.0, 0.5];
+        let d = kl_bits(&p, &p.map(f64::log2), &q.map(f64::log2));
+        let expected = 0.75 * 1.5_f64.log2() - 0.25;
+        assert!((d - expected).abs() < 1e-15);
+        let missing = [1.0_f64, 0.0, 0.0];
+        assert_eq!(
+            kl_bits(&p, &p.map(f64::log2), &missing.map(f64::log2)),
+            f64::INFINITY
+        );
+    }
+
+    #[test]
+    fn joint_ids_keep_lexicographic_order_with_duplicate_columns() {
+        let z = ndarray::array![[5, -2, 5, 5, -2], [1, 9, -1, 1, 9]];
+        assert_eq!(remap_joint_columns(&z.view()), (vec![2, 0, 1, 2, 0], 3));
+    }
 
     #[test]
     fn test_epid_xor_and_redundant_copy() {

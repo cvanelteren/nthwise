@@ -90,12 +90,12 @@ pub fn differential_entropy(
     }
 
     let tree = KdTree::from_cols(&sub.view());
-    let (dists, _) = tree.query_batch_knn(&sub.view(), k + 1, p);
+    let dists = tree.kth_distances(&tree, k + 1, p);
 
     let mut ptw = Array2::<f64>::zeros((1, n));
     let mut sum = 0.0;
     for i in 0..n {
-        let val = -psi_k + psi_n + log_volume + d * dists[[i, k]].ln();
+        let val = -psi_k + psi_n + log_volume + d * dists[i].ln();
         ptw[[0, i]] = val;
         sum += val;
     }
@@ -121,13 +121,10 @@ pub fn conditional_entropy(
 
     let sub_xy = subrows(data, &idxs_xy);
     let tree_xy = KdTree::from_cols(&sub_xy.view());
-    let (dists_xy, _) =
-        tree_xy.query_product_knn(&sub_xy.view(), k + 1, p, idxs_x.len(), idxs_xy.len());
-    let eps: Vec<f64> = (0..n).map(|i| dists_xy[[i, k]]).collect();
+    let eps = tree_xy.kth_product_distances(k + 1, p, idxs_x.len(), idxs_xy.len());
 
     let sub_y = subrows(data, idxs_y);
-    let tree_y = KdTree::from_cols(&sub_y.view());
-    let counts_y = tree_y.count_within_radii(&sub_y.view(), &eps, true, true, p);
+    let counts_y = KdTree::marginal_counts(&sub_y.view(), &eps, true, p);
 
     let mut ptw = Array2::<f64>::zeros((1, n));
     let mut sum = 0.0;
@@ -172,15 +169,12 @@ pub fn mutual_information_1(
     // Note: matches upstream knn/shannon.py line 186 (joint query uses Chebyshev p=inf by default)
     let sub_xy = subrows(data, &idxs_xy);
     let tree_xy = KdTree::from_cols(&sub_xy.view());
-    let (dists_xy, _) =
-        tree_xy.query_product_knn(&sub_xy.view(), k + 1, p, idxs_x.len(), idxs_xy.len());
-    let eps: Vec<f64> = (0..n).map(|i| dists_xy[[i, k]]).collect();
+    let eps = tree_xy.kth_product_distances(k + 1, p, idxs_x.len(), idxs_xy.len());
 
     let mut ptw = Array2::<f64>::from_elem((1, n), psi_k + psi_n);
     for idxs in [idxs_x, idxs_y] {
         let sub = subrows(data, idxs);
-        let tree = KdTree::from_cols(&sub.view());
-        let counts = tree.count_within_radii(&sub.view(), &eps, true, true, p);
+        let counts = KdTree::marginal_counts(&sub.view(), &eps, true, p);
         for i in 0..n {
             ptw[[0, i]] -= digamma((counts[i] + 1) as f64);
         }
@@ -231,8 +225,7 @@ pub fn mutual_information_2(
                 }
             }
         }
-        let tree = KdTree::from_cols(&sub.view());
-        let counts = tree.count_within_radii(&sub.view(), &eps, false, true, p);
+        let counts = KdTree::marginal_counts(&sub.view(), &eps, false, p);
         for i in 0..n {
             ptw[[0, i]] -= digamma(counts[i] as f64);
         }
@@ -267,14 +260,8 @@ pub fn conditional_mutual_information(
 
     let sub_joint = subrows(data, &idxs_joint);
     let tree_joint = KdTree::from_cols(&sub_joint.view());
-    let (dists, _) = tree_joint.query_product_knn(
-        &sub_joint.view(),
-        k + 1,
-        p,
-        idxs_x.len(),
-        idxs_x.len() + idxs_y.len(),
-    );
-    let eps: Vec<f64> = (0..n).map(|i| dists[[i, k]]).collect();
+    let eps =
+        tree_joint.kth_product_distances(k + 1, p, idxs_x.len(), idxs_x.len() + idxs_y.len());
 
     let mut ptw = Array2::<f64>::from_elem((1, n), psi_k);
     for (ci, idxs) in [idxs_z, idxs_xz.as_slice(), idxs_yz.as_slice()]
@@ -282,9 +269,7 @@ pub fn conditional_mutual_information(
         .enumerate()
     {
         let sub = subrows(data, idxs);
-        let tree = KdTree::from_cols(&sub.view());
-        let counts =
-            tree.count_product_radii(&sub.view(), &eps, true, true, p, idxs.len() - idxs_z.len());
+        let counts = KdTree::product_counts(&sub.view(), &eps, p, idxs.len() - idxs_z.len());
         for i in 0..n {
             let psi_c = digamma((counts[i] + 1) as f64);
             if ci == 0 {
@@ -317,15 +302,15 @@ pub fn kullback_leibler_divergence(
     let tree_p = KdTree::from_cols(posterior_data);
     let tree_q = KdTree::from_cols(prior_data);
 
-    let (dists_within, _) = tree_p.query_batch_knn(posterior_data, k + 1, p);
-    let (dists_between, _) = tree_q.query_batch_knn(posterior_data, k, p);
+    let dists_within = tree_p.kth_distances(&tree_p, k + 1, p);
+    let dists_between = tree_q.kth_distances(&tree_p, k, p);
 
     let log_ratio_nm = ((m as f64) / ((n - 1) as f64)).ln();
     let mut ptw = Vec::with_capacity(n);
     let mut sum = 0.0;
     for i in 0..n {
-        let rho = dists_within[[i, k]];
-        let nu = dists_between[[i, k - 1]];
+        let rho = dists_within[i];
+        let nu = dists_between[i];
         check_wkv_radii(rho, nu)?;
         let val = d * (nu.ln() - rho.ln()) + log_ratio_nm;
         ptw.push(val);
@@ -367,14 +352,12 @@ pub fn total_correlation_1(
 
     let sub_all = subrows(data, &idxs_);
     let tree_all = KdTree::from_cols(&sub_all.view());
-    let (dists, _) = tree_all.query_batch_knn(&sub_all.view(), k + 1, f64::INFINITY);
-    let eps: Vec<f64> = (0..n).map(|i| dists[[i, k]]).collect();
+    let eps = tree_all.kth_distances(&tree_all, k + 1, f64::INFINITY);
 
     let mut ptw = Array2::<f64>::from_elem((1, n), psi_k + ((m - 1) as f64) * psi_n);
     for &idx in &idxs_ {
         let sub = subrows(data, &[idx]);
-        let tree = KdTree::from_cols(&sub.view());
-        let counts = tree.count_within_radii(&sub.view(), &eps, true, true, f64::INFINITY);
+        let counts = KdTree::marginal_counts(&sub.view(), &eps, true, f64::INFINITY);
         for i in 0..n {
             ptw[[0, i]] -= digamma((counts[i] + 1) as f64);
         }
@@ -419,8 +402,7 @@ pub fn total_correlation_2(
                 }
             }
         }
-        let tree = KdTree::from_cols(&sub.view());
-        let counts = tree.count_within_radii(&sub.view(), &eps, false, true, f64::INFINITY);
+        let counts = KdTree::marginal_counts(&sub.view(), &eps, false, f64::INFINITY);
         for i in 0..n {
             ptw[[0, i]] -= digamma(counts[i] as f64);
         }
@@ -445,16 +427,14 @@ pub fn dual_total_correlation(
 
     let sub_all = subrows(data, &idxs_);
     let tree_all = KdTree::from_cols(&sub_all.view());
-    let (dists, _) = tree_all.query_batch_knn(&sub_all.view(), k + 1, f64::INFINITY);
-    let eps: Vec<f64> = (0..n).map(|i| dists[[i, k]]).collect();
+    let eps = tree_all.kth_distances(&tree_all, k + 1, f64::INFINITY);
 
     let mut ptw = Array2::<f64>::from_elem((1, n), psi_k - psi_n);
     let denom = (m - 1) as f64;
     for i in 0..m {
         let rem: Vec<usize> = (0..m).filter(|&j| j != i).map(|j| idxs_[j]).collect();
         let sub_rem = subrows(data, &rem);
-        let tree_rem = KdTree::from_cols(&sub_rem.view());
-        let counts = tree_rem.count_within_radii(&sub_rem.view(), &eps, true, true, f64::INFINITY);
+        let counts = KdTree::marginal_counts(&sub_rem.view(), &eps, true, f64::INFINITY);
         for t in 0..n {
             ptw[[0, t]] -= (digamma((counts[t] + 1) as f64) - psi_n) / denom;
         }
@@ -480,22 +460,17 @@ pub fn s_information(
 
     let sub_all = subrows(data, &idxs_);
     let tree_all = KdTree::from_cols(&sub_all.view());
-    let (dists, _) = tree_all.query_batch_knn(&sub_all.view(), k + 1, f64::INFINITY);
-    let eps: Vec<f64> = (0..n).map(|i| dists[[i, k]]).collect();
+    let eps = tree_all.kth_distances(&tree_all, k + 1, f64::INFINITY);
 
     let mut ptw = Array2::<f64>::from_elem((1, n), psi_k - psi_n);
     let mf = m as f64;
     for d in 0..m {
         let sub_small = subrows(data, &[idxs_[d]]);
-        let tree_small = KdTree::from_cols(&sub_small.view());
-        let counts_small =
-            tree_small.count_within_radii(&sub_small.view(), &eps, true, true, f64::INFINITY);
+        let counts_small = KdTree::marginal_counts(&sub_small.view(), &eps, true, f64::INFINITY);
 
         let big_idxs: Vec<usize> = (0..m).filter(|&j| j != d).map(|j| idxs_[j]).collect();
         let sub_big = subrows(data, &big_idxs);
-        let tree_big = KdTree::from_cols(&sub_big.view());
-        let counts_big =
-            tree_big.count_within_radii(&sub_big.view(), &eps, true, true, f64::INFINITY);
+        let counts_big = KdTree::marginal_counts(&sub_big.view(), &eps, true, f64::INFINITY);
 
         for t in 0..n {
             ptw[[0, t]] -= (digamma((counts_big[t] + 1) as f64) - psi_n) / mf;
@@ -523,22 +498,17 @@ pub fn o_information(
 
     let sub_all = subrows(data, &idxs_);
     let tree_all = KdTree::from_cols(&sub_all.view());
-    let (dists, _) = tree_all.query_batch_knn(&sub_all.view(), k + 1, f64::INFINITY);
-    let eps: Vec<f64> = (0..n).map(|i| dists[[i, k]]).collect();
+    let eps = tree_all.kth_distances(&tree_all, k + 1, f64::INFINITY);
 
     let mut ptw = Array2::<f64>::from_elem((1, n), psi_k - psi_n);
     let denom = (m - 2) as f64;
     for d in 0..m {
         let sub_small = subrows(data, &[idxs_[d]]);
-        let tree_small = KdTree::from_cols(&sub_small.view());
-        let counts_small =
-            tree_small.count_within_radii(&sub_small.view(), &eps, true, true, f64::INFINITY);
+        let counts_small = KdTree::marginal_counts(&sub_small.view(), &eps, true, f64::INFINITY);
 
         let big_idxs: Vec<usize> = (0..m).filter(|&j| j != d).map(|j| idxs_[j]).collect();
         let sub_big = subrows(data, &big_idxs);
-        let tree_big = KdTree::from_cols(&sub_big.view());
-        let counts_big =
-            tree_big.count_within_radii(&sub_big.view(), &eps, true, true, f64::INFINITY);
+        let counts_big = KdTree::marginal_counts(&sub_big.view(), &eps, true, f64::INFINITY);
 
         for t in 0..n {
             ptw[[0, t]] -= (digamma((counts_big[t] + 1) as f64) - psi_n) / denom;
@@ -585,8 +555,7 @@ pub fn co_information(
 
     let sub_all = subrows(data, &idxs_);
     let tree_all = KdTree::from_cols(&sub_all.view());
-    let (dists, _) = tree_all.query_batch_knn(&sub_all.view(), k + 1, p);
-    let eps: Vec<f64> = (0..n).map(|i| dists[[i, k]]).collect();
+    let eps = tree_all.kth_distances(&tree_all, k + 1, p);
 
     let top_sign = if m % 2 == 0 { 1.0 } else { -1.0 };
     let mut ptw = Array2::<f64>::from_elem((1, n), top_sign * psi_k + psi_n);
@@ -596,8 +565,7 @@ pub fn co_information(
         let sign = if sz % 2 == 0 { 1.0 } else { -1.0 };
         for sub_idxs in combinations(&idxs_, sz) {
             let sub = subrows(data, &sub_idxs);
-            let tree = KdTree::from_cols(&sub.view());
-            let counts = tree.count_within_radii(&sub.view(), &eps, true, true, p);
+            let counts = KdTree::marginal_counts(&sub.view(), &eps, true, p);
             for t in 0..n {
                 ptw[[0, t]] += sign * digamma((counts[t] + 1) as f64);
             }
@@ -918,15 +886,15 @@ fn wkv_local_entropies_subset(
 
     let tree_p = KdTree::from_cols(post_sub);
     let tree_q = KdTree::from_cols(prior_sub);
-    let (dists_p, _) = tree_p.query_batch_knn(post_sub, k + 1, p);
-    let (dists_q, _) = tree_q.query_batch_knn(post_sub, k, p);
+    let dists_p = tree_p.kth_distances(&tree_p, k + 1, p);
+    let dists_q = tree_q.kth_distances(&tree_p, k, p);
 
     let mut h_p = Array2::<f64>::zeros((1, n));
     let mut h_q = Array2::<f64>::zeros((1, n));
     for i in 0..n {
-        check_wkv_radii(dists_p[[i, k]], dists_q[[i, k - 1]])?;
-        h_p[[0, i]] = -psi_k + ln_n1 + log_volume + d * dists_p[[i, k]].ln();
-        h_q[[0, i]] = -psi_k + ln_m + log_volume + d * dists_q[[i, k - 1]].ln();
+        check_wkv_radii(dists_p[i], dists_q[i])?;
+        h_p[[0, i]] = -psi_k + ln_n1 + log_volume + d * dists_p[i].ln();
+        h_q[[0, i]] = -psi_k + ln_m + log_volume + d * dists_q[i].ln();
     }
     Ok((h_p, h_q))
 }
@@ -1562,11 +1530,11 @@ pub fn sample_entropy(
         embed_big.extend_from_slice(&series[i..i + m + 1]);
     }
 
-    let tree_small = KdTree::from_row_major(embed_small.clone(), n, m);
-    let tree_big = KdTree::from_row_major(embed_big.clone(), n, m + 1);
+    let tree_small = KdTree::from_row_major(embed_small, n, m);
+    let tree_big = KdTree::from_row_major(embed_big, n, m + 1);
 
-    let counts_small = tree_small.count_neighbors_from_rows(&embed_small, n, r, norm) - (n as u64);
-    let counts_big = tree_big.count_neighbors_from_rows(&embed_big, n, r, norm) - (n as u64);
+    let counts_small = tree_small.count_self_pairs(r, norm) - (n as u64);
+    let counts_big = tree_big.count_self_pairs(r, norm) - (n as u64);
 
     if counts_big == 0 || counts_small == 0 {
         f64::INFINITY

@@ -12,6 +12,7 @@ import pytest
 import nthwise as nw
 import nthwise.discrete.estimators as disc_est
 from nthwise.discrete.distributions import AND_DIST, GIANT_BIT, XOR_DIST
+from scipy.integrate import trapezoid
 
 
 # ---------------------------------------------------------------------------
@@ -247,8 +248,11 @@ def test_gaussian_coupled_var1_csd_matches_exact_spectral_integral():
         prod_diag = float(np.prod(np.real(np.diag(Sw))))
         tc_spec[idx] = 0.5 * np.log(prod_diag / det_s)
         h_spec[idx] = 0.5 * np.log((2.0 * np.pi * np.e) ** 3 * det_s)
-    tc_exact = float(np.trapezoid(tc_spec, omegas) / np.pi)
-    h_exact = float(np.trapezoid(h_spec, omegas) / np.pi)
+    tc_exact = float(trapezoid(tc_spec, omegas) / np.pi)
+    h_exact = float(trapezoid(h_spec, omegas) / np.pi)
+    # Given the previous state, only the innovation contributes entropy.
+    h_noise = 0.5 * (3 * np.log(2 * np.pi * np.e) + np.linalg.slogdet(Se)[1])
+    assert abs(h_exact - h_noise) < 1e-12
 
     rng = np.random.default_rng(202)
     T = 90_000

@@ -13,7 +13,8 @@
 //!   Entropy, 26(12), 1050.
 //!   <https://doi.org/10.3390/e26121050>
 
-use crate::core_math::cov_matrix;
+use crate::core_math::{cov_matrix, kl_cell, LOG_2};
+use crate::discrete::mi_bias_nats;
 use crate::gaussian;
 use crate::knn;
 use crate::mixed;
@@ -263,6 +264,7 @@ fn nnls_3(phi0: &[f64], phi1: &[f64], phi2: &[f64], y: &[f64]) -> ([f64; 3], f64
 /// Horizons:
 /// - `"infinite"` (default): integrates transient excess over $[\Delta_0, \infty)$
 /// - `"finite"`: integrates transient excess over $[\Delta_0, \Delta_{\max}]$
+/// - "discrete_infinite" and "discrete_finite": unit-step sums including the first lag
 pub fn fit_decay_curve(
     lags: &[f64],
     values: &[f64],
@@ -278,19 +280,41 @@ pub fn fit_decay_curve(
             "model must be 'double_exp', 'single_exp', 'numerical', or 'trapz'.".into(),
         );
     }
-    if !matches!(horizon, "infinite" | "finite") {
-        return Err("horizon must be 'infinite' or 'finite'.".into());
+    if !matches!(
+        horizon,
+        "infinite" | "finite" | "discrete_infinite" | "discrete_finite"
+    ) {
+        return Err("Use 'infinite', 'finite', 'discrete_infinite' or 'discrete_finite'.".into());
+    }
+    if lags.iter().any(|&t| !t.is_finite() || t < 0.0)
+        || lags.windows(2).any(|w| w[0] >= w[1])
+        || values.iter().any(|v| !v.is_finite())
+    {
+        return Err(
+            "Fit requires finite values and strictly increasing nonnegative finite lags.".into(),
+        );
+    }
+    let discrete = horizon.starts_with("discrete_");
+    let numerical = matches!(model, "numerical" | "trapz");
+    if discrete && lags.iter().any(|t| t.fract() != 0.0) {
+        return Err("Discrete sums require integer lags.".into());
+    }
+    if numerical
+        && discrete
+        && (horizon == "discrete_infinite" || lags.windows(2).any(|w| w[1] - w[0] != 1.0))
+    {
+        return Err("Numerical discrete sums need a finite horizon and consecutive lags.".into());
     }
 
     // Clamp tiny negative estimation noise to 0 for physical MI curves.
-    let y: Vec<f64> = values.iter().map(|&v| if v.is_finite() { v.max(0.0) } else { 0.0 }).collect();
+    let y: Vec<f64> = values.iter().map(|&v| v.max(0.0)).collect();
     let t0 = lags[0];
     let t_max = lags[n - 1];
     let span = (t_max - t0).max(1.0);
     // Shift time coordinate to u = t - t0 >= 0 so integrals from t0 are cleanly conditioned.
     let u: Vec<f64> = lags.iter().map(|&t| (t - t0).max(0.0)).collect();
 
-    if model == "numerical" || model == "trapz" {
+    if numerical {
         let tail_len = (n / 5).max(1);
         let tail_start = n - tail_len;
         let omega = y[tail_start..].iter().sum::<f64>() / (tail_len as f64);
@@ -300,6 +324,9 @@ pub fn fit_decay_curve(
             let y0 = (y[i - 1] - omega).max(0.0);
             let y1 = (y[i] - omega).max(0.0);
             area += 0.5 * dt * (y0 + y1);
+        }
+        if discrete {
+            area = y.iter().map(|&v| v - omega).sum();
         }
         let fitted = y.clone();
         return Ok(DecayFit {
@@ -332,6 +359,17 @@ pub fn fit_decay_curve(
         });
     }
 
+    // The amplitudes refer to the first observed lag. Finite unit-step sums
+    // include both endpoints. exp_m1 retains precision for slow modes.
+    let transient = |amp: f64, rate: f64| {
+        let duration = t_max - t0;
+        match horizon {
+            "discrete_infinite" => amp / -(-rate).exp_m1(),
+            "discrete_finite" => amp * (-rate * (duration + 1.0)).exp_m1() / (-rate).exp_m1(),
+            "infinite" => amp / rate,
+            _ => amp * -(-rate * duration).exp_m1() / rate,
+        }
+    };
     let ones = vec![1.0; n];
     // Require transient decay modes to decay by at least 1 - e^-1.5 (~78%) over the
     // observed lag window so unresolved slow drifts stay in the asymptotic floor omega
@@ -411,13 +449,7 @@ pub fn fit_decay_curve(
         let c_rate = best_log_c.exp();
         let fitted: Vec<f64> = u.iter().map(|&ui| omega + b_amp * (-c_rate * ui).exp()).collect();
         let mse = best_sse / (n as f64);
-        let impact = if b_amp <= 1e-15 {
-            0.0
-        } else if horizon == "infinite" {
-            b_amp / c_rate
-        } else {
-            (b_amp / c_rate) * (1.0 - (-c_rate * (t_max - t0)).exp())
-        };
+        let impact = transient(b_amp, c_rate);
         // Convert amplitude back to original t coordinate: b * exp(-c * (t - t0)) = (b * exp(c * t0)) * exp(-c * t)
         let b_orig = b_amp * (c_rate * t0).exp();
         return Ok(DecayFit {
@@ -524,21 +556,7 @@ pub fn fit_decay_curve(
         .collect();
     let mse = best_sse / (n as f64);
 
-    let term1 = if b_amp <= 1e-15 {
-        0.0
-    } else if horizon == "infinite" {
-        b_amp / c_rate
-    } else {
-        (b_amp / c_rate) * (1.0 - (-c_rate * (t_max - t0)).exp())
-    };
-    let term2 = if d_amp <= 1e-15 {
-        0.0
-    } else if horizon == "infinite" {
-        d_amp / e_rate
-    } else {
-        (d_amp / e_rate) * (1.0 - (-e_rate * (t_max - t0)).exp())
-    };
-    let impact = term1 + term2;
+    let impact = transient(b_amp, c_rate) + transient(d_amp, e_rate);
     let b_orig = b_amp * (c_rate * t0).exp();
     let d_orig = d_amp * (e_rate * t0).exp();
 
@@ -548,6 +566,28 @@ pub fn fit_decay_curve(
         params: vec![omega, b_orig, c_rate, d_orig, e_rate],
         fitted,
         mse,
+    })
+}
+
+fn role_scale<'a>(values: impl Iterator<Item = &'a f64>) -> Result<impl Fn(f64) -> f64, String> {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &v in values {
+        if !v.is_finite() {
+            return Err("Node roles require finite impact and asymptotic information.".into());
+        }
+        lo = lo.min(v);
+        hi = hi.max(v);
+    }
+    let range = hi - lo;
+    Ok(move |v| {
+        if range == 0.0 {
+            0.0
+        } else if range.is_infinite() {
+            // Opposite signs at the limits of f64 can overflow a finite difference.
+            (v / 2.0 - lo / 2.0) / (hi / 2.0 - lo / 2.0)
+        } else {
+            (v - lo) / range
+        }
     })
 }
 
@@ -561,22 +601,13 @@ pub fn node_roles(impact: &[f64], asymptotic: &[f64]) -> Result<Vec<f64>, String
     if impact.len() != asymptotic.len() {
         return Err("impact and asymptotic must have the same length.".into());
     }
-    let norm = |xs: &[f64]| -> Vec<f64> {
-        if xs.is_empty() {
-            return Vec::new();
-        }
-        let mn = xs.iter().cloned().fold(f64::INFINITY, f64::min);
-        let mx = xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-        let range = mx - mn;
-        if range <= 1e-15 {
-            vec![0.0; xs.len()]
-        } else {
-            xs.iter().map(|&v| (v - mn) / range).collect()
-        }
-    };
-    let mu_n = norm(impact);
-    let om_n = norm(asymptotic);
-    Ok(mu_n.iter().zip(om_n.iter()).map(|(m, o)| m - o).collect())
+    let mu = role_scale(impact.iter())?;
+    let omega = role_scale(asymptotic.iter())?;
+    Ok(impact
+        .iter()
+        .zip(asymptotic)
+        .map(|(&m, &w)| mu(m) - omega(w))
+        .collect())
 }
 
 /// Fit an entire matrix of decay curves `(n_targets, n_lags)` in parallel.
@@ -632,17 +663,59 @@ pub fn fit_information_decay_matrix(
 // Direct port of cvanelteren/information_impact primitives
 // =========================================================================
 
-fn shannon_entropy_bits_slice(probs: &[f64]) -> f64 {
-    let mut h = 0.0;
-    for &p in probs {
-        if p > 0.0 && p.is_finite() {
-            h -= p * p.log2();
+// I(A;B) = sum_a p(a) D(P(B|a) || P(B)). Evaluating the KL terms
+// directly preserves the tail of a decay as the conditionals converge.
+fn channel_information_bits(
+    weights: &[f64],
+    marginal: &mut [f64],
+    conditional: impl Fn(usize, usize) -> f64,
+) -> f64 {
+    marginal.fill(0.0);
+    for (a, &w) in weights.iter().enumerate() {
+        if w > 0.0 {
+            for (b, q) in marginal.iter_mut().enumerate() {
+                *q += w * conditional(a, b);
+            }
         }
     }
-    h
+    let mut mi = 0.0;
+    for (a, &w) in weights.iter().enumerate() {
+        if w > 0.0 {
+            for (b, &q) in marginal.iter().enumerate() {
+                if q > 0.0 {
+                    mi += w * kl_cell(conditional(a, b), q).1;
+                }
+            }
+        }
+    }
+    mi / LOG_2
 }
 
-/// Exact port of `imi.infcy.mutualInformation(conditional, snapshots)`.
+fn validate_probabilities(values: impl Iterator<Item = f64>) -> Result<(), String> {
+    let mut total = 0.0;
+    for p in values {
+        if !p.is_finite() || p < 0.0 {
+            return Err("Probabilities must be finite and nonnegative.".into());
+        }
+        total += p;
+    }
+    if (total - 1.0).abs() > 1e-7 {
+        return Err("Probabilities must sum to one.".into());
+    }
+    Ok(())
+}
+
+fn validate_tensor(p: &ArrayView3<f64>) -> Result<(), String> {
+    if p.is_empty() {
+        return Err("Probability tensors must be nonempty.".into());
+    }
+    for row in p.lanes(ndarray::Axis(2)) {
+        validate_probabilities(row.iter().copied())?;
+    }
+    Ok(())
+}
+
+/// Conditional-snapshot MI as in `imi.infcy.mutualInformation(conditional, snapshots)`.
 ///
 /// Given `conditionals` — a slice of `n_snapshots` 3D arrays each of shape
 /// `(n_lags, n_nodes, n_states)` giving $P(S_i(t+\Delta) = x \mid \mathbf{S}(t) = s)$ —
@@ -656,34 +729,33 @@ pub fn mutual_information_decay_from_conditional(
     if conditionals.is_empty() || conditionals.len() != snapshot_probs.len() {
         return Err("conditionals and snapshot_probs must be non-empty and match in length.".into());
     }
-    let (n_lags, n_nodes, n_states) = conditionals[0].dim();
+    validate_probabilities(snapshot_probs.iter().copied())?;
+    let active = snapshot_probs
+        .iter()
+        .position(|&w| w > 0.0)
+        .ok_or("At least one snapshot must have positive mass.")?;
+    let (n_lags, n_nodes, n_states) = conditionals[active].dim();
     let mut px = Array3::<f64>::zeros((n_lags, n_nodes, n_states));
-    let mut h_cond = Array2::<f64>::zeros((n_lags, n_nodes));
-
-    for (cond, &ps) in conditionals.iter().zip(snapshot_probs.iter()) {
+    for (cond, &ps) in conditionals.iter().zip(snapshot_probs) {
+        if ps == 0.0 {
+            continue;
+        }
+        validate_tensor(cond)?;
         if cond.dim() != (n_lags, n_nodes, n_states) {
             return Err("All conditional tensors must share shape (n_lags, n_nodes, n_states).".into());
-        }
-        for d in 0..n_lags {
-            for node in 0..n_nodes {
-                let mut h = 0.0;
-                for st in 0..n_states {
-                    let p = cond[[d, node, st]];
-                    px[[d, node, st]] += p * ps;
-                    if p > 0.0 && p.is_finite() {
-                        h -= p * p.log2();
-                    }
-                }
-                h_cond[[d, node]] += h * ps;
-            }
         }
     }
 
     let mut mi = Array2::<f64>::zeros((n_lags, n_nodes));
+    let mut row = vec![0.0; n_states];
     for d in 0..n_lags {
         for node in 0..n_nodes {
-            let row: Vec<f64> = (0..n_states).map(|st| px[[d, node, st]]).collect();
-            mi[[d, node]] = shannon_entropy_bits_slice(&row) - h_cond[[d, node]];
+            mi[[d, node]] = channel_information_bits(snapshot_probs, &mut row, |a, b| {
+                conditionals[a][[d, node, b]]
+            });
+            for (st, &p) in row.iter().enumerate() {
+                px[[d, node, st]] = p;
+            }
         }
     }
     Ok((px, mi))
@@ -692,12 +764,14 @@ pub fn mutual_information_decay_from_conditional(
 /// Bayesian support estimate of Panzeri & Treves (1996), exact port of
 /// `imi.utils.stats.pt_bayescount`.
 pub fn pt_bayescount(probs: &[f64], nt: usize) -> f64 {
+    if nt == 0 || validate_probabilities(probs.iter().copied()).is_err() {
+        return f64::NAN;
+    }
     let dim = probs.len() as f64;
     let nt_f = nt as f64;
-    let eps = f64::EPSILON;
-    let pr_nz: Vec<f64> = probs.iter().copied().filter(|&p| p > eps).collect();
+    let pr_nz: Vec<f64> = probs.iter().copied().filter(|&p| p > 0.0).collect();
     let mut r_naive = pr_nz.len() as f64;
-    if r_naive < dim && nt > 0 {
+    if r_naive < dim {
         let mut r_expected = r_naive - pr_nz.iter().map(|&p| (1.0 - p).powf(nt_f)).sum::<f64>();
         let mut delta_r_prev = dim;
         let mut delta_r = (r_naive - r_expected).abs();
@@ -724,18 +798,23 @@ pub fn pt_bayescount(probs: &[f64], nt: usize) -> f64 {
     r_naive
 }
 
-/// Exact port of `imi.utils.stats.panzeriTrevesCorrection(px, cpx, repeats)` (in bits).
+/// Panzeri & Treves (1996), Eq. (6), in bits. Each snapshot has `repeats` trials.
 pub fn panzeri_treves_decay_bias(
     px: &ArrayView3<f64>,
     conditionals: &[ArrayView3<f64>],
     repeats: usize,
 ) -> Result<Array2<f64>, String> {
-    if repeats == 0 {
-        return Err("repeats must be > 0.".into());
+    if repeats == 0 || conditionals.is_empty() {
+        return Err("Require a positive repeat count and at least one snapshot.".into());
     }
+    let total = repeats
+        .checked_mul(conditionals.len())
+        .ok_or("Trial count overflow.")?;
+    validate_tensor(px)?;
     let (n_lags, n_nodes, n_states) = px.dim();
     let mut rs = Array2::<f64>::zeros((n_lags, n_nodes));
     for cond in conditionals {
+        validate_tensor(cond)?;
         if cond.dim() != (n_lags, n_nodes, n_states) {
             return Err("Conditional tensor shape mismatch with px.".into());
         }
@@ -746,12 +825,12 @@ pub fn panzeri_treves_decay_bias(
             }
         }
     }
-    let denom = 2.0 * (repeats as f64) * 2.0_f64.ln();
+    let denom = 2.0 * (total as f64) * 2.0_f64.ln();
     let mut bias = Array2::<f64>::zeros((n_lags, n_nodes));
     for d in 0..n_lags {
         for node in 0..n_nodes {
             let slice: Vec<f64> = (0..n_states).map(|s| px[[d, node, s]]).collect();
-            let r_s = pt_bayescount(&slice, repeats) - 1.0;
+            let r_s = pt_bayescount(&slice, total) - 1.0;
             bias[[d, node]] = (rs[[d, node]] - r_s) / denom;
         }
     }
@@ -769,13 +848,15 @@ pub fn hellinger_distance_curve(
         return Err("p1 and p2 must have identical shapes.".into());
     }
     let (n_lags, n_nodes, n_states) = p1.dim();
+    validate_tensor(p1)?;
+    validate_tensor(p2)?;
     let mut out = Array2::<f64>::zeros((n_lags, n_nodes));
     let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
     for d in 0..n_lags {
         for node in 0..n_nodes {
             let mut s = 0.0;
             for st in 0..n_states {
-                let diff = p1[[d, node, st]].max(0.0).sqrt() - p2[[d, node, st]].max(0.0).sqrt();
+                let diff = p1[[d, node, st]].sqrt() - p2[[d, node, st]].sqrt();
                 s += diff * diff;
             }
             out[[d, node]] = s.sqrt() * inv_sqrt2;
@@ -802,6 +883,8 @@ pub fn causal_impact(
         return Err("p_nudge and p_ctrl must have identical shapes (n_lags, n_nodes, n_states).".into());
     }
     let (n_lags, n_nodes, n_states) = p_nudge.dim();
+    validate_tensor(p_nudge)?;
+    validate_tensor(p_ctrl)?;
     let lag_vec: Vec<f64> = match lags {
         Some(l) => {
             if l.len() != n_lags {
@@ -822,12 +905,10 @@ pub fn causal_impact(
             for st in 0..n_states {
                 let p1 = p_nudge[[d, node, st]];
                 let p2 = p_ctrl[[d, node, st]];
-                if p1 > 0.0 && p2 > 0.0 {
-                    let val = p1 * (p1.ln() - p2.ln()) * scale;
-                    if val.is_finite() {
-                        kl += val;
-                    }
+                if p1 > 0.0 && p2 == 0.0 {
+                    return Err("Infinite KL divergence outside control support prevents a finite decay fit.".into());
                 }
+                kl += kl_cell(p1, p2).1 * scale;
             }
             kl_per_node[[d, node]] = kl;
             tot += kl;
@@ -835,7 +916,17 @@ pub fn causal_impact(
         kl_total[d] = tot;
     }
 
-    let fit = fit_decay_curve(&lag_vec, &kl_total, model, horizon)?;
+    let mut fit = fit_decay_curve(&lag_vec, &kl_total, model, horizon)?;
+    // Eq. (7) sums the full divergence, including any persistent effect.
+    if horizon == "discrete_finite" {
+        fit.impact = if matches!(model, "numerical" | "trapz") {
+            kl_total.iter().sum()
+        } else {
+            fit.impact + fit.asymptotic * (lag_vec[n_lags - 1] - lag_vec[0] + 1.0)
+        };
+    } else if horizon == "discrete_infinite" && fit.asymptotic > 0.0 {
+        fit.impact = f64::INFINITY;
+    }
     Ok((fit, kl_per_node, kl_total))
 }
 
@@ -851,6 +942,30 @@ fn validate_mode(mode: &str) -> Result<(), String> {
     }
 }
 
+fn decay_indices(n: usize, selection: Option<&[usize]>) -> Result<Vec<usize>, String> {
+    let rows = selection.map_or_else(|| (0..n).collect(), |v| v.to_vec());
+    let mut seen = vec![false; n];
+    for &row in &rows {
+        if row >= n || seen[row] {
+            return Err("Decay indices must be distinct and within the data rows.".into());
+        }
+        seen[row] = true;
+    }
+    if rows.is_empty() {
+        return Err("Select at least one source and one target.".into());
+    }
+    Ok(rows)
+}
+
+fn nonnegative_mi(mi: f64) -> Result<f64, String> {
+    if !mi.is_finite() {
+        return Err(
+            "Non-finite lagged MI. Check the data, rank and available samples at each lag.".into(),
+        );
+    }
+    Ok(mi.max(0.0))
+}
+
 fn is_source_mode(mode: &str) -> bool {
     matches!(mode, "node_to_system" | "source")
 }
@@ -862,7 +977,7 @@ fn is_source_mode(mode: &str) -> bool {
 /// Compute lagged mutual information curves from discrete multivariate time-series
 /// `data` of shape `(n_vars, n_samples)` in **bits**.
 ///
-/// - `mode="system_to_node"` (default / `"sink"`): $I(S_i(t + \Delta); \mathbf{S}_{\text{source}}(t))$
+/// - `mode="system_to_node"` (`"sink"`): $I(S_i(t + \Delta); \mathbf{S}_{\text{source}}(t))$
 /// - `mode="node_to_system"` (`"source"`): $I(\mathbf{S}_{\text{source}}(t + \Delta); S_i(t))$
 pub fn discrete_information_decay(
     data: &ArrayView2<i64>,
@@ -881,14 +996,8 @@ pub fn discrete_information_decay(
     if max_lag >= n_samples.saturating_sub(1) {
         return Err("max(lags) must be smaller than n_samples - 1.".into());
     }
-    let targets: Vec<usize> = match target_idxs {
-        Some(t) => t.to_vec(),
-        None => (0..n_vars).collect(),
-    };
-    let sources: Vec<usize> = match source_idxs {
-        Some(s) => s.to_vec(),
-        None => (0..n_vars).collect(),
-    };
+    let targets = decay_indices(n_vars, target_idxs)?;
+    let sources = decay_indices(n_vars, source_idxs)?;
     let source_mode = is_source_mode(mode);
     let n_targets = targets.len();
     let n_lags = lags.len();
@@ -942,10 +1051,7 @@ pub fn discrete_information_decay(
             let hxy = ent(Box::new(counts.values().copied()));
             let mut mi = (hx + hy - hxy).max(0.0);
             if bias_correction {
-                // Panzeri-Treves / Miller-Madow finite-sample bias in bits
-                let rx = cx.len() as f64;
-                let ry = cy.len() as f64;
-                let bias = ((rx - 1.0) * (ry - 1.0)) / (2.0 * mf * 2.0_f64.ln());
+                let bias = mi_bias_nats(counts.len(), cx.len(), cy.len(), m) / 2.0_f64.ln();
                 mi = (mi - bias).max(0.0);
             }
             mi
@@ -994,14 +1100,8 @@ pub fn gaussian_information_decay(
     if max_lag >= n_samples.saturating_sub(2) {
         return Err("max(lags) must be smaller than n_samples - 2.".into());
     }
-    let targets: Vec<usize> = match target_idxs {
-        Some(t) => t.to_vec(),
-        None => (0..n_vars).collect(),
-    };
-    let sources: Vec<usize> = match source_idxs {
-        Some(s) => s.to_vec(),
-        None => (0..n_vars).collect(),
-    };
+    let targets = decay_indices(n_vars, target_idxs)?;
+    let sources = decay_indices(n_vars, source_idxs)?;
     let source_mode = is_source_mode(mode);
     let n_targets = targets.len();
     let n_lags = lags.len();
@@ -1026,7 +1126,7 @@ pub fn gaussian_information_decay(
         .flat_map(|ti| (0..n_lags).map(move |li| (ti, li)))
         .collect();
 
-    let vals: Vec<f64> = pairs
+    let vals: Result<Vec<f64>, String> = pairs
         .par_iter()
         .map(|&(ti, li)| {
             let lag = lags[li];
@@ -1047,12 +1147,16 @@ pub fn gaussian_information_decay(
                 }
             }
             let cov = cov_matrix(&stacked.view(), 0.0);
-            gaussian::mutual_information(&src_local, &tgt_local, &cov.view()).max(0.0)
+            nonnegative_mi(gaussian::mutual_information(
+                &src_local,
+                &tgt_local,
+                &cov.view(),
+            ))
         })
         .collect();
 
     let mut out = Array2::<f64>::zeros((n_targets, n_lags));
-    for ((ti, li), v) in pairs.into_iter().zip(vals.into_iter()) {
+    for ((ti, li), v) in pairs.into_iter().zip(vals?) {
         out[[ti, li]] = v;
     }
     Ok(out)
@@ -1092,17 +1196,11 @@ pub fn knn_information_decay(
         return Err("lags must be non-empty.".into());
     }
     let max_lag = *lags.iter().max().unwrap();
-    if max_lag + k + 2 >= n_samples {
+    if max_lag >= n_samples.saturating_sub(k.saturating_add(2)) {
         return Err("Not enough samples for the requested max(lags) and k.".into());
     }
-    let targets: Vec<usize> = match target_idxs {
-        Some(t) => t.to_vec(),
-        None => (0..n_vars).collect(),
-    };
-    let sources: Vec<usize> = match source_idxs {
-        Some(s) => s.to_vec(),
-        None => (0..n_vars).collect(),
-    };
+    let targets = decay_indices(n_vars, target_idxs)?;
+    let sources = decay_indices(n_vars, source_idxs)?;
     for &lag in lags {
         if lag == 0 {
             for &t in &targets {
@@ -1148,7 +1246,7 @@ pub fn knn_information_decay(
                 algorithm,
                 p,
             )?;
-            out[[ti, li]] = mi.max(0.0);
+            out[[ti, li]] = nonnegative_mi(mi)?;
         }
     }
     Ok(out)
@@ -1196,14 +1294,8 @@ pub fn neural_information_decay(
     if max_lag >= n_samples.saturating_sub(4) {
         return Err("max(lags) is too large for n_samples.".into());
     }
-    let targets: Vec<usize> = match target_idxs {
-        Some(t) => t.to_vec(),
-        None => (0..n_vars).collect(),
-    };
-    let sources: Vec<usize> = match source_idxs {
-        Some(s) => s.to_vec(),
-        None => (0..n_vars).collect(),
-    };
+    let targets = decay_indices(n_vars, target_idxs)?;
+    let sources = decay_indices(n_vars, source_idxs)?;
     for &lag in lags {
         if lag == 0 {
             for &t in &targets {
@@ -1249,7 +1341,7 @@ pub fn neural_information_decay(
                 flow_cfg,
                 train_cfg,
             );
-            out[[ti, li]] = mi.max(0.0);
+            out[[ti, li]] = nonnegative_mi(mi)?;
         }
     }
     Ok(out)
@@ -1299,17 +1391,16 @@ pub fn mixed_information_decay(
         return Err("lags must be non-empty.".into());
     }
     let max_lag = *lags.iter().max().unwrap();
-    if max_lag + k + 2 >= n_samples {
+    let required = if n_c > 0 && continuous_estimator == "knn" {
+        k.saturating_add(2)
+    } else {
+        1
+    };
+    if max_lag >= n_samples.saturating_sub(required) {
         return Err("Not enough samples for the requested max(lags) and k.".into());
     }
-    let targets: Vec<usize> = match target_idxs {
-        Some(t) => t.to_vec(),
-        None => (0..n_total).collect(),
-    };
-    let sources: Vec<usize> = match source_idxs {
-        Some(s) => s.to_vec(),
-        None => (0..n_total).collect(),
-    };
+    let targets = decay_indices(n_total, target_idxs)?;
+    let sources = decay_indices(n_total, source_idxs)?;
     for &lag in lags {
         if lag == 0 {
             for &t in &targets {
@@ -1378,7 +1469,7 @@ pub fn mixed_information_decay(
                 continuous_estimator,
                 k,
             )?;
-            out[[ti, li]] = mi.max(0.0);
+            out[[ti, li]] = nonnegative_mi(mi)?;
         }
     }
     Ok(out)
@@ -1430,39 +1521,24 @@ pub fn node_roles_partitioned(
     if n_part == 0 || n_nodes == 0 {
         return Ok(Vec::new());
     }
-    let normalize_2d = |m: &ArrayView2<f64>| -> Array2<f64> {
-        let mut mn = f64::INFINITY;
-        let mut mx = f64::NEG_INFINITY;
-        for &v in m.iter() {
-            if v < mn {
-                mn = v;
-            }
-            if v > mx {
-                mx = v;
-            }
-        }
-        let range = mx - mn;
-        let mut out = Array2::<f64>::zeros(m.dim());
-        if range > 1e-15 {
-            for ((r, c), &v) in m.indexed_iter() {
-                out[[r, c]] = (v - mn) / range;
-            }
-        }
-        out
-    };
-    let mu_star = normalize_2d(impact);
-    let om_star = normalize_2d(asymptotic);
-    let mut roles = Vec::with_capacity(n_nodes);
-    for i in 0..n_nodes {
-        let max_mu = (0..n_part)
-            .map(|p| mu_star[[p, i]])
-            .fold(f64::NEG_INFINITY, f64::max);
-        let max_om = (0..n_part)
-            .map(|p| om_star[[p, i]])
-            .fold(f64::NEG_INFINITY, f64::max);
-        roles.push(max_mu - max_om);
-    }
-    Ok(roles)
+    // Global min-max scaling commutes with the column maxima.
+    let mu = role_scale(impact.iter())?;
+    let omega = role_scale(asymptotic.iter())?;
+    Ok((0..n_nodes)
+        .map(|i| {
+            let m = impact
+                .column(i)
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+            let w = asymptotic
+                .column(i)
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+            mu(m) - omega(w)
+        })
+        .collect())
 }
 
 /// Result of macrostate-partitioned (conditional) Information Impact & Asymptotic Information
@@ -1485,12 +1561,25 @@ pub struct PartitionedImpactResult {
     pub lags: Vec<f64>,
 }
 
-/// Compute the stationary distribution $\pi P = \pi$ of a row-stochastic Markov
-/// transition matrix via power iteration.
-fn stationary_distribution(p: &ArrayView2<f64>) -> Result<Vec<f64>, String> {
+/// Initialize propagation with user weights or a stationary distribution.
+/// Lazy power iteration has the same stationary laws and handles periodic chains.
+fn markov_initial(p: &ArrayView2<f64>, initial: Option<&[f64]>) -> Result<Vec<f64>, String> {
     let (m, m2) = p.dim();
     if m == 0 || m != m2 {
         return Err("transition_matrix must be a non-empty square matrix.".into());
+    }
+    for row in p.rows() {
+        validate_probabilities(row.iter().copied())?;
+    }
+    if let Some(d) = initial {
+        if d.len() != m || d.iter().any(|&v| v < 0.0) {
+            return Err("initial_dist requires one nonnegative weight per state.".into());
+        }
+        let total: f64 = d.iter().sum();
+        if total <= 0.0 || !total.is_finite() {
+            return Err("initial_dist must sum to a positive finite value.".into());
+        }
+        return Ok(d.iter().map(|&v| v / total).collect());
     }
     let mut pi = vec![1.0 / (m as f64); m];
     let mut next = vec![0.0; m];
@@ -1516,12 +1605,14 @@ fn stationary_distribution(p: &ArrayView2<f64>) -> Result<Vec<f64>, String> {
             .zip(next.iter())
             .map(|(a, b)| (a - b).abs())
             .sum();
-        std::mem::swap(&mut pi, &mut next);
         if diff < 1e-14 {
-            break;
+            return Ok(pi);
+        }
+        for (x, y) in pi.iter_mut().zip(&next) {
+            *x = 0.5 * (*x + y);
         }
     }
-    Ok(pi)
+    Err("Stationary iteration did not converge. Supply initial_dist explicitly.".into())
 }
 
 /// Exact Markov-chain information decay curves (in **bits**) via matrix-vector propagation
@@ -1551,19 +1642,7 @@ pub fn exact_markov_information_decay(
     if lags.is_empty() {
         return Err("lags must be non-empty.".into());
     }
-    let pi0: Vec<f64> = match initial_dist {
-        Some(d) => {
-            if d.len() != m {
-                return Err("initial_dist length must equal n_states.".into());
-            }
-            let s: f64 = d.iter().sum();
-            if s <= 0.0 || !s.is_finite() {
-                return Err("initial_dist must sum to a positive finite value.".into());
-            }
-            d.iter().map(|&x| x.max(0.0) / s).collect()
-        }
-        None => stationary_distribution(transition_matrix)?,
-    };
+    let pi0 = markov_initial(transition_matrix, initial_dist)?;
 
     let max_lag = *lags.iter().max().unwrap();
     let mut lag_map: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -1590,27 +1669,6 @@ pub fn exact_markov_information_decay(
     let mut out = Array2::<f64>::zeros((n_nodes, n_lags));
 
     if is_source_mode(mode) {
-        // Precompute marginal pi^(t) = pi^(0) P^t and H_2(pi^(t)) for t = 0..=max_lag
-        let mut h_pi_at_t = vec![0.0; max_lag + 1];
-        let mut pi_curr = pi0.clone();
-        let mut pi_next = vec![0.0; m];
-        for t in 0..=max_lag {
-            h_pi_at_t[t] = shannon_entropy_bits_slice(&pi_curr);
-            if t < max_lag {
-                pi_next.fill(0.0);
-                for u in 0..m {
-                    let pu = pi_curr[u];
-                    if pu == 0.0 {
-                        continue;
-                    }
-                    for v in 0..m {
-                        pi_next[v] += pu * transition_matrix[[u, v]];
-                    }
-                }
-                std::mem::swap(&mut pi_curr, &mut pi_next);
-            }
-        }
-
         // Parallel across nodes: propagate v_{i,a}^(t) = v_{i,a}^(0) P^t
         let rows: Vec<Vec<f64>> = (0..n_nodes)
             .into_par_iter()
@@ -1629,16 +1687,11 @@ pub fn exact_markov_information_decay(
                     }
                 }
                 let mut buf = vec![0.0; m];
+                let mut marginal = vec![0.0; m];
                 let mut row_out = vec![0.0; n_lags];
                 for t in 0..=max_lag {
                     if let Some(indices) = lag_map.get(&t) {
-                        let mut h_cond = 0.0;
-                        for a in 0..n_a {
-                            if p_a[a] > 0.0 {
-                                h_cond += p_a[a] * shannon_entropy_bits_slice(&vecs[a]);
-                            }
-                        }
-                        let mi = (h_pi_at_t[t] - h_cond).max(0.0);
+                        let mi = channel_information_bits(&p_a, &mut marginal, |a, v| vecs[a][v]);
                         for &li in indices {
                             row_out[li] = mi;
                         }
@@ -1687,24 +1740,7 @@ pub fn exact_markov_information_decay(
                 let mut row_out = vec![0.0; n_lags];
                 for t in 0..=max_lag {
                     if let Some(indices) = lag_map.get(&t) {
-                        marg.fill(0.0);
-                        let mut h_cond = 0.0;
-                        for u in 0..m {
-                            let pu = pi0[u];
-                            if pu == 0.0 {
-                                continue;
-                            }
-                            let mut hu = 0.0;
-                            for a in 0..n_a {
-                                let w = cols[a][u];
-                                marg[a] += pu * w;
-                                if w > 0.0 && w.is_finite() {
-                                    hu -= w * w.log2();
-                                }
-                            }
-                            h_cond += pu * hu;
-                        }
-                        let mi = (shannon_entropy_bits_slice(&marg) - h_cond).max(0.0);
+                        let mi = channel_information_bits(&pi0, &mut marg, |u, a| cols[a][u]);
                         for &li in indices {
                             row_out[li] = mi;
                         }
@@ -1776,19 +1812,7 @@ pub fn exact_markov_partitioned_information_impact(
     if partition.len() != m {
         return Err("partition length must equal n_states.".into());
     }
-    let pi_full: Vec<f64> = match initial_dist {
-        Some(d) => {
-            if d.len() != m {
-                return Err("initial_dist length must equal n_states.".into());
-            }
-            let s: f64 = d.iter().sum();
-            if s <= 0.0 {
-                return Err("initial_dist must sum to a positive value.".into());
-            }
-            d.iter().map(|&x| x.max(0.0) / s).collect()
-        }
-        None => stationary_distribution(transition_matrix)?,
-    };
+    let pi_full = markov_initial(transition_matrix, initial_dist)?;
 
     let mut uniq_parts: Vec<i64> = partition.to_vec();
     uniq_parts.sort_unstable();
@@ -1893,14 +1917,8 @@ pub fn discrete_partitioned_information_impact(
     if max_lag >= n_samples.saturating_sub(2) {
         return Err("max(lags) is too large for n_samples.".into());
     }
-    let targets: Vec<usize> = match target_idxs {
-        Some(t) => t.to_vec(),
-        None => (0..n_vars).collect(),
-    };
-    let sources: Vec<usize> = match source_idxs {
-        Some(s) => s.to_vec(),
-        None => (0..n_vars).collect(),
-    };
+    let targets = decay_indices(n_vars, target_idxs)?;
+    let sources = decay_indices(n_vars, source_idxs)?;
     let source_mode = is_source_mode(mode);
     let n_targets = targets.len();
     let n_lags = lags.len();
@@ -1977,8 +1995,7 @@ pub fn discrete_partitioned_information_impact(
                 if bias_correction {
                     let r_node = node_counts.len();
                     let r_joint = joint_counts.len();
-                    let denom = 2.0 * (n_eff as f64) * 2.0_f64.ln();
-                    let bias = ((r_joint as f64) - (r_node as f64) - (r_sys as f64) + 1.0).max(0.0) / denom;
+                    let bias = mi_bias_nats(r_joint, r_node, r_sys, n_eff) / 2.0_f64.ln();
                     mi = (mi - bias).max(0.0);
                 }
                 curves[[ti, li]] = mi.max(0.0);

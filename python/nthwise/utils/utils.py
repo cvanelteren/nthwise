@@ -3,9 +3,40 @@
 from __future__ import annotations
 
 import itertools as it
-from typing import Iterable
+from collections.abc import Iterable, Mapping
+from math import fsum, isfinite
+from typing import Callable
+
 import numpy as np
 from numpy.typing import NDArray
+
+
+def _integer_lags(lags: Iterable[int]) -> list[int]:
+    """Keep integer time steps distinct from continuous fit coordinates."""
+    result = []
+    for lag in lags:
+        if not isinstance(lag, (int, float, np.integer, np.floating)) or not (
+            0 <= lag < 2**63 and lag == int(lag)
+        ):
+            raise ValueError("Time series and Markov lags must be nonnegative integers.")
+        result.append(int(lag))
+    return result
+
+
+def _representational_complexity(
+    avg: Mapping[tuple[tuple[int, ...], ...], float],
+    comparator: Callable[[Iterable[int]], int],
+) -> float:
+    """Atom-weighted access order, defined for a nonzero finite total."""
+    if comparator not in (min, max, np.min, np.max):
+        raise AssertionError("The comparator must be min or max.")
+    total = fsum(avg.values())
+    if total == 0 or not isfinite(total):
+        raise ValueError("Representational complexity needs a nonzero finite total.")
+    return fsum(
+        weight * comparator([len(source) for source in atom])
+        for atom, weight in avg.items()
+    ) / total
 
 
 def check_idxs(

@@ -53,7 +53,13 @@ const cell2Out = `Mixed PID (MMI): {((0,),): 0.0, ((0,), (1,)): -0.0024, ((0, 1)
   </div>
 
   <NotebookCell index={1} title="Mixed mutual information and synergistic O-information" code={cell1Code} output={cell1Out} />
+  <p>
+    For Gaussian class densities, <code>continuous_estimator="gaussian_mixture"</code> averages
+    those densities when marginalizing over labels. The default <code>"gaussian"</code> fits
+    a single Gaussian to each pooled group, which can give MI above the label entropy.
+  </p>
   <NotebookCell index={2} title="Mixed PID (synergy recovers ln 2 = 0.6931 nats)" code={cell2Code} output={cell2Out} />
+  <p>The small negative MMI redundancy comes from finite-sample error in the nearest-neighbor MI estimates.</p>
 
   <h2>API lookup</h2>
   {entries.map((entry) => <ApiCard entry={entry} />)}

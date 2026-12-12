@@ -32,9 +32,10 @@ def check_cov(
     """
     if cov is None:
         return np.atleast_2d(np.cov(data, ddof=0))
-    assert cov.shape[0] == data.shape[0], (
-        "The data and given covariance matrix must have the same dimensionality"
-    )
+    if cov.shape != (data.shape[0], data.shape[0]):
+        raise AssertionError(
+            "The data and given covariance matrix must have the same dimensionality"
+        )
     return cov.copy()
 
 
@@ -56,7 +57,10 @@ def correlation_to_mutual_information(
         computed as ``-0.5 * ln(1 - r^2)`` off the diagonal and ``NaN`` on
         the diagonal.
     """
-    return _core.gaussian.correlation_to_mutual_information(_f64_2d(cov))
+    matrix = _f64_2d(cov)
+    if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
+        raise ValueError("A correlation matrix must be square.")
+    return _core.gaussian.correlation_to_mutual_information(matrix)
 
 
 def copula_transform(
@@ -94,4 +98,7 @@ def covariance_to_correlation(cov: NDArray[np.floating]) -> NDArray[np.floating]
     NDArray[np.floating]
         Pearson correlation matrix of shape ``(d, d)``.
     """
-    return _core.gaussian.covariance_to_correlation(_f64_2d(cov))
+    matrix = _f64_2d(cov)
+    if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
+        raise ValueError("A covariance matrix must be square.")
+    return _core.gaussian.covariance_to_correlation(matrix)

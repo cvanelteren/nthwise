@@ -173,11 +173,21 @@ fn kl_bits(p: &[f64], q: &[f64]) -> f64 {
     for i in 0..p.len() {
         let pi = p[i];
         if pi > 0.0 {
-            let qi = q[i].max(1e-300);
-            kl += pi * (pi / qi).log2();
+            // With zero smoothing a missing target gives infinite divergence.
+            kl += pi * (pi.log2() - q[i].log2());
         }
     }
     kl.max(0.0)
+}
+
+/// At zero smoothing a completely unobserved source row has no empirical
+/// conditional law. The symmetric prior's limit for this row is uniform.
+fn conditional_probability(count: u64, total: u64, n_y: usize, alpha: f64) -> f64 {
+    if total == 0 {
+        1.0 / n_y as f64
+    } else {
+        (count as f64 + alpha) / (total as f64 + alpha * n_y as f64)
+    }
 }
 
 /// Compute plug-in conditional mutual information $I(X; Y \mid C)$ and mutual information
@@ -302,6 +312,9 @@ pub fn acib_embedding(
 
     let (s_ids, n_s) = remap_1d(source);
     let (y_ids, n_y) = remap_1d(target);
+    if !(alpha * n_y as f64).is_finite() {
+        return Err("The total target pseudocount must be finite.".into());
+    }
     let (z_ids, n_z) = remap_joint_columns(remainder);
 
     let stride = n_s * n_y;
@@ -338,18 +351,16 @@ pub fn acib_embedding(
     }
 
     // Precompute smoothed conditional target distributions q_z(y | s) and source weights w_z(s)
-    let alpha_eff = alpha.max(1e-12);
     let mut q_z = vec![0.0f64; n_z * stride];
     let mut w_z = vec![0.0f64; n_z * n_s];
     for z in 0..n_z {
         let zt = z_tot[z] as f64;
         for s in 0..n_s {
-            let nzs = z_ns[z * n_s + s] as f64;
-            w_z[z * n_s + s] = nzs / zt;
-            let denom = nzs + alpha_eff * (n_y as f64);
+            let nzs = z_ns[z * n_s + s];
+            w_z[z * n_s + s] = nzs as f64 / zt;
             let base = z * stride + s * n_y;
             for y in 0..n_y {
-                q_z[base + y] = ((z_counts[base + y] as f64) + alpha_eff) / denom;
+                q_z[base + y] = conditional_probability(z_counts[base + y], nzs, n_y, alpha);
             }
         }
     }
@@ -374,10 +385,9 @@ pub fn acib_embedding(
     // Phase 1: k-CIB initialization & conditional-KL refinement (if n_z > k_max)
     // =========================================================================
     let mut z_to_c: Vec<usize> = vec![0; n_z];
-    let mut k_curr: usize;
+    let k_curr = n_z.min(k_max);
 
     if n_z > k_max {
-        k_curr = k_max;
         // Deterministic farthest-first seeding starting from the most frequent remainder state
         let mut seeds = Vec::with_capacity(k_max);
         let first_seed = (0..n_z)
@@ -441,19 +451,25 @@ pub fn acib_embedding(
             z_to_c[z] = best_c;
         }
 
+        // A seed has zero distance to its own prototype. Keep that assignment
+        // on ties, otherwise even K distinct seeds can collapse to one label.
+        for (c, &seed_z) in seeds.iter().enumerate() {
+            z_to_c[seed_z] = c;
+        }
+
         // Alternating conditional-KL assignment and prototype updates
         let mut c_counts_tmp = vec![0u64; k_curr * stride];
         let mut c_ns_tmp = vec![0u64; k_curr * n_s];
-        let mut c_nonempty = vec![false; k_curr];
+        let mut members = vec![0usize; k_curr];
 
         for _iter in 0..max_iter {
             c_counts_tmp.fill(0);
             c_ns_tmp.fill(0);
-            c_nonempty.fill(false);
+            members.fill(0);
 
             for z in 0..n_z {
                 let c = z_to_c[z];
-                c_nonempty[c] = true;
+                members[c] += 1;
                 for idx in 0..stride {
                     c_counts_tmp[c * stride + idx] += z_counts[z * stride + idx];
                 }
@@ -462,16 +478,14 @@ pub fn acib_embedding(
                 }
             }
 
-            // Update prototypes for non-empty clusters
+            // Each cluster contains at least one joint remainder state.
             for c in 0..k_curr {
-                if !c_nonempty[c] {
-                    continue;
-                }
                 for s in 0..n_s {
-                    let denom = (c_ns_tmp[c * n_s + s] as f64) + alpha_eff * (n_y as f64);
+                    let total = c_ns_tmp[c * n_s + s];
                     let base = c * stride + s * n_y;
                     for y in 0..n_y {
-                        q_c[base + y] = ((c_counts_tmp[base + y] as f64) + alpha_eff) / denom;
+                        q_c[base + y] =
+                            conditional_probability(c_counts_tmp[base + y], total, n_y, alpha);
                     }
                 }
             }
@@ -479,12 +493,14 @@ pub fn acib_embedding(
             // Reassign states to lowest conditional-KL cluster
             let mut changed = false;
             for z in 0..n_z {
-                let mut best_c = z_to_c[z];
+                let current = z_to_c[z];
+                // Cardinality reduction belongs to the loss-checked merge phase.
+                if members[current] == 1 {
+                    continue;
+                }
+                let mut best_c = current;
                 let mut best_cost = f64::INFINITY;
-                for c in 0..k_curr {
-                    if !c_nonempty[c] {
-                        continue;
-                    }
+                for c in std::iter::once(current).chain((0..k_curr).filter(|&c| c != current)) {
                     let mut cost = 0.0;
                     for s in 0..n_s {
                         let w = w_z[z * n_s + s];
@@ -499,7 +515,9 @@ pub fn acib_embedding(
                         best_c = c;
                     }
                 }
-                if best_c != z_to_c[z] {
+                if best_c != current {
+                    members[current] -= 1;
+                    members[best_c] += 1;
                     z_to_c[z] = best_c;
                     changed = true;
                 }
@@ -509,7 +527,7 @@ pub fn acib_embedding(
             }
         }
 
-        // Compact non-empty clusters to 0..k_curr
+        // Canonical order by first joint state, independently of seed order.
         let mut used_map: Vec<Option<usize>> = vec![None; k_curr];
         let mut next_id = 0usize;
         for z in 0..n_z {
@@ -525,9 +543,8 @@ pub fn acib_embedding(
             };
             z_to_c[z] = new_c;
         }
-        k_curr = next_id;
+        debug_assert_eq!(k_curr, next_id);
     } else {
-        k_curr = n_z;
         for z in 0..n_z {
             z_to_c[z] = z;
         }
@@ -550,10 +567,10 @@ pub fn acib_embedding(
     let build_cluster_q = |c: usize, c_counts: &[u64], c_ns: &[u64]| -> Vec<f64> {
         let mut q = vec![0.0f64; stride];
         for s in 0..n_s {
-            let denom = (c_ns[c * n_s + s] as f64) + alpha_eff * (n_y as f64);
+            let total = c_ns[c * n_s + s];
             let base = c * stride + s * n_y;
             for y in 0..n_y {
-                q[s * n_y + y] = ((c_counts[base + y] as f64) + alpha_eff) / denom;
+                q[s * n_y + y] = conditional_probability(c_counts[base + y], total, n_y, alpha);
             }
         }
         q
@@ -615,7 +632,7 @@ pub fn acib_embedding(
         let rel_loss = if cmi_full > 1e-12 {
             (cmi_full - cmi_trial).abs() / cmi_full
         } else if mi_rem_full > 1e-12 {
-            // Pure-redundancy fallback (Appendix C): preserve I(E; target) when CMI == 0
+            // Local convention motivated by Appendix C when the B.1 denominator vanishes.
             (mi_rem_full - mi_rem_trial).abs() / mi_rem_full
         } else {
             0.0
@@ -658,6 +675,9 @@ pub fn acib_embedding(
 
     let relative_cmi_loss = if cmi_full > 1e-12 {
         (cmi_full - cmi_curr).abs() / cmi_full
+    } else if cmi_curr > 1e-12 {
+        // Coarsening the conditioning set can introduce an association.
+        f64::INFINITY
     } else {
         0.0
     };
@@ -775,14 +795,16 @@ fn mi_1d_bits(x: &[i64], y: &[i64]) -> f64 {
         *cy.entry(y[i]).or_insert(0) += 1;
         *cxy.entry((x[i], y[i])).or_insert(0) += 1;
     }
-    let mut mi = 0.0;
+    let mut terms = Vec::with_capacity(cxy.len());
     for ((xv, yv), c) in cxy {
         let pxy = (c as f64) / n;
         let px = (cx[&xv] as f64) / n;
         let py = (cy[&yv] as f64) / n;
-        mi += pxy * (pxy / (px * py)).log2();
+        terms.push(pxy * (pxy / (px * py)).log2());
     }
-    mi.max(0.0)
+    // Break exact ties by variable index independently of labels and hash seeds.
+    terms.sort_unstable_by(f64::total_cmp);
+    terms.iter().sum::<f64>().max(0.0)
 }
 
 /// Compute Shannon entropy $H(X)$ in bits of a 1D discrete vector.
@@ -792,14 +814,15 @@ fn entropy_1d_bits(x: &[i64]) -> f64 {
     for &v in x {
         *cx.entry(v).or_insert(0) += 1;
     }
-    let mut h = 0.0;
-    for c in cx.values() {
-        let p = (*c as f64) / n;
-        if p > 0.0 {
-            h -= p * p.log2();
-        }
-    }
-    h
+    let mut counts: Vec<u64> = cx.into_values().collect();
+    counts.sort_unstable();
+    counts
+        .into_iter()
+        .map(|count| {
+            let p = count as f64 / n;
+            -p * p.log2()
+        })
+        .sum()
 }
 
 /// Embedding-based Partial Information Decomposition (ePID) for a single ordered pair
@@ -807,8 +830,7 @@ fn entropy_1d_bits(x: &[i64]) -> f64 {
 ///
 /// Follows Hourican, Dignum, Quax & Roy (2026, arXiv:2609.13203):
 /// 1. Selects the remainder variables `Z_{i -> k}` (either all other variables, explicit
-///    `remainder_idxs`, or the top `max_remainder_vars` variables by MI with `target` to
-///    avoid high-dimensional saturation as in the paper's `nsources = 5` protocol).
+///    `remainder_idxs`, or a library option to rank variables by marginal MI with `target`).
 /// 2. Compresses `Z_{i -> k}` into a discrete embedding `E_{i -> k}` via ACIB.
 /// 3. Optionally caps each of `(source, embedding, target)` to `max_cardinality` categories.
 /// 4. Computes two-source PID on `(source, E_{i -> k}; target)` and target-entropy-normalized
@@ -859,9 +881,12 @@ pub fn epid_pair(
         return Err("Remainder variable set is empty.".into());
     }
 
-    // Optional remainder context cap (e.g., paper's nsources=5 protocol for large networks)
+    // Optional context cap changes the conditioning set for both CMI and embedding.
     if let Some(cap) = max_remainder_vars {
-        if cap > 0 && rem_idxs.len() > cap {
+        if cap == 0 {
+            return Err("max_remainder_vars must be positive.".into());
+        }
+        if rem_idxs.len() > cap {
             let mut scored: Vec<(usize, f64)> = rem_idxs
                 .iter()
                 .map(|&v| {

@@ -40,10 +40,14 @@ def acib_embedding(
 ) -> dict[str, Any]:
     """Compute a supervised ACIB discrete embedding of `(n_rem, n_samples)` remainder data in bits.
 
-    Compresses the joint remainder states into at most `k_max` discrete
-    clusters while keeping conditional mutual information
-    `I(source; target | remainder)` within `loss_tol`. Default hyperparameters
-    match Hourican et al. (2026, Table S2).
+    Compresses the joint remainder states into at most `k_max` clusters
+    with the defaults in Hourican et al. (2026, Appendix B.1). The initial
+    compression can already exceed `loss_tol`. Each subsequent merge checks
+    the absolute relative change in `I(source; target | remainder)` compared
+    with the original conditioning set. When that CMI is at most 1e-12 bits
+    the merge check uses remainder–target MI instead, following the objective
+    in Appendix C. The reported relative CMI loss is then zero if both CMIs
+    are negligible and infinite if coarsening introduces an association.
 
     Parameters
     ----------
@@ -57,10 +61,11 @@ def acib_embedding(
     k_max : int, default=12
         Maximum number of clusters for the embedding (`k_max >= k_min`).
     k_min : int, default=2
-        Minimum number of clusters for agglomerative merging (`k_min >= 1`).
+        Minimum number of clusters when at least that many states occur.
     alpha : float, default=0.5
         Non-negative Dirichlet smoothing pseudocount for conditional target
-        distributions.
+        distributions. At zero smoothing only unobserved conditioning
+        rows use a uniform target law.
     loss_tol : float, default=0.05
         Maximum relative CMI loss allowed during agglomerative cluster merging.
     max_iter : int, default=40
@@ -129,6 +134,11 @@ def epid_pair(
 
     Compresses the remainder variables into a discrete ACIB embedding and
     evaluates two-source PID on `(source, embedding)` predicting `target`.
+    `cmi` and `cmi_embedded` condition on the selected remainder and the
+    embedding respectively, before cardinality capping. `ncmi` divides
+    `cmi` by the uncapped target entropy. Atoms, `total_mi`, `target_entropy`
+    and `shares` use the capped variables. Zero target entropy gives zero
+    normalized values by convention. The returned embedding is uncapped.
 
     Parameters
     ----------
@@ -143,7 +153,7 @@ def epid_pair(
         Explicit row indices for the remainder variables. When `None`, uses
         all variables except `source_idx` and `target_idx`.
     max_remainder_vars : int or None, default=None
-        Optional cap on remainder size. When set, selects the top
+        Optional positive cap on remainder size. When set, selects the top
         `max_remainder_vars` remainder variables by mutual information with
         the target.
     redundancy : str, default="mmi"
@@ -218,7 +228,7 @@ def epid_network(
     data : NDArray[Any]
         Discrete dataset of shape `(p, n_samples)` with `p >= 3` variables.
     max_remainder_vars : int or None, default=None
-        Optional cap on remainder variables per pair, selected by top mutual
+        Optional positive cap on remainder variables per pair, selected by top mutual
         information with each target.
     redundancy : str, default="mmi"
         Two-source PID redundancy measure: `"mmi"` (alias `"immi"`), `"imin"`

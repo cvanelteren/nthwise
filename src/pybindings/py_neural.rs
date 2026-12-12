@@ -11,6 +11,91 @@ pub struct PyNormalizingFlow {
     pub inner: NormalizingFlow,
 }
 
+fn check_flow_config(cfg: &FlowConfig) -> PyResult<()> {
+    if cfg.hidden_features == 0 || cfg.dropout_probability != 0.0 {
+        return Err(err_to_py(
+            "Use positive hidden_features and dropout_probability=0. Flow dropout is unsupported"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn check_training(cfg: &TrainConfig) -> PyResult<()> {
+    if cfg.batch_size == 0
+        || !cfg.lr.is_finite()
+        || cfg.lr < 0.0
+        || !cfg.weight_decay.is_finite()
+        || cfg.weight_decay < 0.0
+        || !cfg.convergence_threshold.is_finite()
+        || cfg.convergence_threshold < 0.0
+        || !(0.0..=1.0).contains(&cfg.alpha)
+    {
+        return Err(err_to_py("Invalid flow training parameters".into()));
+    }
+    Ok(())
+}
+
+fn check_context(
+    flow: &NormalizingFlow,
+    n: usize,
+    context: Option<&PyReadonlyArray2<f64>>,
+) -> PyResult<()> {
+    let valid = match context {
+        None => flow.dim_context == 0,
+        Some(c) => c.as_array().dim() == (n, flow.dim_context)
+            && c.as_array().iter().all(|v| v.is_finite()),
+    };
+    if !valid {
+        return Err(err_to_py(format!(
+            "Expected finite context of shape ({n}, {})",
+            flow.dim_context
+        )));
+    }
+    Ok(())
+}
+
+fn check_flow_data(
+    flow: &NormalizingFlow,
+    data: &PyReadonlyArray2<f64>,
+    context: Option<&PyReadonlyArray2<f64>>,
+) -> PyResult<()> {
+    let a = data.as_array();
+    if a.nrows() == 0 || a.ncols() != flow.dim || a.iter().any(|v| !v.is_finite()) {
+        return Err(err_to_py(format!(
+            "Expected nonempty finite data with {} columns",
+            flow.dim
+        )));
+    }
+    check_context(flow, a.nrows(), context)
+}
+
+fn check_columns(
+    data: &PyReadonlyArray2<f64>,
+    eval: Option<&PyReadonlyArray2<f64>>,
+    groups: &[&[usize]],
+) -> PyResult<()> {
+    let d = data.as_array().ncols();
+    let mut seen = vec![false; d];
+    for group in groups {
+        for &i in *group {
+            if i >= d || seen[i] {
+                return Err(err_to_py("Select distinct, in-range flow columns".into()));
+            }
+            seen[i] = true;
+        }
+    }
+    if d == 0
+        || groups.first().is_some_and(|s| s.is_empty())
+        || eval.is_some_and(|x| x.as_array().ncols() != d)
+    {
+        return Err(err_to_py(
+            "Select variables and supply matching training and evaluation columns".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[pymethods]
 impl PyNormalizingFlow {
     #[new]
@@ -22,16 +107,20 @@ impl PyNormalizingFlow {
         hidden_features: usize,
         dropout_probability: f64,
         seed: u64,
-    ) -> Self {
+    ) -> PyResult<Self> {
+        if dim == 0 {
+            return Err(err_to_py("dim must be positive".into()));
+        }
         let cfg = FlowConfig {
             num_layers,
             hidden_features,
             dropout_probability,
             seed,
         };
-        Self {
+        check_flow_config(&cfg)?;
+        Ok(Self {
             inner: NormalizingFlow::new(dim, dim_context, &cfg),
-        }
+        })
     }
 
     #[getter]
@@ -62,7 +151,8 @@ impl PyNormalizingFlow {
         alpha: f64,
         verbose: bool,
         seed: u64,
-    ) {
+    ) -> PyResult<()> {
+        check_flow_data(&self.inner, &data, context.as_ref())?;
         let cfg = TrainConfig {
             batch_size,
             lr,
@@ -73,8 +163,10 @@ impl PyNormalizingFlow {
             verbose,
             seed,
         };
+        check_training(&cfg)?;
         let c_view = context.as_ref().map(|c| c.as_array());
         self.inner.train(&data.as_array(), c_view.as_ref(), &cfg);
+        Ok(())
     }
 
     #[pyo3(signature = (data, context=None))]
@@ -83,11 +175,13 @@ impl PyNormalizingFlow {
         py: Python<'py>,
         data: PyReadonlyArray2<f64>,
         context: Option<PyReadonlyArray2<f64>>,
-    ) -> Bound<'py, PyArray1<f64>> {
+    ) -> PyResult<Bound<'py, PyArray1<f64>>> {
+        check_flow_data(&self.inner, &data, context.as_ref())?;
         let c_view = context.as_ref().map(|c| c.as_array());
-        self.inner
+        Ok(self
+            .inner
             .log_prob(&data.as_array(), c_view.as_ref())
-            .to_pyarray(py)
+            .to_pyarray(py))
     }
 
     #[pyo3(signature = (data, context=None))]
@@ -96,10 +190,11 @@ impl PyNormalizingFlow {
         py: Python<'py>,
         data: PyReadonlyArray2<f64>,
         context: Option<PyReadonlyArray2<f64>>,
-    ) -> (Bound<'py, PyArray1<f64>>, f64) {
+    ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+        check_flow_data(&self.inner, &data, context.as_ref())?;
         let c_view = context.as_ref().map(|c| c.as_array());
         let (ptw, avg) = self.inner.evaluate(&data.as_array(), c_view.as_ref());
-        (ptw.to_pyarray(py), avg)
+        Ok((ptw.to_pyarray(py), avg))
     }
 
     #[pyo3(signature = (n_samples, context=None, seed=0))]
@@ -109,11 +204,13 @@ impl PyNormalizingFlow {
         n_samples: usize,
         context: Option<PyReadonlyArray2<f64>>,
         seed: u64,
-    ) -> Bound<'py, PyArray2<f64>> {
+    ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+        check_context(&self.inner, n_samples, context.as_ref())?;
         let c_view = context.as_ref().map(|c| c.as_array());
-        self.inner
+        Ok(self
+            .inner
             .sample(n_samples, c_view.as_ref(), seed)
-            .to_pyarray(py)
+            .to_pyarray(py))
     }
 }
 
@@ -135,6 +232,7 @@ pub(crate) fn parse_flow_cfg(d: Option<&Bound<'_, PyDict>>) -> PyResult<FlowConf
             }
         }
     }
+    check_flow_config(&cfg)?;
     Ok(cfg)
 }
 
@@ -160,6 +258,7 @@ pub(crate) fn parse_train_cfg(d: Option<&Bound<'_, PyDict>>, verbose: bool) -> P
             }
         }
     }
+    check_training(&cfg)?;
     Ok(cfg)
 }
 
@@ -173,6 +272,7 @@ fn differential_entropy<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64, PyNormalizingFlow)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -193,6 +293,7 @@ fn conditional_entropy<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64, PyNormalizingFlow)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs_x, &idxs_y])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -213,6 +314,7 @@ fn mutual_information<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs_x, &idxs_y])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -234,6 +336,7 @@ fn conditional_mutual_information<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs_x, &idxs_y, &idxs_z])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -277,6 +380,7 @@ fn total_correlation<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -294,6 +398,7 @@ fn higher_order_information<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -323,6 +428,7 @@ fn dual_total_correlation<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -341,6 +447,7 @@ fn s_information<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -358,6 +465,7 @@ fn o_information<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -375,6 +483,7 @@ fn description_complexity<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -393,6 +502,7 @@ fn co_information<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -412,6 +522,10 @@ fn tse_complexity(
     seed: u64,
     verbose: bool,
 ) -> PyResult<f64> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
+    if num_samples == 0 {
+        return Err(err_to_py("num_samples must be positive".into()));
+    }
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -440,6 +554,7 @@ fn connected_information(
     seed: u64,
     verbose: bool,
 ) -> PyResult<Vec<f64>> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -467,6 +582,10 @@ fn partial_entropy_decomposition<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+    check_columns(&data, data_test.as_ref(), &[])?;
+    if let Some(cols) = &inputs {
+        check_columns(&data, None, &[cols])?;
+    }
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -502,6 +621,7 @@ fn partial_information_decomposition<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<Py<PyAny>> {
+    check_columns(&data, data_test.as_ref(), &[&inputs, &target])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -553,6 +673,7 @@ fn integrated_information_decomposition<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<Py<PyAny>> {
+    check_columns(&data, data_test.as_ref(), &[&inputs, &target])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -603,6 +724,8 @@ fn generalized_information_decomposition<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+    check_columns(&data_posterior, data_eval.as_ref(), &[&inputs])?;
+    check_columns(&data_prior, Some(&data_posterior), &[&inputs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let de = data_eval.as_ref().map(|d| d.as_array());
@@ -641,6 +764,7 @@ fn idep_partial_information_decomposition<'py>(
     seed: u64,
     verbose: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
+    check_columns(&data, data_test.as_ref(), &[&input_0, &input_1, &target])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -674,6 +798,7 @@ fn alpha_synergistic_entropy<'py>(
     seed: u64,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -706,6 +831,7 @@ fn partial_entropy_spectra<'py>(
     seed: u64,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, Vec<f64>)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -738,6 +864,8 @@ fn partial_kullback_leibler_spectra<'py>(
     seed: u64,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, Vec<f64>)> {
+    check_columns(&data_posterior, data_eval.as_ref(), &[&idxs])?;
+    check_columns(&data_prior, Some(&data_posterior), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let de = data_eval.as_ref().map(|d| d.as_array());
@@ -770,6 +898,7 @@ fn partial_total_correlation_spectra<'py>(
     seed: u64,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, Vec<f64>)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -802,6 +931,7 @@ fn partial_information_spectra<'py>(
     seed: u64,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, Vec<f64>)> {
+    check_columns(&data, data_test.as_ref(), &[&inputs, &target])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -832,6 +962,7 @@ fn differential_entropy_rate<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64, PyNormalizingFlow)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -854,6 +985,7 @@ fn mutual_information_rate<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs_x, &idxs_y])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -882,6 +1014,7 @@ fn total_correlation_rate<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -903,6 +1036,7 @@ fn dual_total_correlation_rate<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -924,6 +1058,7 @@ fn s_information_rate<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -945,6 +1080,7 @@ fn o_information_rate<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());

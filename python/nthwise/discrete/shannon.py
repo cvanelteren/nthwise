@@ -142,7 +142,7 @@ def conditional_mutual_information(
 def kullback_leibler_divergence(
     posterior_distribution: DiscreteDist, prior_distribution: DiscreteDist
 ) -> tuple[dict, float]:
-    """Compute pointwise and expected Kullback-Leibler divergence from prior to posterior in bits.
+    """Compute pointwise and expected Kullback-Leibler divergence D_KL(posterior || prior) in bits.
 
     Parameters
     ----------
@@ -158,9 +158,6 @@ def kullback_leibler_divergence(
     avg : float
         Expected Kullback-Leibler divergence `D_KL(P || Q)` in bits.
     """
-    assert set(prior_distribution.keys()).issuperset(
-        set(posterior_distribution.keys())
-    ), "The support set of the prior must be a superset of the posterior"
     sp, pp, sq, pq, dec = encode_dist_pair(posterior_distribution, prior_distribution)
     raw_ptw, avg = _core.discrete.kullback_leibler_divergence(sp, pp, sq, pq)
     ptw = {decode_state(s, dec): v for s, v in raw_ptw}

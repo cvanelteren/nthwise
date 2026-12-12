@@ -279,7 +279,7 @@ def test_compare_discrete_alpha_synergy_temporal_and_estimators(up):
     assert rs.discrete.lempel_ziv_total_correlation(seq) == pytest.approx(
         up.discrete.lempel_ziv_total_correlation(seq), abs=1e-10
     )
-    assert rs_dt.cross_lempel_ziv_complexity(seq[0], seq[1]) == pytest.approx(
+    assert rs_dt.cross_lempel_ziv_complexity(seq[0], seq[1], method="syntropy") == pytest.approx(
         up.discrete.temporal.cross_lempel_ziv_complexity(seq[0], seq[1]), abs=1e-10
     )
     lztc = rs_dt.lempel_ziv_total_correlation(seq)
@@ -290,12 +290,25 @@ def test_compare_discrete_alpha_synergy_temporal_and_estimators(up):
     est_data = rng.integers(0, 5, size=(2, 400))
     for fn in (
         "miller_madow_entropy",
-        "grassberger_entropy",
-        "chao_shen_entropy",
         "dirichlet_entropy",
     ):
         assert getattr(rs_est, fn)(est_data) == pytest.approx(
             getattr(up.discrete.estimators, fn)(est_data), abs=1e-9
+        )
+
+    # Syntropy f6ca750 uses the fixed-N Grassberger estimator (note 14).
+    # Its Chao-Shen estimate stops before the inclusion-probability correction.
+    for data in (est_data, np.array([[0, 0, 0, 1, 1, 2, 3]])):
+        n = data.shape[1]
+        counts = np.unique(data, axis=1, return_counts=True)[1]
+        q = (1 - np.count_nonzero(counts == 1) / n) * counts / n
+        assert rs_est.grassberger_entropy(data) == pytest.approx(
+            up.discrete.estimators.grassberger_entropy(data),
+            abs=1e-12,
+        )
+        correction = -(q * np.log(q) * (1-q)**n / (1-(1-q)**n)).sum()
+        assert rs_est.chao_shen_entropy(data) == pytest.approx(
+            up.discrete.estimators.chao_shen_entropy(data) + correction, abs=1e-12,
         )
 
     assert rs_est.panzeri_treves_mutual_information((0,), (1,), est_data) == pytest.approx(
@@ -443,13 +456,17 @@ def test_compare_gaussian_all_upstream(up):
         "s_information_rate",
         "o_information_rate",
     ):
-        _, r_rs = getattr(rs_gt, fn)((0, 1, 2), ts, nperseg=512)
-        _, r_up = getattr(up.gaussian.temporal, fn)((0, 1, 2), ts, nperseg=512)
-        assert np.real(r_rs) == pytest.approx(np.real(r_up), abs=1e-8)
+        # Compare spectra directly. On the periodic, half-open FFT grid the
+        # integral includes the interval from the last bin to the first.
+        p_rs, r_rs = getattr(rs_gt, fn)((0, 1, 2), ts, nperseg=512)
+        p_up, _ = getattr(up.gaussian.temporal, fn)((0, 1, 2), ts, nperseg=512)
+        assert np.allclose(p_rs, p_up, atol=1e-8)
+        assert r_rs == pytest.approx(np.real(p_up).mean(), abs=1e-8)
 
-    _, mir_rs = rs_gt.mutual_information_rate((0,), (1,), ts, nperseg=512)
-    _, mir_up = up.gaussian.temporal.mutual_information_rate((0,), (1,), ts, nperseg=512)
-    assert np.real(mir_rs) == pytest.approx(np.real(mir_up), abs=1e-8)
+    p_rs, mir_rs = rs_gt.mutual_information_rate((0,), (1,), ts, nperseg=512)
+    p_up, _ = up.gaussian.temporal.mutual_information_rate((0,), (1,), ts, nperseg=512)
+    assert np.allclose(p_rs, p_up, atol=1e-8)
+    assert mir_rs == pytest.approx(np.real(p_up).mean(), abs=1e-8)
 
 
 # =========================================================================

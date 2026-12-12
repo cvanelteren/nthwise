@@ -217,7 +217,8 @@ def co_information(
     idxs : tuple[int, ...] | None, default=None
         Row indices of variables to include. Uses all rows when ``None``.
     p : float, default=np.inf
-        Minkowski p-norm for neighbor distances. Defaults to Chebyshev distance.
+        Norm within each scalar group. KSG uses the maximum across groups,
+        so all valid p give the same distance here.
 
     Returns
     -------

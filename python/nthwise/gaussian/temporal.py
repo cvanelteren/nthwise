@@ -1,15 +1,22 @@
-"""Spectral information rates and lagged information impact for Gaussian time series in nats."""
+"""Spectral information rates and lagged information impact for Gaussian time series in nats.
+
+Welch densities are per Hz. Rates use the spectrum multiplied by ``fs`` and the
+mean over all distinct Fourier bins, so results are in nats per sample. For
+rates, choose ``nperseg`` small enough to give at least as many segments as
+channels. A singular estimated spectral matrix raises ``ValueError``.
+"""
 
 from __future__ import annotations
 
 import numpy as np
 from numpy.typing import NDArray
 from .. import _core
+from ..utils.utils import _integer_lags
 from .utils import _f64_2d
 
 
 def construct_csd_tensor(
-    idxs: tuple[int, ...], data: NDArray[np.floating], fs: int = 1, nperseg: int = 1024
+    idxs: tuple[int, ...], data: NDArray[np.floating], fs: float = 1, nperseg: int = 1024
 ) -> tuple[NDArray[np.complexfloating], NDArray[np.floating]]:
     """Estimate the two-sided Welch cross-spectral density tensor for ``(d, n_samples)`` time series.
 
@@ -19,7 +26,7 @@ def construct_csd_tensor(
         Channel indices of length ``k`` to include in the tensor.
     data : NDArray[np.floating]
         Multivariate time series of shape ``(d, n_samples)``.
-    fs : int, optional
+    fs : float, optional
         Sampling frequency in Hz. Default is ``1``.
     nperseg : int, optional
         Segment length for Welch estimation with a periodic Hann window and
@@ -43,7 +50,7 @@ def construct_csd_tensor(
 def differential_entropy_rate(
     idxs: tuple[int, ...],
     data: NDArray[np.floating],
-    fs: int = 1,
+    fs: float = 1,
     nperseg: int = 1024,
 ) -> tuple[NDArray[np.floating], float]:
     """Compute spectral and integrated Gaussian differential entropy rate in nats per sample for ``(d, n_samples)`` data.
@@ -54,7 +61,7 @@ def differential_entropy_rate(
         Channel indices to include.
     data : NDArray[np.floating]
         Multivariate time series of shape ``(d, n_samples)``.
-    fs : int, optional
+    fs : float, optional
         Sampling frequency in Hz. Default is ``1``.
     nperseg : int, optional
         Segment length for Welch cross-spectral density estimation. Default
@@ -78,7 +85,7 @@ def mutual_information_rate(
     idxs_x: tuple[int, ...],
     idxs_y: tuple[int, ...],
     data: NDArray[np.floating],
-    fs: int = 1,
+    fs: float = 1,
     nperseg: int = 1024,
 ) -> tuple[NDArray[np.floating], float]:
     """Compute spectral and integrated Gaussian mutual information rate in nats per sample for ``(d, n_samples)`` data.
@@ -91,7 +98,7 @@ def mutual_information_rate(
         Channel indices for the second variable set ``Y``.
     data : NDArray[np.floating]
         Multivariate time series of shape ``(d, n_samples)``.
-    fs : int, optional
+    fs : float, optional
         Sampling frequency in Hz. Default is ``1``.
     nperseg : int, optional
         Segment length for Welch cross-spectral density estimation. Default
@@ -115,7 +122,7 @@ def mutual_information_rate(
 def total_correlation_rate(
     idxs: tuple[int, ...],
     data: NDArray[np.floating],
-    fs: int = 1,
+    fs: float = 1,
     nperseg: int = 1024,
 ) -> tuple[NDArray[np.floating], float]:
     """Compute spectral and integrated Gaussian total correlation rate in nats per sample for ``(d, n_samples)`` data.
@@ -126,7 +133,7 @@ def total_correlation_rate(
         Channel indices to include.
     data : NDArray[np.floating]
         Multivariate time series of shape ``(d, n_samples)``.
-    fs : int, optional
+    fs : float, optional
         Sampling frequency in Hz. Default is ``1``.
     nperseg : int, optional
         Segment length for Welch cross-spectral density estimation. Default
@@ -150,7 +157,7 @@ def k_wms_rate(
     idxs: tuple[int, ...],
     k: int,
     data: NDArray[np.floating],
-    fs: int = 1,
+    fs: float = 1,
     nperseg: int = 1024,
     verbose: bool = False,
 ) -> tuple[NDArray[np.floating], float]:
@@ -166,7 +173,7 @@ def k_wms_rate(
         correlation rate, and ``k=2`` gives negative O-information rate.
     data : NDArray[np.floating]
         Multivariate time series of shape ``(d, n_samples)``.
-    fs : int, optional
+    fs : float, optional
         Sampling frequency in Hz. Default is ``1``.
     nperseg : int, optional
         Segment length for Welch cross-spectral density estimation. Default
@@ -191,7 +198,7 @@ def k_wms_rate(
 def s_information_rate(
     idxs: tuple[int, ...],
     data: NDArray[np.floating],
-    fs: int = 1,
+    fs: float = 1,
     nperseg: int = 1024,
     verbose: bool = False,
 ) -> tuple[NDArray[np.floating], float]:
@@ -203,7 +210,7 @@ def s_information_rate(
         Channel indices to include.
     data : NDArray[np.floating]
         Multivariate time series of shape ``(d, n_samples)``.
-    fs : int, optional
+    fs : float, optional
         Sampling frequency in Hz. Default is ``1``.
     nperseg : int, optional
         Segment length for Welch cross-spectral density estimation. Default
@@ -228,7 +235,7 @@ def s_information_rate(
 def dual_total_correlation_rate(
     idxs: tuple[int, ...],
     data: NDArray[np.floating],
-    fs: int = 1,
+    fs: float = 1,
     nperseg: int = 1024,
     verbose: bool = False,
 ) -> tuple[NDArray[np.floating], float]:
@@ -240,7 +247,7 @@ def dual_total_correlation_rate(
         Channel indices to include.
     data : NDArray[np.floating]
         Multivariate time series of shape ``(d, n_samples)``.
-    fs : int, optional
+    fs : float, optional
         Sampling frequency in Hz. Default is ``1``.
     nperseg : int, optional
         Segment length for Welch cross-spectral density estimation. Default
@@ -265,7 +272,7 @@ def dual_total_correlation_rate(
 def o_information_rate(
     idxs: tuple[int, ...],
     data: NDArray[np.floating],
-    fs: int = 1,
+    fs: float = 1,
     nperseg: int = 1024,
     verbose: bool = False,
 ) -> tuple[NDArray[np.floating], float]:
@@ -277,7 +284,7 @@ def o_information_rate(
         Channel indices to include.
     data : NDArray[np.floating]
         Multivariate time series of shape ``(d, n_samples)``.
-    fs : int, optional
+    fs : float, optional
         Sampling frequency in Hz. Default is ``1``.
     nperseg : int, optional
         Segment length for Welch cross-spectral density estimation. Default
@@ -306,7 +313,7 @@ def fftfreqs_hz(nperseg: int, fs: int) -> NDArray[np.floating]:
     ----------
     nperseg : int
         Number of FFT frequency bins.
-    fs : int
+    fs : float
         Sampling frequency in Hz.
 
     Returns
@@ -352,7 +359,7 @@ def information_decay(
         Lagged mutual information curves of shape ``(n_targets, n_lags)`` in
         nats.
     """
-    lag_list = list(range(1, 21)) if lags is None else [int(l) for l in lags]
+    lag_list = list(range(1, 21)) if lags is None else _integer_lags(lags)
     return _core.impact.gaussian_information_decay(
         _f64_2d(data),
         lag_list,
@@ -393,9 +400,11 @@ def information_impact(
     model : str, optional
         Decay curve model: ``"double_exp"``, ``"single_exp"``,
         ``"numerical"``, or ``"trapz"``. Default is ``"double_exp"``.
-    horizon : str, optional
-        Integration horizon for transient impact: ``"infinite"`` or
-        ``"finite"``. Default is ``"infinite"``.
+    horizon : str, default="infinite"
+        Use `"infinite"` or `"finite"` for a continuous integral. For a
+        unit-step sum from the first lag select `"discrete_infinite"` or
+        `"discrete_finite"`. The finite sum includes the last lag. Numerical
+        sums require consecutive lags and a finite horizon.
 
     Returns
     -------
@@ -408,7 +417,7 @@ def information_impact(
         ``"params"`` (list of per-node fitted parameter lists), and
         ``"lags"`` (shape ``(n_lags,)`` as floats).
     """
-    lag_list = list(range(1, 21)) if lags is None else [int(l) for l in lags]
+    lag_list = list(range(1, 21)) if lags is None else _integer_lags(lags)
     return _core.impact.gaussian_information_impact(
         _f64_2d(data),
         lag_list,

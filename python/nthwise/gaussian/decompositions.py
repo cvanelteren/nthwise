@@ -6,6 +6,7 @@ from typing import Any, Callable, Iterable
 import numpy as np
 from numpy.typing import NDArray
 from .. import _core
+from ..utils.utils import _representational_complexity
 from .shannon import mutual_information
 from .utils import _f64_2d
 
@@ -73,10 +74,10 @@ def hmin_differential_redundancy(
         Pointwise minimum differential entropy across sources in ``atom``,
         with shape ``(1, n_samples)`` in nats.
     """
-    N = sources[atom[0]].shape[1]
+    N = sources[tuple(sorted(atom[0]))].shape[1]
     h_min = np.repeat(np.inf, N)
     for source in atom:
-        h_min = np.minimum(h_min, sources[source])
+        h_min = np.minimum(h_min, sources[tuple(sorted(source))])
     return h_min
 
 
@@ -182,7 +183,7 @@ def ipm_differential_redundancy(
         mn_joint = np.repeat(np.inf, repeats=mn_inputs.shape[1])
         for s1 in atom_inputs:
             for s2 in atom_targets:
-                mn_joint = np.minimum(mn_joint, sources[s1 + s2])
+                mn_joint = np.minimum(mn_joint, sources[tuple(sorted(s1 + s2))])
     return mn_inputs + mn_target - mn_joint
 
 
@@ -366,11 +367,7 @@ def representational_complexity(
         Weighted average source cardinality across atoms, normalized by the
         sum of all atom values.
     """
-    assert comparator in (min, max, np.min, np.max), "The comparator must be min or max"
-    rc = 0.0
-    for atom in avg.keys():
-        rc += avg[atom] * comparator([len(source) for source in atom])
-    return float(rc / sum(avg.values()))
+    return _representational_complexity(avg, comparator)
 
 
 def idep_partial_information_decomposition(

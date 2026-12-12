@@ -2,6 +2,14 @@
 
 Exposes Shannon measures, multivariate mutual information, information
 decompositions, alpha-synergy spectra, and temporal measures.
+
+The default ``gaussian`` estimator fits a Gaussian separately for each
+requested marginal. For multimodal data, the resulting MI can exceed
+the entropy of the discrete input. Use ``gaussian_mixture`` to fit a Gaussian
+per complete discrete state and sum their weighted densities when dropping
+discrete rows. Both modes require a nonsingular covariance in every fitted
+state. The KNN estimator reduces k in small states and needs at least two
+observations per fitted state. A block with shape (0, n_samples) is empty.
 """
 
 from .shannon import (

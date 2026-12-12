@@ -231,7 +231,13 @@ fn mutual_information_decay_from_conditional<'py>(
 
 #[pyfunction]
 fn pt_bayescount(probs: PyReadonlyArray1<f64>, nt: usize) -> PyResult<f64> {
-    Ok(impact::pt_bayescount(probs.as_slice()?, nt))
+    let count = impact::pt_bayescount(probs.as_slice()?, nt);
+    if !count.is_finite() {
+        return Err(err_to_py(
+            "Expected probabilities summing to one and a positive trial count.".into(),
+        ));
+    }
+    Ok(count)
 }
 
 #[pyfunction]

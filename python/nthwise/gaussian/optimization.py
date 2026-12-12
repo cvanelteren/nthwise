@@ -71,7 +71,7 @@ def simulated_annealing(
     temperature : float, optional
         Initial annealing temperature. Default is ``1.0``.
     cooling_rate : float, optional
-        Multiplicative cooling factor applied after each temperature step.
+        Multiplicative cooling factor strictly between zero and one.
         Default is ``0.999``.
     min_temperature : float, optional
         Positive minimum temperature at which cooling stops. Default is
@@ -184,8 +184,8 @@ def constrained_maximum_entropy_covariance(
         Maximum number of iterative proportional scaling sweeps. Default is
         ``10_000``.
     tol : float, optional
-        Stopping tolerance on the maximum absolute covariance change between
-        sweeps. Default is ``1e-9``.
+        Maximum absolute error in the constrained covariance entries.
+        Failure to match all constraints raises ``ValueError``. Default is ``1e-9``.
 
     Returns
     -------

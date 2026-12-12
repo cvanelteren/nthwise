@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 from .. import _core
+from ..utils.utils import _integer_lags
 from .utils import _check_mixed
 
 
@@ -30,8 +31,7 @@ def shannon_entropy_rate(
     lag : int, default=1
         Number of past time steps in the delay embedding (`1 <= lag < n_samples - 1`).
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -78,8 +78,7 @@ def mutual_information_rate(
     lag : int, default=1
         Number of past time steps in the delay embedding (`lag >= 1`).
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -125,8 +124,7 @@ def total_correlation_rate(
     lag : int, default=1
         Number of past time steps in the delay embedding (`lag >= 1`).
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -171,8 +169,7 @@ def dual_total_correlation_rate(
     lag : int, default=1
         Number of past time steps in the delay embedding (`lag >= 1`).
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -217,8 +214,7 @@ def s_information_rate(
     lag : int, default=1
         Number of past time steps in the delay embedding (`lag >= 1`).
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -262,8 +258,7 @@ def o_information_rate(
     lag : int, default=1
         Number of past time steps in the delay embedding (`lag >= 1`).
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -315,8 +310,7 @@ def information_decay(
         Direction of lagged mutual information: `"node_to_system"` (alias
         `"source"`) or `"system_to_node"` (alias `"sink"`).
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -327,7 +321,7 @@ def information_decay(
         information in nats.
     """
     d, c = _check_mixed(discrete_vars, continuous_vars, continuous_estimator)
-    lag_list = list(range(1, 16)) if lags is None else [int(l) for l in lags]
+    lag_list = list(range(1, 16)) if lags is None else _integer_lags(lags)
     return _core.impact.mixed_information_decay(
         d,
         c,
@@ -374,10 +368,12 @@ def information_impact(
         Decay model: `"double_exp"`, `"single_exp"`, `"numerical"`, or
         `"trapz"`.
     horizon : str, default="infinite"
-        Integration window for transient impact: `"infinite"` or `"finite"`.
+        Use `"infinite"` or `"finite"` for a continuous integral. For a
+        unit-step sum from the first lag select `"discrete_infinite"` or
+        `"discrete_finite"`. The finite sum includes the last lag. Numerical
+        sums require consecutive lags and a finite horizon.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -391,7 +387,7 @@ def information_impact(
         Information values are in nats.
     """
     d, c = _check_mixed(discrete_vars, continuous_vars, continuous_estimator)
-    lag_list = list(range(1, 16)) if lags is None else [int(l) for l in lags]
+    lag_list = list(range(1, 16)) if lags is None else _integer_lags(lags)
     return _core.impact.mixed_information_impact(
         d,
         c,
@@ -439,8 +435,7 @@ def asymptotic_information(
         Decay model: `"double_exp"`, `"single_exp"`, `"numerical"`, or
         `"trapz"`.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 

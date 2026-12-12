@@ -6,6 +6,8 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.spatial import cKDTree
 
+from .. import _core
+
 
 def _f64_2d(data: NDArray[np.floating]) -> NDArray[np.float64]:
     return np.ascontiguousarray(np.atleast_2d(data), dtype=np.float64)
@@ -35,8 +37,26 @@ def build_tree_and_get_distances(
     indices : NDArray[np.integer]
         Neighbor sample indices of shape ``(n_samples, k + 1)``.
     """
+    data = np.asarray(data, dtype=np.float64)
+    if data.ndim != 2 or not data.shape[0]:
+        raise ValueError("Provide data of shape (n_variables, n_samples).")
+    if not isinstance(k, (int, np.integer)) or not 1 <= k < data.shape[1]:
+        raise ValueError("Require 1 <= k < n_samples.")
+    if not p >= 1:
+        raise ValueError("Require p >= 1.")
     tree = cKDTree(data.T)
-    distances, indices = tree.query(data.T, k=k + 1, p=p)
+    if np.isinf(p):
+        distances, indices = tree.query(data.T, k=int(k) + 1, p=p)
+    else:
+        distances, indices = _core.knn._neighbors(data, int(k), float(p))
+        indices = indices.astype(np.intp, copy=False)
+    # A query can occur anywhere among tied points, or be absent from
+    # the returned zero-distance ties. Reserve column zero for it.
+    rows = np.flatnonzero(indices[:, 0] != np.arange(tree.n))
+    if rows.size:
+        positions = (indices[rows] == rows[:, None]).argmax(axis=1)
+        indices[rows, positions] = indices[rows, 0]
+        indices[rows, 0] = rows
     return tree, distances, indices
 
 
@@ -66,12 +86,28 @@ def get_counts_from_tree(
     Returns
     -------
     counts : NDArray[np.integer]
-        Per-sample neighbor counts of shape ``(n_samples,)``, without self matches.
+        Per-sample counts of shape ``(n_samples,)``. Exclude one exact match
+        when the query occurs in the tree. Other duplicates count as neighbors
+        if the specified ball includes distance zero.
     """
-    eps_ = np.nextafter(eps, -np.inf) if strict is True else eps
-    return np.array(
-        [
-            tree.query_ball_point(x_i, eps_i, return_length=True, p=p) - 1
-            for x_i, eps_i in zip(data.T, eps_)
-        ]
-    )
+    data = np.asarray(data, dtype=np.float64)
+    if data.ndim != 2 or data.shape[0] != tree.m or not p >= 1:
+        raise ValueError("Query dimensions must match the tree and p must be >= 1.")
+    radii = np.asarray(eps, dtype=np.float64)
+    if radii.shape != (data.shape[1],) or not np.all(radii >= 0):
+        raise ValueError("Supply one nonnegative radius per sample.")
+    if np.isinf(p) or tree.boxsize is not None:
+        # Preserve SciPy's periodic geometry for external boxsize trees.
+        bounds = np.nextafter(radii, 0.0) if strict else radii
+        counts = tree.query_ball_point(data.T, bounds, p=p, return_length=True)
+    else:
+        # Raising a rounded radius to p can exclude the boundary point.
+        counts = _core.knn._radius_counts(tree.data.T, data, radii, strict, float(p))
+        counts = counts.astype(np.intp, copy=False)
+    if np.array_equal(data.T, tree.data):
+        counts -= 1
+    else:
+        counts -= tree.query_ball_point(data.T, 0.0, p=np.inf, return_length=True) > 0
+    if strict:
+        counts[radii == 0] = 0
+    return counts

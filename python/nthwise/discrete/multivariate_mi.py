@@ -158,6 +158,8 @@ def tse_complexity(
         TSE complexity in bits.
     """
     states, probs, _ = encode_dist(joint_distribution)
+    if num_samples <= 0:
+        raise ValueError("num_samples must be positive.")
     return _core.discrete.tse_complexity(states, probs, num_samples, seed)
 
 

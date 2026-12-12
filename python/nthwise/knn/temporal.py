@@ -8,6 +8,7 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 from .. import _core
+from ..utils.utils import _integer_lags
 from .utils import _f64_2d
 
 
@@ -43,6 +44,8 @@ def sample_entropy(
     entropy : float
         Sample entropy in nats, or ``inf`` if no length-``m + 1`` matches exist or ``n_samples <= m``.
     """
+    if len(idx) != 1:
+        raise ValueError("sample_entropy requires exactly one row")
     return _core.knn.sample_entropy(
         int(idx[0]), _f64_2d(data), int(m), float(r), bool(normalize_r), float(norm)
     )
@@ -79,6 +82,8 @@ def cross_sample_entropy(
         Cross-sample entropy in nats, or ``inf`` if no length-``m + 1`` matches exist
         or ``n_samples <= m``.
     """
+    if len(idx_x) != 1 or len(idx_y) != 1:
+        raise ValueError("cross_sample_entropy requires one row per series")
     return _core.knn.cross_sample_entropy(
         int(idx_x[0]), int(idx_y[0]), _f64_2d(data), int(m), float(r), float(norm)
     )
@@ -328,7 +333,7 @@ def information_decay(
     mi_curves : NDArray[np.floating]
         Non-negative lagged mutual information matrix in nats of shape ``(n_targets, n_lags)``.
     """
-    lag_list = list(range(1, 16)) if lags is None else [int(l) for l in lags]
+    lag_list = list(range(1, 16)) if lags is None else _integer_lags(lags)
     return _core.impact.knn_information_decay(
         _f64_2d(data),
         lag_list,
@@ -373,7 +378,10 @@ def information_impact(
     model : str, default="double_exp"
         Decay curve model: ``"double_exp"``, ``"single_exp"``, ``"numerical"``, or ``"trapz"``.
     horizon : str, default="infinite"
-        Integration horizon for transient excess decay: ``"infinite"`` or ``"finite"``.
+        Use `"infinite"` or `"finite"` for a continuous integral. For a
+        unit-step sum from the first lag select `"discrete_infinite"` or
+        `"discrete_finite"`. The finite sum includes the last lag. Numerical
+        sums require consecutive lags and a finite horizon.
     algorithm : int, default=1
         KSG mutual information variant: ``1`` for KSG-1 or ``2`` for KSG-2.
     p : float, default=np.inf
@@ -388,7 +396,7 @@ def information_impact(
         ``(n_targets, n_lags)`` in nats. Key ``"params"`` stores per-node fit
         parameter lists, and ``"lags"`` stores a 1D float array of shape ``(n_lags,)``.
     """
-    lag_list = list(range(1, 16)) if lags is None else [int(l) for l in lags]
+    lag_list = list(range(1, 16)) if lags is None else _integer_lags(lags)
     return _core.impact.knn_information_impact(
         _f64_2d(data),
         lag_list,

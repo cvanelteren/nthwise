@@ -3,6 +3,11 @@
 Exposes flow lifecycle helpers, Shannon measures, multivariate mutual
 information, information decompositions, alpha-synergy spectra, and temporal
 measures on arrays of shape `(n_samples, d)`.
+
+Entropy estimates are sample means of negative log likelihood. Use independent
+`data_test` observations to estimate cross entropy on held-out data. Direct
+MI uses a conditional flow. Entropy decompositions use separately fitted
+marginals and joints, so their finite-sample MI estimates may differ.
 """
 
 from .utils import initialize_flow, train_flow, evaluate_flow, NormalizingFlow

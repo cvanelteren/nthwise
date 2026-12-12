@@ -115,26 +115,20 @@ impl MonotonicWarp {
     }
 
     fn invert_scalar(&self, d: usize, target_y: f64) -> f64 {
-        // Bracket root using monotonic property (f is strictly increasing with slope >= 0.05)
-        let mut lo = -1.0;
-        let mut hi = 1.0;
-        while self.eval_scalar(d, lo).0 > target_y {
-            lo *= 2.0;
-            if lo < -1e6 {
-                break;
-            }
-        }
-        while self.eval_scalar(d, hi).0 < target_y {
-            hi *= 2.0;
-            if hi > 1e6 {
-                break;
-            }
-        }
-        let mut x = 0.5 * (lo + hi);
-        for _ in 0..32 {
+        // |sum_j w_j tanh(...)| <= sum_j w_j gives a guaranteed bracket.
+        let a = softplus(self.raw_a[d]) + 0.05;
+        let bound: f64 = self.raw_w[d * NUM_WARP_KNOTS..(d + 1) * NUM_WARP_KNOTS]
+            .iter()
+            .map(|&v| softplus(v))
+            .sum();
+        let shifted = target_y - self.b[d];
+        let mut lo = (shifted - bound) / a;
+        let mut hi = (shifted + bound) / a;
+        let mut x = shifted / a;
+        for _ in 0..64 {
             let (fx, dfx) = self.eval_scalar(d, x);
             let err = fx - target_y;
-            if err.abs() < 1e-12 {
+            if err.abs() < 1e-12 + 4.0 * f64::EPSILON * target_y.abs() {
                 break;
             }
             if err < 0.0 {
@@ -351,29 +345,22 @@ impl MadeLayer {
         layer_idx: usize,
         rng: &mut ChaCha8Rng,
     ) -> Self {
-        // Assign MADE degrees:
-        // Input degrees: 0..dim
-        // If dim > 1: hidden degrees in 0..(dim - 1), M1[h, d] = 1 iff d <= deg(h), M2[d, h] = 1 iff deg(h) < d.
-        // If dim == 1: M1 = 0 (no self-loop!), M2 = 1 iff dim_context > 0 (context drives mu, s!).
+        // A hidden unit reading the first r inputs may drive outputs j >= r.
+        // Conditional layers need r=0 units for p(x_0 | context), even when
+        // dim > 1. No path may carry x_j back into its own shift or scale.
         let mut m1 = vec![0.0; hidden * dim];
         let mut m2 = vec![0.0; dim * hidden];
-
-        if dim > 1 {
-            let h_degs: Vec<usize> = (0..hidden).map(|h| h % (dim - 1)).collect();
+        let start = usize::from(dim_context == 0);
+        if dim > start {
             for h in 0..hidden {
+                let r = start + h % (dim - start);
                 for d in 0..dim {
-                    if d <= h_degs[h] {
+                    if d < r {
                         m1[h * dim + d] = 1.0;
-                    }
-                    if h_degs[h] < d {
+                    } else {
                         m2[d * hidden + h] = 1.0;
                     }
                 }
-            }
-        } else if dim_context > 0 {
-            // dim == 1 with context: x does not enter hidden (m1=0), context enters hidden, hidden feeds output (m2=1)
-            for h in 0..hidden {
-                m2[h] = 1.0;
             }
         }
 
@@ -730,14 +717,14 @@ impl NormalizingFlow {
             let mean = (0..n).map(|i| data[[i, j]]).sum::<f64>() / nf;
             let var = (0..n).map(|i| (data[[i, j]] - mean).powi(2)).sum::<f64>() / nf;
             self.x_mean[j] = mean;
-            self.x_std[j] = var.sqrt().max(1e-6);
+            self.x_std[j] = if var > 0.0 { var.sqrt() } else { 1e-6 };
         }
         if let Some(c) = context {
             for j in 0..self.dim_context {
                 let mean = (0..n).map(|i| c[[i, j]]).sum::<f64>() / nf;
                 let var = (0..n).map(|i| (c[[i, j]] - mean).powi(2)).sum::<f64>() / nf;
                 self.c_mean[j] = mean;
-                self.c_std[j] = var.sqrt().max(1e-6);
+                self.c_std[j] = if var > 0.0 { var.sqrt() } else { 1.0 };
             }
         }
     }
@@ -1163,6 +1150,9 @@ pub fn kullback_leibler_divergence(
     if flow_posterior.dim != flow_prior.dim {
         return Err("flow_posterior and flow_prior must have the same dimensionality.".into());
     }
+    if flow_posterior.dim_context != 0 || flow_prior.dim_context != 0 || n_samples == 0 {
+        return Err("KL sampling needs unconditional flows and a positive sample count".into());
+    }
     let samples = flow_posterior.sample(n_samples, None, seed);
     let (ptw_p, avg_p) = flow_posterior.evaluate(&samples.view(), None);
     let (ptw_q, avg_q) = flow_prior.evaluate(&samples.view(), None);
@@ -1390,6 +1380,9 @@ pub fn connected_information(
     let max_ord = maximum_order.unwrap_or(n);
     if max_ord < 2 || max_ord > n {
         return Err(format!("maximum_order must be in 2..={}, got {}", n, max_ord));
+    }
+    if n_flow_samples == 0 || n_bins.is_some_and(|v| v < 2) {
+        return Err("Require a positive sample count and at least two bins".into());
     }
     let (_, h_joint, joint_flow) = differential_entropy(idxs, data, data_test, flow_cfg, train_cfg);
     let h_marg_sum: f64 = idxs
@@ -1710,6 +1703,9 @@ pub fn idep_partial_information_decomposition(
     n_bins: Option<usize>,
     seed: u64,
 ) -> Result<IDepResult, String> {
+    if n_bins.is_some_and(|n| n < 2) {
+        return Err("n_bins must be at least 2.".into());
+    }
     let n0 = input_0.len();
     let n1 = input_1.len();
     let nt = target.len();
@@ -1831,6 +1827,9 @@ fn spectra_from_neural_sources(
         return Err("The optional definitions are 'min', 'max', or 'avg'.".into());
     }
     let full: Vec<usize> = (0..n).collect();
+    if num_samples == Some(0) || n == 0 {
+        return Err("Select variables and a positive num_samples".into());
+    }
     let h_whole = &sources[&full];
     let mut spectra = Array2::<f64>::zeros((n, n_samples));
     let mut cum = vec![0.0; n_samples];
@@ -1915,6 +1914,9 @@ pub fn alpha_synergistic_entropy(
         return Err("The optional definitions are 'min', 'max', or 'avg'.".into());
     }
     let n = idxs.len();
+    if num_samples == Some(0) {
+        return Err("num_samples must be positive".into());
+    }
     if alpha == 0 || alpha > n {
         return Err(format!("alpha must be in 1..={}, got {}", n, alpha));
     }
@@ -2192,7 +2194,7 @@ fn delay_embed_rows(
     lag: usize,
 ) -> Result<Array2<f64>, String> {
     let total = data.nrows();
-    if lag == 0 || total <= lag + 1 {
+    if lag == 0 || lag >= total.saturating_sub(1) {
         return Err("lag must be >= 1 and < n_samples - 1".into());
     }
     let d = idxs.len();
@@ -2288,6 +2290,11 @@ fn delta_k_rate(
     train_cfg: &TrainConfig,
 ) -> Result<(Array1<f64>, f64), String> {
     let n = idxs.len();
+    if n < 2 {
+        delay_embed_rows(idxs, data, lag)?;
+        let eval = delay_embed_rows(idxs, data_test.unwrap_or(data), lag)?;
+        return Ok((Array1::zeros(eval.nrows()), 0.0));
+    }
     let mut marg_p = Vec::with_capacity(n);
     let mut marg_a = Vec::with_capacity(n);
     for &i in idxs {
@@ -2360,6 +2367,46 @@ pub fn o_information_rate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conditional_log_prob_matches_independent_jacobian() {
+        let mut flow = NormalizingFlow::new(3, 2, &FlowConfig::default());
+        flow.x_std = vec![0.4, 2.0, 0.7];
+        flow.x_mean = vec![0.5, 0.25, -0.5];
+        let x = ndarray::array![[0.7, -0.1, 0.4]];
+        let context = ndarray::array![[1.3, -0.7]];
+        let c = flow.normalize_c(&context.view());
+        // Only use transformed coordinates. Differentiate the full map in
+        // original units, independently of the layer log-determinants.
+        let transform = |point: &Array2<f64>| {
+            let mut z = flow.normalize_x(&point.view());
+            for (warp, made) in flow.warps.iter().zip(&flow.mades) {
+                z = made.forward(&warp.forward(&z, 1).0, Some(&c), 1).0;
+            }
+            z
+        };
+        let eps = 1e-5;
+        let mut jac = Array2::zeros((3, 3));
+        for j in 0..3 {
+            let mut hi = x.clone();
+            let mut lo = x.clone();
+            hi[[0, j]] += eps;
+            lo[[0, j]] -= eps;
+            let (a, b) = (transform(&hi), transform(&lo));
+            for i in 0..3 {
+                jac[[i, j]] = (a[i] - b[i]) / (2.0 * eps);
+            }
+        }
+        let z = transform(&x);
+        let base = -0.5 * (3.0 * LN_TWO_PI + z.iter().map(|u| u * u).sum::<f64>());
+        let reference = base + crate::core_math::slogdet(&jac.view()).1;
+        let actual = flow.log_prob(&x.view(), Some(&context.view()))[0];
+        assert!((actual - reference).abs() < 1e-8);
+        for extreme in [-1e9, 1e9] {
+            let y = flow.warps[0].eval_scalar(0, extreme).0;
+            assert!((flow.warps[0].invert_scalar(0, y) - extreme).abs() < 1e-5);
+        }
+    }
 
     #[test]
     fn test_flow_analytical_gradients_match_finite_diff() {

@@ -46,15 +46,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install build and test tools
+      - name: Install nthwise and test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "maturin>=1.7,<2.0" pytest numpy scipy networkx
+          python -m pip install . pytest
       - name: Install dit for parity tests (Python 3.12)
         if: matrix.python-version == '3.12'
         run: python -m pip install dit
-      - name: Build nthwise extension
-        run: maturin develop --release
       - name: Run pytest suite
         run: python -m pytest tests/ -v
 

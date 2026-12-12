@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Iterable
-import numpy as np
+from collections.abc import Iterable
+from typing import Any, Callable
+
 from .. import _core
-from ._codec import encode_dist, encode_dist_pair, decode_state
+from ..utils.utils import _representational_complexity
+from ._codec import decode_state, encode_dist, encode_dist_pair
 from .shannon import mutual_information
 
 Atom = tuple[tuple[int, ...], ...]
@@ -57,7 +59,7 @@ def hmin_discrete_redundancy(
     """
     if joint_distribution[state] == 0:
         return 0
-    return min(sources[state][a] for a in atom)
+    return min(sources[state][tuple(sorted(set(a)))] for a in atom)
 
 
 def hsx_discrete_redundancy(
@@ -175,8 +177,10 @@ def ipm_discrete_redundancy(
     Returns
     -------
     float
-        Pointwise `I_pm` redundancy in bits.
+        Pointwise `I_pm` redundancy in bits, zero by convention off support.
     """
+    if joint_distribution[state] == 0:
+        return 0.0
     if single_target_flag is True:
         atom_inputs = tuple(tuple(inputs[x] for x in a) for a in atom)
         mn_inputs = hmin_discrete_redundancy(
@@ -185,7 +189,7 @@ def ipm_discrete_redundancy(
             sources=sources,
             joint_distribution=joint_distribution,
         )
-        h_target = sources[state][target]
+        h_target = sources[state][tuple(sorted(set(target)))]
         mn_joint = hmin_discrete_redundancy(
             atom=tuple(tuple(sorted(set(a + target))) for a in atom_inputs),
             state=state,
@@ -249,14 +253,16 @@ def isx_discrete_redundancy(
     Returns
     -------
     float
-        Pointwise `I_sx` redundancy in bits.
+        Pointwise `I_sx` redundancy in bits, zero by convention off support.
     """
+    if joint_distribution[state] == 0:
+        return 0.0
     if single_target_flag is True:
         atom_inputs = tuple(tuple(inputs[x] for x in a) for a in atom)
         sx_inputs = hsx_discrete_redundancy(
             atom=atom_inputs, state=state, joint_distribution=joint_distribution
         )
-        h_target = sources[state][target]
+        h_target = sources[state][tuple(sorted(set(target)))]
         sx_joint = hsx_discrete_redundancy(
             atom=tuple(tuple(sorted(set(a + target))) for a in atom_inputs),
             state=state,
@@ -432,11 +438,6 @@ def generalized_information_decomposition(
     avg : dict of Atom to float
         Mapping from each antichain atom to its expected partial divergence in bits.
     """
-    assert set(prior_distribution.keys()).issuperset(
-        set(posterior_distribution.keys())
-    ), (
-        "The support set of the prior must be a superset of the support set of the posterior."
-    )
     assert redundancy_function.lower() in {"hmin", "hsx"}
     sp, pp, sq, pq, dec = encode_dist_pair(posterior_distribution, prior_distribution)
     ptw, avg = _core.discrete.generalized_information_decomposition(
@@ -468,11 +469,7 @@ def representational_complexity(
     float
         Dimensionless representational complexity score.
     """
-    assert comparator in (min, max, np.min, np.max), "The comparator must be min or max"
-    rc = 0.0
-    for atom in avg.keys():
-        rc += avg[atom] * comparator([len(source) for source in atom])
-    return float(rc / sum(avg.values()))
+    return _representational_complexity(avg, comparator)
 
 
 def idep_partial_information_decomposition(

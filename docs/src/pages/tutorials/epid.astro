@@ -54,6 +54,11 @@ const cell2Out = `ePID pair (3 -> 5, I_dep): Syn=1.000, CMI=0.998, k=2`;
 
   <NotebookCell index={1} title="Parallel network-wide ePID across all p(p - 1) directed pairs" code={cell1Code} output={cell1Out} />
   <NotebookCell index={2} title="Single-pair ePID with I_dep and ACIB summary" code={cell2Code} output={cell2Out} />
+  <p>
+    Compression can increase or decrease conditional MI. Compare <code>cmi</code> with
+    <code>cmi_embedded</code> for each edge. The initial compression can already exceed
+    the tolerance used for subsequent merges.
+  </p>
 
   <h2>API lookup</h2>
   {entries.map((entry) => <ApiCard entry={entry} />)}

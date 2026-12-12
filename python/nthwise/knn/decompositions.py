@@ -6,6 +6,7 @@ from typing import Any, Callable, Iterable
 import numpy as np
 from numpy.typing import NDArray
 from .. import _core
+from ..utils.utils import _representational_complexity
 from .utils import _f64_2d
 
 Atom = tuple[tuple[int, ...], ...]
@@ -222,11 +223,7 @@ def representational_complexity(
     complexity : float
         Dimensionless representational complexity equal to the atom-weighted mean source cardinality.
     """
-    assert comparator in (min, max, np.min, np.max), "The comparator must be min or max"
-    rc = 0.0
-    for atom in avg.keys():
-        rc += avg[atom] * comparator([len(source) for source in atom])
-    return float(rc / sum(avg.values()))
+    return _representational_complexity(avg, comparator)
 
 
 def idep_partial_information_decomposition(
@@ -239,7 +236,10 @@ def idep_partial_information_decomposition(
     n_bins: int | None = None,
     seed: int = 0,
 ) -> dict[str, float]:
-    """Compute two-source I_dep Partial Information Decomposition in nats on data of shape (d, n_samples).
+    """Estimate two-source I_dep in nats on data of shape (d, n_samples).
+
+    The conditional-independence edge uses local donor resampling. The
+    pairwise maximum-entropy edge is calibrated from a quantile-binned law.
 
     Parameters
     ----------

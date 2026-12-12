@@ -16,10 +16,12 @@ Entropy, 26(12), 1050. https://doi.org/10.3390/e26121050
 
 from __future__ import annotations
 
+from operator import index
 from typing import Any, Iterable, Mapping, Sequence
 import numpy as np
 from numpy.typing import NDArray
 from .. import _core
+from ..utils.utils import _integer_lags
 from ..discrete.utils import encode_2d_array
 
 
@@ -54,7 +56,8 @@ def fit_decay_curve(
     """Fit a single information decay curve over 1D `lags` and `values` of shape `(n_lags,)`.
 
     Extracts integrated transient information (`impact`) and persistent floor
-    (`asymptotic`) in the same units as `values`.
+    (`asymptotic`). The floor has the units of the observations. The area
+    has those units times time. The discrete horizons sum unit time steps.
 
     Parameters
     ----------
@@ -68,6 +71,10 @@ def fit_decay_curve(
     horizon : str, default="infinite"
         Integration window for transient impact: `"infinite"` integrates over
         `[lags[0], inf)`, and `"finite"` integrates over `[lags[0], lags[-1]]`.
+        For van Elteren et al. (2024, Eqs. 2 and 3), use `"discrete_infinite"`
+        or `"discrete_finite"` for unit-step sums including both endpoints.
+        The numerical model estimates the floor from the last fifth of the
+        data and only supports consecutive lags for a finite discrete sum.
 
     Returns
     -------
@@ -104,7 +111,10 @@ def fit_information_decay(
         Decay model: `"double_exp"`, `"single_exp"`, `"numerical"`, or
         `"trapz"`.
     horizon : str, default="infinite"
-        Integration window for transient impact: `"infinite"` or `"finite"`.
+        Use `"infinite"` or `"finite"` for a continuous integral. For a
+        unit-step sum from the first lag select `"discrete_infinite"` or
+        `"discrete_finite"`. The finite sum includes the last lag. Numerical
+        sums require consecutive lags and a finite horizon.
 
     Returns
     -------
@@ -197,7 +207,7 @@ def exact_markov_information_decay(
     p_mat = _f64_2d(transition_matrix)
     st = _i64_2d(state_table)
     init = None if initial_dist is None else _f64_1d(initial_dist)
-    lag_list = list(range(30)) if lags is None else [int(l) for l in lags]
+    lag_list = list(range(30)) if lags is None else _integer_lags(lags)
     return _core.impact.exact_markov_information_decay(p_mat, st, init, lag_list, mode)
 
 
@@ -238,7 +248,10 @@ def exact_markov_information_impact(
         Decay model: `"double_exp"`, `"single_exp"`, `"numerical"`, or
         `"trapz"`.
     horizon : str, default="infinite"
-        Integration window for transient impact: `"infinite"` or `"finite"`.
+        Use `"infinite"` or `"finite"` for a continuous integral. For a
+        unit-step sum from the first lag select `"discrete_infinite"` or
+        `"discrete_finite"`. The finite sum includes the last lag. Numerical
+        sums require consecutive lags and a finite horizon.
     partition : Sequence[int] or NDArray[np.integer] or None, default=None
         Optional 1D integer macrostate labels of shape `(n_states,)`.
 
@@ -259,7 +272,7 @@ def exact_markov_information_impact(
     p_mat = _f64_2d(transition_matrix)
     st = _i64_2d(state_table)
     init = None if initial_dist is None else _f64_1d(initial_dist)
-    lag_list = list(range(30)) if lags is None else [int(l) for l in lags]
+    lag_list = list(range(30)) if lags is None else _integer_lags(lags)
     if partition is not None:
         return _core.impact.exact_markov_partitioned_information_impact(
             p_mat, st, _i64_1d(partition), init, lag_list, mode, model, horizon
@@ -307,7 +320,10 @@ def partitioned_information_impact(
         Decay model: `"double_exp"`, `"single_exp"`, `"numerical"`, or
         `"trapz"`.
     horizon : str, default="infinite"
-        Integration window for transient impact: `"infinite"` or `"finite"`.
+        Use `"infinite"` or `"finite"` for a continuous integral. For a
+        unit-step sum from the first lag select `"discrete_infinite"` or
+        `"discrete_finite"`. The finite sum includes the last lag. Numerical
+        sums require consecutive lags and a finite horizon.
     bias_correction : bool, default=False
         If `True`, subtracts the Miller-Madow finite-sample MI bias in bits
         within each partition.
@@ -330,7 +346,7 @@ def partitioned_information_impact(
         are in bits.
     """
     enc, _ = encode_2d_array(data)
-    lag_list = list(range(16)) if lags is None else [int(l) for l in lags]
+    lag_list = list(range(16)) if lags is None else _integer_lags(lags)
     return _core.impact.discrete_partitioned_information_impact(
         enc,
         _i64_1d(partition),
@@ -371,6 +387,8 @@ def mutual_information_decay(
         2D lagged mutual information array of shape `(n_lags, n_nodes)` in
         bits.
     """
+    if conditional.keys() != snapshots.keys():
+        raise ValueError("Conditional and snapshot keys must match.")
     keys = list(conditional.keys())
     cond_list = [_f64_3d(conditional[k]) for k in keys]
     probs = _f64_1d([float(snapshots[k]) for k in keys])
@@ -394,7 +412,7 @@ def pt_bayescount(
     support_count : float
         Bayesian estimate of the number of occupied states.
     """
-    return float(_core.impact.pt_bayescount(_f64_1d(probs), int(nt)))
+    return float(_core.impact.pt_bayescount(_f64_1d(probs), index(nt)))
 
 
 def panzeri_treves_decay_bias(
@@ -404,8 +422,9 @@ def panzeri_treves_decay_bias(
 ) -> NDArray[np.floating]:
     """Compute Panzeri-Treves finite-sample mutual information bias in bits for conditional tensors.
 
-    Matches `imi.utils.stats.panzeriTrevesCorrection` on 3D tensors of shape
-    `(n_lags, n_nodes, n_states)`.
+    Panzeri and Treves (1996, Eq. 6) use the total trial count in the
+    denominator. With balanced sampling this equals repeats times the number
+    of snapshots. The support of each conditional uses its own repeat count.
 
     Parameters
     ----------
@@ -424,7 +443,7 @@ def panzeri_treves_decay_bias(
         `(n_lags, n_nodes)` in bits.
     """
     cond_list = [_f64_3d(v) for v in conditional.values()]
-    return _core.impact.panzeri_treves_decay_bias(_f64_3d(px), cond_list, int(repeats))
+    return _core.impact.panzeri_treves_decay_bias(_f64_3d(px), cond_list, index(repeats))
 
 
 def hellinger_distance(
@@ -459,8 +478,12 @@ def causal_impact(
     """Compute interventional causal impact in bits or nats from `(n_lags, n_nodes, n_states)` tensors.
 
     Evaluates per-node and total KL divergence `D_KL(p_nudge || p_ctrl)` at
-    each lag and fits the total decay curve following van Elteren, Quax, and
-    Sloot (2022, Eq. 7).
+    each lag. Use `model="numerical", horizon="discrete_finite"` to sum
+    the observed divergences from the end of the intervention as in van
+    Elteren, Quax, and Sloot (2022, Eq. 7), truncated to the observed window.
+    The fitted discrete sum diverges if its floor is positive and the horizon
+    is infinite. Continuous horizons integrate the transient above the floor.
+    Positive nudged mass outside control support makes a finite fit impossible.
 
     Parameters
     ----------
@@ -476,7 +499,10 @@ def causal_impact(
         Decay model: `"double_exp"`, `"single_exp"`, `"numerical"`, or
         `"trapz"`.
     horizon : str, default="infinite"
-        Integration window for transient impact: `"infinite"` or `"finite"`.
+        Use `"infinite"` or `"finite"` for a continuous integral. For a
+        unit-step sum from the first lag select `"discrete_infinite"` or
+        `"discrete_finite"`. The finite sum includes the last lag. Numerical
+        sums require consecutive lags and a finite horizon.
     bits : bool, default=True
         If `True`, computes KL divergence in bits (`log2`). If `False`, uses
         nats (`ln`).
@@ -518,8 +544,9 @@ def information_impact_from_conditional(
     snapshots : Mapping[Any, float]
         Mapping from the same snapshot keys to snapshot probabilities.
     repeats : int or None, default=None
-        Optional number of simulation repeats per snapshot. When set, subtracts
-        Panzeri-Treves bias and clamps negative entries to zero before fitting.
+        Number of simulation repeats per positive-probability snapshot.
+        The correction assumes balanced sampling. It ignores zero-weight
+        snapshots and clips negative estimates to zero before fitting.
     lags : Sequence[float] or NDArray[np.floating] or None, default=None
         Optional 1D lag values of shape `(n_lags,)`. Defaults to
         `0.0, 1.0, ..., n_lags - 1`.
@@ -527,7 +554,10 @@ def information_impact_from_conditional(
         Decay model: `"double_exp"`, `"single_exp"`, `"numerical"`, or
         `"trapz"`.
     horizon : str, default="infinite"
-        Integration window for transient impact: `"infinite"` or `"finite"`.
+        Use `"infinite"` or `"finite"` for a continuous integral. For a
+        unit-step sum from the first lag select `"discrete_infinite"` or
+        `"discrete_finite"`. The finite sum includes the last lag. Numerical
+        sums require consecutive lags and a finite horizon.
 
     Returns
     -------
@@ -539,7 +569,8 @@ def information_impact_from_conditional(
     """
     px, mi = mutual_information_decay(conditional, snapshots)
     if repeats is not None:
-        bias = panzeri_treves_decay_bias(px, conditional, int(repeats))
+        observed = {k: v for k, v in conditional.items() if snapshots[k] > 0.0}
+        bias = panzeri_treves_decay_bias(px, observed, repeats)
         mi = np.maximum(mi - bias, 0.0)
     res = fit_information_decay(mi.T, lags=lags, model=model, horizon=horizon)
     res["px"] = px

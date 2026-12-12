@@ -3,103 +3,74 @@ use rayon::prelude::*;
 
 const LEAF_SIZE: usize = 16;
 
+/// Inputs are absolute coordinate differences. Scaling by the largest
+/// entry keeps the powers representable even when the norm is very large
+/// or very small. Avoid the extra pass for ordinary Euclidean distances.
+#[inline]
+fn lp_norm(values: impl Iterator<Item = f64> + Clone, p: f64) -> f64 {
+    if p == 1.0 {
+        return values.sum();
+    }
+    if p == 2.0 {
+        let squares: f64 = values.clone().map(|x| x * x).sum();
+        if squares.is_normal() {
+            return squares.sqrt();
+        }
+    }
+    let largest = values.clone().fold(0.0_f64, f64::max);
+    if p.is_infinite() || largest == 0.0 || !largest.is_finite() {
+        return largest;
+    }
+    let scaled = values.map(|x| x / largest);
+    if p == 2.0 {
+        largest * scaled.map(|x| x * x).sum::<f64>().sqrt()
+    } else {
+        largest * scaled.map(|x| x.powf(p)).sum::<f64>().powf(1.0 / p)
+    }
+}
+
+/// KSG-2 must measure each projected boundary with exactly the norm
+/// used by the search and the subsequent radius count.
+#[inline]
+pub(crate) fn lp_distance(a: &[f64], b: &[f64], p: f64) -> f64 {
+    Metric::Lp(p).distance(a, b)
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Metric {
-    Chebyshev,
-    Euclidean,
-    Manhattan,
-    Minkowski(f64),
+    Lp(f64),
+    // KSG joint distance is the maximum of the marginal distances.
+    // The two offsets delimit up to three consecutive coordinate groups.
+    Product { p: f64, first: usize, second: usize },
 }
 
 impl Metric {
-    fn from_p(p: f64) -> Self {
+    fn product(p: f64, first: usize, second: usize) -> Self {
         if p.is_infinite() {
-            Metric::Chebyshev
-        } else if (p - 2.0).abs() < 1e-12 {
-            Metric::Euclidean
-        } else if (p - 1.0).abs() < 1e-12 {
-            Metric::Manhattan
+            Metric::Lp(p)
         } else {
-            Metric::Minkowski(p)
+            Metric::Product { p, first, second }
         }
     }
 
-    /// Raw distance for internal priority queue comparison (squared for Euclidean).
+    /// Use the same norm for point distances and the nearest and farthest
+    /// corners of bounding boxes. The caller supplies absolute differences.
     #[inline]
-    fn raw_dist(self, a: &[f64], b: &[f64]) -> f64 {
+    fn norm(self, dim: usize, diff: impl Fn(usize) -> f64) -> f64 {
         match self {
-            Metric::Chebyshev => {
-                let mut m = 0.0_f64;
-                for i in 0..a.len() {
-                    let d = (a[i] - b[i]).abs();
-                    if d > m {
-                        m = d;
-                    }
-                }
-                m
-            }
-            Metric::Euclidean => {
-                let mut s = 0.0_f64;
-                for i in 0..a.len() {
-                    let d = a[i] - b[i];
-                    s += d * d;
-                }
-                s
-            }
-            Metric::Manhattan => {
-                let mut s = 0.0_f64;
-                for i in 0..a.len() {
-                    s += (a[i] - b[i]).abs();
-                }
-                s
-            }
-            Metric::Minkowski(p) => {
-                let mut s = 0.0_f64;
-                for i in 0..a.len() {
-                    s += (a[i] - b[i]).abs().powf(p);
-                }
-                s
+            Metric::Lp(p) => lp_norm((0..dim).map(&diff), p),
+            Metric::Product { p, first, second } => {
+                let dist = |i, j| lp_norm((i..j).map(&diff), p);
+                dist(0, first)
+                    .max(dist(first, second))
+                    .max(dist(second, dim))
             }
         }
     }
 
     #[inline]
-    fn to_real_dist(self, raw: f64) -> f64 {
-        match self {
-            Metric::Chebyshev | Metric::Manhattan => raw,
-            Metric::Euclidean => raw.sqrt(),
-            Metric::Minkowski(p) => raw.powf(1.0 / p),
-        }
-    }
-
-    #[inline]
-    fn to_raw_radius(self, r: f64) -> f64 {
-        if r < 0.0 {
-            return -1.0;
-        }
-        match self {
-            Metric::Chebyshev | Metric::Manhattan => r,
-            Metric::Euclidean => r * r,
-            Metric::Minkowski(p) => r.powf(p),
-        }
-    }
-
-    #[inline]
-    fn axis_raw(self, diff: f64) -> f64 {
-        let a = diff.abs();
-        match self {
-            Metric::Chebyshev | Metric::Manhattan => a,
-            Metric::Euclidean => a * a,
-            Metric::Minkowski(p) => a.powf(p),
-        }
-    }
-
-    #[inline]
-    fn combine_raw(self, current: f64, delta: f64) -> f64 {
-        match self {
-            Metric::Chebyshev => current.max(delta),
-            Metric::Euclidean | Metric::Manhattan | Metric::Minkowski(_) => current + delta,
-        }
+    fn distance(self, a: &[f64], b: &[f64]) -> f64 {
+        self.norm(a.len(), |i| (a[i] - b[i]).abs())
     }
 }
 
@@ -168,7 +139,9 @@ impl KdTree {
             nodes.push(Node::Leaf { start: 0, end: 0 });
             0
         } else {
-            Self::build_recursive(&pts, dim, &mut idx, 0, n_points, bbox_min, bbox_max, &mut nodes)
+            Self::build_recursive(
+                &pts, dim, &mut idx, 0, n_points, bbox_min, bbox_max, &mut nodes,
+            )
         };
 
         // Reorder coordinates into tree order for cache-friendly leaf scans
@@ -225,7 +198,7 @@ impl KdTree {
         }
 
         // Sliding midpoint split
-        let mut split_val = 0.5 * (bbox_min[split_dim] + bbox_max[split_dim]);
+        let mut split_val = bbox_min[split_dim].midpoint(bbox_max[split_dim]);
         let mut left_i = start;
         let mut right_i = end;
         while left_i < right_i {
@@ -317,46 +290,40 @@ impl KdTree {
     }
 
     #[inline]
-    fn bbox_min_raw_dist(q: &[f64], bmin: &[f64], bmax: &[f64], metric: Metric) -> f64 {
-        let mut acc = 0.0_f64;
-        for d in 0..q.len() {
+    fn bbox_min_dist(q: &[f64], bmin: &[f64], bmax: &[f64], metric: Metric) -> f64 {
+        metric.norm(q.len(), |d| {
             let v = q[d];
-            let diff = if v < bmin[d] {
+            if v < bmin[d] {
                 bmin[d] - v
             } else if v > bmax[d] {
                 v - bmax[d]
             } else {
                 0.0
-            };
-            if diff > 0.0 {
-                acc = metric.combine_raw(acc, metric.axis_raw(diff));
             }
-        }
-        acc
+        })
     }
 
     #[inline]
-    fn bbox_max_raw_dist(q: &[f64], bmin: &[f64], bmax: &[f64], metric: Metric) -> f64 {
-        let mut acc = 0.0_f64;
-        for d in 0..q.len() {
-            let v = q[d];
-            let diff = (v - bmin[d]).abs().max((v - bmax[d]).abs());
-            acc = metric.combine_raw(acc, metric.axis_raw(diff));
-        }
-        acc
+    fn bbox_max_dist(q: &[f64], bmin: &[f64], bmax: &[f64], metric: Metric) -> f64 {
+        metric.norm(q.len(), |d| {
+            (q[d] - bmin[d]).abs().max((q[d] - bmax[d]).abs())
+        })
     }
 
     /// Query the `k` nearest neighbors of a single point `q` under Minkowski `p`-norm.
     /// Returns sorted `(distances, orig_indices)` of length `k`.
     pub fn query_one_knn(&self, q: &[f64], k: usize, p: f64) -> (Vec<f64>, Vec<usize>) {
-        let metric = Metric::from_p(p);
+        self.query_one_metric(q, k, Metric::Lp(p))
+    }
+
+    fn query_one_metric(&self, q: &[f64], k: usize, metric: Metric) -> (Vec<f64>, Vec<usize>) {
         let k_eff = k.min(self.n_points);
-        // Keep a small sorted buffer of (raw_dist, orig_idx), size <= k_eff.
+        // Keep a small sorted buffer of (distance, orig_idx), size <= k_eff.
         // For typical k (1..32), a tiny sorted Vec beats BinaryHeap due to zero indirection.
         let mut best: Vec<(f64, usize)> = Vec::with_capacity(k_eff + 1);
         self.knn_search(self.root, q, k_eff, metric, &mut best);
 
-        let dists: Vec<f64> = best.iter().map(|&(rd, _)| metric.to_real_dist(rd)).collect();
+        let dists: Vec<f64> = best.iter().map(|&(rd, _)| rd).collect();
         let idxs: Vec<usize> = best.iter().map(|&(_, i)| i).collect();
         (dists, idxs)
     }
@@ -374,7 +341,7 @@ impl KdTree {
                 let dim = self.dim;
                 for pos in *start..*end {
                     let pt = &self.coords[pos * dim..(pos + 1) * dim];
-                    let rd = metric.raw_dist(q, pt);
+                    let rd = metric.distance(q, pt);
                     let orig = self.orig_indices[pos];
                     if best.len() < k {
                         let insert_at = best
@@ -406,7 +373,7 @@ impl KdTree {
                 bbox_max,
             } => {
                 if best.len() == k && k > 0 {
-                    let min_d = Self::bbox_min_raw_dist(q, bbox_min, bbox_max, metric);
+                    let min_d = Self::bbox_min_dist(q, bbox_min, bbox_max, metric);
                     if min_d > best[k - 1].0 {
                         return;
                     }
@@ -417,8 +384,8 @@ impl KdTree {
                     (*right, *left)
                 };
                 self.knn_search(near, q, k, metric, best);
-                let plane_raw = metric.axis_raw(q[*split_dim] - *split_val);
-                if best.len() < k || (k > 0 && plane_raw <= best[k - 1].0) {
+                let plane_dist = (q[*split_dim] - *split_val).abs();
+                if best.len() < k || (k > 0 && plane_dist <= best[k - 1].0) {
                     self.knn_search(far, q, k, metric, best);
                 }
             }
@@ -432,6 +399,26 @@ impl KdTree {
         k: usize,
         p: f64,
     ) -> (Array2<f64>, Array2<usize>) {
+        self.query_batch_metric(queries, k, Metric::Lp(p))
+    }
+
+    pub(crate) fn query_product_knn(
+        &self,
+        queries: &ArrayView2<f64>,
+        k: usize,
+        p: f64,
+        first: usize,
+        second: usize,
+    ) -> (Array2<f64>, Array2<usize>) {
+        self.query_batch_metric(queries, k, Metric::product(p, first, second))
+    }
+
+    fn query_batch_metric(
+        &self,
+        queries: &ArrayView2<f64>,
+        k: usize,
+        metric: Metric,
+    ) -> (Array2<f64>, Array2<usize>) {
         let (dim, n_q) = queries.dim();
         let results: Vec<(Vec<f64>, Vec<usize>)> = (0..n_q)
             .into_par_iter()
@@ -440,7 +427,7 @@ impl KdTree {
                 for d in 0..dim {
                     q[d] = queries[[d, i]];
                 }
-                self.query_one_knn(&q, k, p)
+                self.query_one_metric(&q, k, metric)
             })
             .collect();
 
@@ -455,18 +442,24 @@ impl KdTree {
         (dists, idxs)
     }
 
-    /// Count how many points in the tree fall within distance <= raw_r of `q`.
-    fn count_ball_node(&self, node_idx: usize, q: &[f64], raw_r: f64, metric: Metric) -> usize {
-        if raw_r.is_nan() || q.iter().any(|x| x.is_nan()) {
-            return 0;
-        }
+    /// Compare the distance itself on open KSG-1 balls and closed
+    /// KSG-2 and sample-entropy balls. Re-exponentiating the radius
+    /// can move boundary points to the wrong side of the test.
+    fn count_ball_node<const STRICT: bool>(
+        &self,
+        node_idx: usize,
+        q: &[f64],
+        radius: f64,
+        metric: Metric,
+    ) -> usize {
+        let inside = |d: f64| if STRICT { d < radius } else { d <= radius };
         match &self.nodes[node_idx] {
             Node::Leaf { start, end } => {
                 let dim = self.dim;
                 let mut cnt = 0;
                 for pos in *start..*end {
                     let pt = &self.coords[pos * dim..(pos + 1) * dim];
-                    if metric.raw_dist(q, pt) <= raw_r {
+                    if inside(metric.distance(q, pt)) {
                         cnt += 1;
                     }
                 }
@@ -479,16 +472,16 @@ impl KdTree {
                 bbox_max,
                 ..
             } => {
-                let min_d = Self::bbox_min_raw_dist(q, bbox_min, bbox_max, metric);
-                if min_d > raw_r {
+                let min_d = Self::bbox_min_dist(q, bbox_min, bbox_max, metric);
+                if !inside(min_d) {
                     return 0;
                 }
-                let max_d = Self::bbox_max_raw_dist(q, bbox_min, bbox_max, metric);
-                if max_d <= raw_r {
+                let max_d = Self::bbox_max_dist(q, bbox_min, bbox_max, metric);
+                if inside(max_d) {
                     return self.subtree_size(node_idx);
                 }
-                self.count_ball_node(*left, q, raw_r, metric)
-                    + self.count_ball_node(*right, q, raw_r, metric)
+                self.count_ball_node::<STRICT>(*left, q, radius, metric)
+                    + self.count_ball_node::<STRICT>(*right, q, radius, metric)
             }
         }
     }
@@ -512,21 +505,43 @@ impl KdTree {
         exclude_self: bool,
         p: f64,
     ) -> Vec<usize> {
+        self.count_product_radii(queries, eps, strict, exclude_self, p, queries.nrows())
+    }
+
+    pub(crate) fn count_product_radii(
+        &self,
+        queries: &ArrayView2<f64>,
+        eps: &[f64],
+        strict: bool,
+        exclude_self: bool,
+        p: f64,
+        first: usize,
+    ) -> Vec<usize> {
         let (dim, n_q) = queries.dim();
-        let metric = Metric::from_p(p);
+        let metric = if first == dim {
+            Metric::Lp(p)
+        } else {
+            Metric::product(p, first, dim)
+        };
         (0..n_q)
             .into_par_iter()
             .map(|i| {
-                let r = if strict { eps[i].next_down() } else { eps[i] };
-                if r < 0.0 {
+                let r = eps[i];
+                if r.is_nan() || r < 0.0 || (strict && r == 0.0) {
                     return 0;
                 }
-                let raw_r = metric.to_raw_radius(r);
                 let mut q = vec![0.0; dim];
                 for d in 0..dim {
                     q[d] = queries[[d, i]];
                 }
-                let cnt = self.count_ball_node(self.root, &q, raw_r, metric);
+                if q.iter().any(|x| x.is_nan()) {
+                    return 0;
+                }
+                let cnt = if strict {
+                    self.count_ball_node::<true>(self.root, &q, r, metric)
+                } else {
+                    self.count_ball_node::<false>(self.root, &q, r, metric)
+                };
                 if exclude_self {
                     cnt.saturating_sub(1)
                 } else {
@@ -537,18 +552,26 @@ impl KdTree {
     }
 
     /// Count total pairs `(i, j)` with `dist(query_tree[i], self[j]) <= r` under Minkowski `p`.
-    pub fn count_neighbors_from_rows(&self, query_rows: &[f64], n_queries: usize, r: f64, p: f64) -> u64 {
-        if r < 0.0 || n_queries == 0 || self.n_points == 0 {
+    pub fn count_neighbors_from_rows(
+        &self,
+        query_rows: &[f64],
+        n_queries: usize,
+        r: f64,
+        p: f64,
+    ) -> u64 {
+        if r.is_nan() || r < 0.0 || n_queries == 0 || self.n_points == 0 {
             return 0;
         }
         let dim = self.dim;
-        let metric = Metric::from_p(p);
-        let raw_r = metric.to_raw_radius(r);
+        let metric = Metric::Lp(p);
         (0..n_queries)
             .into_par_iter()
             .map(|i| {
                 let q = &query_rows[i * dim..(i + 1) * dim];
-                self.count_ball_node(self.root, q, raw_r, metric) as u64
+                if q.iter().any(|x| x.is_nan()) {
+                    return 0;
+                }
+                self.count_ball_node::<false>(self.root, q, r, metric) as u64
             })
             .sum()
     }
@@ -557,6 +580,27 @@ impl KdTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_and_ksg_radius_boundaries() {
+        let data = ndarray::array![[0.0, 1.0], [0.0, 1.0], [0.0, 1.0]];
+        let tree = KdTree::from_cols(&data.view());
+        // Squaring sqrt(3) rounds down. A closed ball must still include
+        // the neighbor at exactly the distance reported by the tree.
+        let r = 3.0_f64.sqrt();
+        let (distances, _) = tree.query_batch_knn(&data.view(), 2, 2.0);
+        assert_eq!(distances[[0, 1]], r);
+        let count = |strict| tree.count_within_radii(&data.view(), &[r, r], strict, true, 2.0);
+        assert_eq!(count(true), [0, 0]);
+        assert_eq!(count(false), [1, 1]);
+        assert_eq!(tree.count_neighbors_from_rows(&[0.0; 3], 1, r, 2.0), 2);
+        for scale in [1e-180, 1.0, 1e180] {
+            for p in [1.5, 2.0, 6.0, 2000.0] {
+                let distance = lp_distance(&[0.0; 3], &[scale; 3], p);
+                assert!((distance / scale - 3.0_f64.powf(1.0 / p)).abs() < 1e-14);
+            }
+        }
+    }
 
     #[test]
     fn test_kdtree_exact_knn_and_counts() {

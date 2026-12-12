@@ -8,6 +8,37 @@ pub const TWO_PI: f64 = 2.0 * PI;
 pub const INV_LN_2: f64 = std::f64::consts::LOG2_E;
 pub const LOG_2: f64 = LN_2;
 
+/// Local log ratio and the nonnegative KL summand p log(p/q) - p + q,
+/// both in nats. The linear terms sum to zero over two probability laws.
+/// A zero posterior weight contributes q and has no local score.
+pub(crate) fn kl_cell(p: f64, q: f64) -> (f64, f64) {
+    if p == 0.0 {
+        return (0.0, q);
+    }
+    let diff = p - q;
+    if diff.abs() <= 0.5 * q {
+        let x = diff / q;
+        let lr = x.ln_1p();
+        let term = if x.abs() < 1e-3 {
+            // (1+x) log(1+x) - x, through x^6.
+            q * x * x * (0.5 + x * (-1.0 / 6.0 + x * (1.0 / 12.0 + x * (-0.05 + x / 30.0))))
+        } else {
+            p.mul_add(lr, -diff)
+        };
+        (lr, term)
+    } else {
+        // Use the ratio directly for well-separated masses when representable.
+        // Subtracting two large logs can lose even an exact ratio of two.
+        let ratio = p / q;
+        let lr = if ratio.is_normal() {
+            ratio.ln()
+        } else {
+            p.ln() - q.ln()
+        };
+        (lr, p.mul_add(lr, -diff))
+    }
+}
+
 /// High-precision digamma function psi(x) = d/dx ln(Gamma(x)), accurate to ~1e-15.
 pub fn digamma(mut x: f64) -> f64 {
     if !x.is_finite() {
@@ -355,7 +386,7 @@ pub fn invert_lower_triangular(l: &ArrayView2<f64>) -> Result<Array2<f64>, Strin
     let mut inv = Array2::<f64>::zeros((n, n));
     for i in 0..n {
         let diag = l[[i, i]];
-        if diag.abs() < 1e-15 {
+        if diag == 0.0 || !diag.is_finite() {
             return Err("Singular triangular matrix".into());
         }
         inv[[i, i]] = 1.0 / diag;
@@ -478,7 +509,7 @@ pub fn solve_vec(a: &ArrayView2<f64>, b: &ArrayView1<f64>) -> Result<Array1<f64>
     let mut x = Array1::<f64>::zeros(n);
     for i in (0..n).rev() {
         let diag = lu[[i, i]];
-        if diag.abs() < 1e-15 {
+        if diag == 0.0 || !diag.is_finite() {
             return Err("Singular matrix in linear solve".into());
         }
         let mut sum = y[i];
@@ -508,7 +539,7 @@ pub fn solve_mat(a: &ArrayView2<f64>, b: &ArrayView2<f64>) -> Result<Array2<f64>
         }
         for i in (0..n).rev() {
             let diag = lu[[i, i]];
-            if diag.abs() < 1e-15 {
+            if diag == 0.0 || !diag.is_finite() {
                 return Err("Singular matrix in matrix solve".into());
             }
             let mut sum = y[i];
@@ -543,6 +574,7 @@ pub fn jacobi_symmetric_eigen(a: &ArrayView2<f64>) -> (Vec<f64>, Array2<f64>) {
         return (vals, v);
     }
 
+    let tol = f64::EPSILON * d.iter().map(|x| x.abs()).fold(0.0, f64::max);
     let max_sweeps = 100;
     for _ in 0..max_sweeps {
         let mut max_off = 0.0;
@@ -554,13 +586,13 @@ pub fn jacobi_symmetric_eigen(a: &ArrayView2<f64>) -> (Vec<f64>, Array2<f64>) {
                 }
             }
         }
-        if max_off < 1e-15 {
+        if max_off <= tol {
             break;
         }
         for p in 0..n {
             for q in (p + 1)..n {
                 let apq = d[[p, q]];
-                if apq.abs() < 1e-16 {
+                if apq.abs() <= tol {
                     continue;
                 }
                 let app = d[[p, p]];
@@ -615,18 +647,16 @@ pub fn multivariate_normal_logpdf(
     if cov.nrows() != k || cov.ncols() != k || mean.len() != k {
         return Err("Dimension mismatch in multivariate_normal_logpdf".into());
     }
+    if !finite_symmetric(cov) {
+        return Err("Gaussian covariance must be finite and symmetric".into());
+    }
 
     // Fast path: Cholesky for non-singular SPD covariance
     if let Ok(l) = cholesky_lower(cov) {
         let mut logdet = 0.0;
         let mut well_conditioned = true;
-        let mut max_diag = 0.0_f64;
         for i in 0..k {
-            max_diag = max_diag.max(l[[i, i]]);
-        }
-        let diag_tol = max_diag * 1e-12;
-        for i in 0..k {
-            if l[[i, i]] <= diag_tol {
+            if l[[i, i]] <= cov[[i, i]].sqrt() * 1e-12 {
                 well_conditioned = false;
                 break;
             }
@@ -661,7 +691,10 @@ pub fn multivariate_normal_logpdf(
     // Pseudoinverse path via Jacobi symmetric eigendecomposition (matches scipy _PSD)
     let (evals, evecs) = jacobi_symmetric_eigen(cov);
     let max_ev = evals.iter().cloned().fold(0.0_f64, f64::max);
-    let eps = 1e6 * f64::EPSILON * max_ev.max(1e-30);
+    let eps = 1e6 * f64::EPSILON * max_ev;
+    if evals.iter().any(|&v| v < -eps) {
+        return Err("Gaussian covariance must be positive semidefinite".into());
+    }
     let kept: Vec<(usize, f64)> = evals
         .iter()
         .enumerate()
@@ -682,9 +715,33 @@ pub fn multivariate_normal_logpdf(
             }
             maha += (proj * proj) / ev;
         }
-        out[t] = const_term - 0.5 * maha;
+        // A degenerate Gaussian has zero density outside its affine support.
+        let off_support = evals.iter().enumerate().any(|(col, &ev)| {
+            if ev > eps {
+                return false;
+            }
+            let proj: f64 = (0..k)
+                .map(|i| (x[[i, t]] - mean[i]) * evecs[[i, col]])
+                .sum();
+            proj.abs() > 1e-8 * max_ev.sqrt()
+        });
+        out[t] = if off_support {
+            f64::NEG_INFINITY
+        } else {
+            const_term - 0.5 * maha
+        };
     }
     Ok(out)
+}
+
+pub(crate) fn finite_symmetric(a: &ArrayView2<f64>) -> bool {
+    let n = a.nrows();
+    a.ncols() == n && a.iter().all(|v| v.is_finite()) && (0..n).all(|i| {
+        (0..i).all(|j| {
+            let scale = a[[i, i]].abs().sqrt() * a[[j, j]].abs().sqrt();
+            (a[[i, j]] - a[[j, i]]).abs() <= 1e-10 * scale
+        })
+    })
 }
 
 /// Complex LU with partial pivoting returning `(sign_unit_complex, log_abs_det)`.
@@ -839,6 +896,17 @@ pub fn powerset_nonempty<T: Copy>(items: &[T]) -> Vec<Vec<T>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kl_cell_keeps_ratios_and_quadratic_terms() {
+        assert_eq!(kl_cell(0.0, 0.25), (0.0, 0.25));
+        assert_eq!(kl_cell(0.25, 0.125).0, LOG_2);
+        assert_eq!(kl_cell(1.0, f64::from_bits(1)).0, -f64::from_bits(1).ln());
+        let x = 2.0_f64.powi(-40);
+        let (lr, shifted) = kl_cell((1.0 + x) / 2.0, 0.5);
+        assert_eq!(lr, x.ln_1p());
+        assert!((shifted / (x * x / 4.0) - 1.0).abs() < 1e-12);
+    }
 
     #[test]
     fn test_digamma_known_values() {

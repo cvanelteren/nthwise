@@ -23,7 +23,7 @@ O-info (Giant Bit): +1.0000 bits`;
 
 const cell2Code = `and_dist = {(0, 0, 0): 0.25, (0, 1, 0): 0.25, (1, 0, 0): 0.25, (1, 1, 1): 0.25}
 
-# Exact Williams-Beer I_min PID and James-Emenheiser-Crutchfield I_dep PID
+# Williams-Beer I_min PID and James-Emenheiser-Crutchfield I_dep PID
 _, pid_imin = nw.discrete.partial_information_decomposition(
     (0, 1), (2,), and_dist, redundancy_function="imin"
 )
@@ -36,11 +36,11 @@ print("AND PID (I_dep):", {k: round(v, 4) for k, v in pid_idep.items()})`;
 const cell2Out = `AND PID (I_min): {((0,),): 0.0, ((0,), (1,)): 0.3113, ((0, 1),): 0.5, ((1,),): 0.0}
 AND PID (I_dep): {'unq0': 0.2296, 'unq1': 0.2296, 'red': 0.0817, 'syn': 0.2704}`;
 
-const cell3Code = `# Schneidman k-th order connected information in Rust IPF
+const cell3Code = `# Pairwise constraints determine the AND distribution
 ci_and = nw.discrete.connected_information(and_dist)
 print("AND Connected Info:", [round(x, 4) for x in ci_and])`;
 
-const cell3Out = `AND Connected Info: [0.8093, 0.002]`;
+const cell3Out = `AND Connected Info: [0.8113, 0.0]`;
 ---
 
 <Layout title="Discrete distributions and PID" showSidebar={true} currentPath="/tutorials/discrete">
@@ -48,18 +48,23 @@ const cell3Out = `AND Connected Info: [0.8093, 0.002]`;
   <h1>Discrete distributions and PID</h1>
   <p class="lead">
     Exact Shannon measures, higher-order summaries, antichain lattice decompositions (PID, PED, GID,
-    PhiID, and I_dep), IPF connected information, and Lempel-Ziv rates for discrete variables.
+    PhiID, and I_dep), connected information, and Lempel-Ziv rates for discrete variables.
   </p>
 
   <div class="note-box">
     <strong>Convention:</strong> Pass a joint distribution as a Python dict that maps state tuples
-    (x0, x1, ..., xd) to probabilities. Functions return values in bits (base-2 logarithm), usually
-    as a pair (pointwise_dict, average_float).
+    (x0, x1, ..., xd) to probabilities. These functions use bits, usually returning a pair
+    (pointwise_dict, average_float). The sample estimators in <code>nthwise.discrete.estimators</code>
+    use nats for entropy and information.
   </div>
 
   <NotebookCell index={1} title="Synergy and redundancy with O-information" code={cell1Code} output={cell1Out} />
   <NotebookCell index={2} title="Partial information decomposition with I_min and I_dep" code={cell2Code} output={cell2Out} />
-  <NotebookCell index={3} title="Connected information with Rust IPF" code={cell3Code} output={cell3Out} />
+  <NotebookCell index={3} title="Connected information for the AND gate" code={cell3Code} output={cell3Out} />
+  <p>
+    The pairwise marginals determine the joint law of this gate. Third-order connected
+    information is zero even though both PID definitions give positive synergy.
+  </p>
 
   <h2>API lookup</h2>
   {entries.map((entry) => <ApiCard entry={entry} />)}

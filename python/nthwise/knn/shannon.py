@@ -70,7 +70,8 @@ def conditional_entropy(
     data : NDArray[np.floating]
         Continuous data array of shape ``(d, n_samples)``.
     p : float, default=np.inf
-        Minkowski p-norm for neighbor distances. Defaults to Chebyshev distance.
+        Minkowski norm within each variable group. Joint distances take the
+        maximum of group distances. Defaults to Chebyshev distance.
 
     Returns
     -------
@@ -107,7 +108,8 @@ def mutual_information(
     algorithm : int, default=1
         KSG estimator variant: ``1`` for KSG-1 (shared radius) or ``2`` for KSG-2 (separate radii).
     p : float, default=np.inf
-        Minkowski p-norm for neighbor distances. Defaults to Chebyshev distance.
+        Minkowski norm within each variable group. Joint distances take the
+        maximum of group distances. Defaults to Chebyshev distance.
 
     Returns
     -------
@@ -116,7 +118,6 @@ def mutual_information(
     avg : float
         Mean mutual information between ``X`` and ``Y`` in nats.
     """
-    assert algorithm in {1, 2}, "Algorithm must be 1 or 2."
     return _core.knn.mutual_information(
         list(idxs_x), list(idxs_y), int(k), _f64_2d(data), int(algorithm), float(p)
     )
@@ -142,7 +143,8 @@ def mutual_information_1(
     data : NDArray[np.floating]
         Continuous data array of shape ``(d, n_samples)``.
     p : float, default=np.inf
-        Minkowski p-norm for marginal radius counts. Defaults to Chebyshev distance.
+        Minkowski norm within each variable group. Joint distances take the
+        maximum of group distances. Defaults to Chebyshev distance.
 
     Returns
     -------
@@ -176,7 +178,8 @@ def mutual_information_2(
     data : NDArray[np.floating]
         Continuous data array of shape ``(d, n_samples)``.
     p : float, default=np.inf
-        Minkowski p-norm for joint and marginal distances. Defaults to Chebyshev distance.
+        Minkowski norm within each variable group. Joint distances take the
+        maximum of group distances. Defaults to Chebyshev distance.
 
     Returns
     -------
@@ -213,7 +216,8 @@ def conditional_mutual_information(
     data : NDArray[np.floating]
         Continuous data array of shape ``(d, n_samples)``.
     p : float, default=np.inf
-        Minkowski p-norm for neighbor distances. Defaults to Chebyshev distance.
+        Minkowski norm within each variable group. Joint distances take the
+        maximum of group distances. Defaults to Chebyshev distance.
 
     Returns
     -------

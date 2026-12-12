@@ -30,8 +30,7 @@ def total_correlation(
         Unified indices of variables to include. Defaults to all `n_d + n_c`
         variables.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -71,8 +70,7 @@ def dual_total_correlation(
         Unified indices of variables to include (`0..n_d-1` discrete,
         `n_d..n_d+n_c-1` continuous). Defaults to all variables.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -112,8 +110,7 @@ def s_information(
         Unified indices of variables to include (`0..n_d-1` discrete,
         `n_d..n_d+n_c-1` continuous). Defaults to all variables.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -156,8 +153,7 @@ def o_information(
         Unified indices of variables to include (`0..n_d-1` discrete,
         `n_d..n_d+n_c-1` continuous). Defaults to all variables.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -197,8 +193,7 @@ def description_complexity(
         Unified indices of variables to include (`0..n_d-1` discrete,
         `n_d..n_d+n_c-1` continuous). Defaults to all variables.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -238,8 +233,7 @@ def co_information(
         Unified indices of variables to include (`0..n_d-1` discrete,
         `n_d..n_d+n_c-1` continuous). Defaults to all variables.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -284,8 +278,7 @@ def tse_complexity(
         Unified indices of variables to include (`0..n_d-1` discrete,
         `n_d..n_d+n_c-1` continuous). Defaults to all variables.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
     seed : int, default=0
@@ -337,8 +330,7 @@ def connected_information(
     maximum_order : int or None, default=None
         Highest interaction order in `2..len(idxs)`. Defaults to `len(idxs)`.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
     n_bins : int or None, default=None

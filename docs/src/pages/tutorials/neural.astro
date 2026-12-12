@@ -34,15 +34,15 @@ X3 = rng.multivariate_normal(np.zeros(3), cov3, size=3000)
 _, oi_nn = nw.neural.o_information((0, 1, 2), X3, flow_kwargs=flow_kw, train_kwargs=train_kw)
 print(f"Neural O-info: {oi_nn:.4f} nats (analytic: {nw.gaussian.o_information(cov3):.4f})")`;
 
-const cell2Out = `Neural O-info: 0.1345 nats (analytic: 0.1373)`;
+const cell2Out = `Neural O-info: 0.1359 nats (analytic: 0.1373)`;
 ---
 
 <Layout title="Normalizing flows" showSidebar={true} currentPath="/tutorials/neural">
   <p class="page-meta">Continuous estimation and normalizing flows, nthwise.neural, <span>nats</span></p>
   <h1>Normalizing flows</h1>
   <p class="lead">
-    Masked affine autoregressive normalizing flows (MADE) implemented directly in Rust with analytical
-    reverse-mode gradients and AdamW. This backend runs without PyTorch or JAX.
+    The Rust implementation alternates smooth monotone transforms with masked autoregressive
+    layers and trains with reverse-mode gradients and AdamW. This backend runs without PyTorch or JAX.
   </p>
 
   <div class="note-box">

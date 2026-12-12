@@ -64,7 +64,13 @@ Exact Markov asymptotic:                  [0. 0.]`;
   </div>
 
   <NotebookCell index={1} title="Initiator (+1) and stabilizer (-1) roles from time series" code={cell1Code} output={cell1Out} />
+  <p>
+    These examples integrate the fitted decay from the first lag to infinity. To sum the
+    decay at integer lags, use <code>horizon="discrete_infinite"</code> or
+    <code>horizon="discrete_finite"</code>. The finite sum includes the last lag.
+  </p>
   <NotebookCell index={2} title="Exact Markov propagation on a directed driver-follower chain" code={cell2Code} output={cell2Out} />
+  <p>The transition matrix gives exact lagged MI curves. The reported impact and plateau are fitted to those curves.</p>
 
   <h2>API lookup</h2>
   {entries.map((entry) => <ApiCard entry={entry} />)}

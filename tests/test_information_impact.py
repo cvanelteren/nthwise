@@ -69,17 +69,18 @@ def _ref_pt_bayescount(pr: np.ndarray, nt: int) -> float:
 
 
 def _ref_panzeri_treves_bias(px: np.ndarray, cpx: dict, repeats: int) -> np.ndarray:
-    """Exact mirror of imi/utils/stats.py::panzeriTrevesCorrection."""
+    """Eq. (6) with per-snapshot repeats and total marginal trial count."""
+    n_trials = repeats * len(cpx)
     rs = np.zeros(px.shape[:-1], dtype=np.float64)
     for value in cpx.values():
         for zdx, delta_info in enumerate(value):
             for jdx, node_info in enumerate(delta_info):
                 rs[zdx, jdx] += _ref_pt_bayescount(node_info, repeats) - 1.0
     r_marg = np.array(
-        [[_ref_pt_bayescount(j, repeats) - 1.0 for j in i] for i in px],
+        [[_ref_pt_bayescount(j, n_trials) - 1.0 for j in i] for i in px],
         dtype=np.float64,
     )
-    return (rs - r_marg) / (2.0 * repeats * np.log(2.0))
+    return (rs - r_marg) / (2.0 * n_trials * np.log(2.0))
 
 
 def _binary_entropy_bits(p: float) -> float:
@@ -307,7 +308,11 @@ def test_discrete_information_impact_markov_chain():
 
     # With bias_correction=True
     res_bc = jt.discrete.information_impact(data, lags=lags, bias_correction=True)
-    assert np.all(res_bc["mi_curves"] <= res["mi_curves"] + 1e-12)
+    # Lag zero has structural zeros. The MI correction equals the positive
+    # Miller-Madow correction for a binary entropy. Later lags have full support.
+    expected = 1.0 / (2 * n_samples * np.log(2))
+    np.testing.assert_allclose(res_bc["mi_curves"][:, 0] - res["mi_curves"][:, 0], expected)
+    assert np.all(res_bc["mi_curves"][:, 1:] <= res["mi_curves"][:, 1:] + 1e-12)
 
 
 def test_discrete_initiator_vs_stabilizer_and_modes():

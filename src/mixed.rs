@@ -4,7 +4,7 @@ use crate::core_math::{
 };
 use crate::discrete::{self, IDepResult};
 use crate::gaussian::{
-    self, hmin_differential_redundancy, ipm_differential_redundancy_phiid,
+    hmin_differential_redundancy, ipm_differential_redundancy_phiid,
     ipm_differential_redundancy_pid, ContinuousPhiIdOutput, ContinuousPidOutput,
 };
 use crate::kdtree::KdTree;
@@ -21,8 +21,8 @@ use rand_chacha::ChaCha8Rng;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 fn validate_estimator(est: &str) -> Result<(), String> {
-    if !matches!(est, "gaussian" | "knn" | "neural") {
-        return Err("Continuous estimator options are 'gaussian', 'knn', or 'neural'.".into());
+    if !matches!(est, "gaussian" | "gaussian_mixture" | "knn" | "neural") {
+        return Err("Choose 'gaussian', 'gaussian_mixture', 'knn', or 'neural'.".into());
     }
     Ok(())
 }
@@ -64,29 +64,98 @@ fn gather_continuous_cols(c: &ArrayView2<f64>, cols: &[usize]) -> Array2<f64> {
     out
 }
 
+fn gaussian_scores(fit: &ArrayView2<f64>, eval: &ArrayView2<f64>) -> Result<Vec<f64>, String> {
+    if fit.ncols() <= fit.nrows() {
+        return Err("Each Gaussian state needs more samples than continuous dimensions".into());
+    }
+    let mean: Vec<_> = fit
+        .rows()
+        .into_iter()
+        .map(|r| r.sum() / fit.ncols() as f64)
+        .collect();
+    let cov = cov_matrix(fit, 0.0);
+    multivariate_normal_logpdf(eval, &mean, &cov.view(), false)
+}
+
+// Marginalize a single conditional-Gaussian model. For each query (d_S, c_T)
+// sum p(d) N(c_T | d) over the complete discrete states projecting to d_S.
+// The same operation scores the prior on posterior observations for GID.
+fn mixture_surprisal(
+    fit_d: &ArrayView2<i64>,
+    fit_c: &ArrayView2<f64>,
+    eval_d: &ArrayView2<i64>,
+    eval_c: &ArrayView2<f64>,
+    d_idxs: &[usize],
+    c_idxs: &[usize],
+) -> Result<Array2<f64>, String> {
+    let eval_proj = select_discrete_rows(eval_d, d_idxs);
+    let queries: FxHashMap<_, _> = group_discrete_states(&eval_proj.view())
+        .into_iter()
+        .collect();
+    let fit = subrows(fit_c, c_idxs);
+    let eval = subrows(eval_c, c_idxs);
+    let mut logp = Array2::from_elem((1, eval.ncols()), f64::NEG_INFINITY);
+    let mut supported = FxHashSet::default();
+    for (state, cols) in group_discrete_states(fit_d) {
+        let projected: Vec<_> = d_idxs.iter().map(|&i| state[i]).collect();
+        let Some(query_cols) = queries.get(&projected) else { continue };
+        supported.insert(projected);
+        let component = gather_continuous_cols(&fit.view(), &cols);
+        let observations = gather_continuous_cols(&eval.view(), query_cols);
+        let scores = gaussian_scores(&component.view(), &observations.view())?;
+        let weight = (cols.len() as f64 / fit.ncols() as f64).ln();
+        for (&col, score) in query_cols.iter().zip(scores) {
+            let x = logp[[0, col]];
+            let y = weight + score;
+            if y != f64::NEG_INFINITY {
+                logp[[0, col]] = x.max(y) + (-(x - y).abs()).exp().ln_1p();
+            }
+        }
+    }
+    if supported.len() != queries.len() {
+        return Err("The discrete support of the prior must include the posterior".into());
+    }
+    Ok(-logp)
+}
+
 fn continuous_entropy(
     c_vars: &ArrayView2<f64>,
     estimator: &str,
     k: usize,
 ) -> Result<(Array2<f64>, f64), String> {
     let n = c_vars.ncols();
+    if c_vars.nrows() == 0 {
+        return Ok((Array2::zeros((1, n)), 0.0));
+    }
+    if n < 2 {
+        return Err("Each discrete state needs at least two continuous observations".into());
+    }
     match estimator {
-        "gaussian" => {
-            let cov = cov_matrix(c_vars, 0.0);
-            let ptw = gaussian::local_differential_entropy(c_vars, Some(&cov.view()), None)?;
+        "gaussian" | "gaussian_mixture" => {
+            let scores = gaussian_scores(c_vars, c_vars)?;
+            let ptw = -Array2::from_shape_vec((1, n), scores).map_err(|e| e.to_string())?;
             let avg = ptw.iter().sum::<f64>() / (n as f64);
             Ok((ptw, avg))
         }
         "knn" => {
-            let k_eff = k.min(n.saturating_sub(1)).max(1);
-            Ok(knn::differential_entropy(
+            if k == 0 {
+                return Err("k must be positive".into());
+            }
+            let k_eff = k.min(n - 1);
+            let result = knn::differential_entropy(
                 c_vars,
                 k_eff,
                 None,
                 f64::INFINITY,
                 0.0,
                 0,
-            ))
+            );
+            if !result.1.is_finite() {
+                return Err(
+                    "KNN entropy requires positive, finite neighbor radii in every state".into(),
+                );
+            }
+            Ok(result)
         }
         "neural" => {
             let data_t = c_vars.t().to_owned();
@@ -122,12 +191,13 @@ pub fn subset_entropy(
     } else {
         continuous_vars.ncols()
     };
-    if discrete_vars.nrows() > 0 && continuous_vars.nrows() > 0
-        && discrete_vars.ncols() != continuous_vars.ncols()
-    {
+    if n_samples == 0 || discrete_vars.ncols() != continuous_vars.ncols() {
         return Err("The discrete and continuous variables must have the same number of samples.".into());
     }
 
+    if idxs.iter().any(|&i| i >= n_d + continuous_vars.nrows()) {
+        return Err("Mixed variable index out of range".into());
+    }
     let d_idxs: Vec<usize> = idxs.iter().copied().filter(|&i| i < n_d).collect();
     let c_idxs: Vec<usize> = idxs
         .iter()
@@ -138,6 +208,18 @@ pub fn subset_entropy(
 
     if d_idxs.is_empty() && c_idxs.is_empty() {
         return Ok((Array2::<f64>::zeros((1, n_samples)), 0.0));
+    }
+    if continuous_estimator == "gaussian_mixture" && !c_idxs.is_empty() && d_idxs.len() < n_d {
+        let h = mixture_surprisal(
+            discrete_vars,
+            continuous_vars,
+            discrete_vars,
+            continuous_vars,
+            &d_idxs,
+            &c_idxs,
+        )?;
+        let avg = h.sum() / n_samples as f64;
+        return Ok((h, avg));
     }
     if d_idxs.is_empty() {
         let c_sub = subrows(continuous_vars, &c_idxs);
@@ -175,7 +257,7 @@ pub fn shannon_entropy(
     continuous_estimator: &str,
     k: usize,
 ) -> Result<(Array2<f64>, f64), String> {
-    if discrete_vars.ncols() != continuous_vars.ncols() {
+    if discrete_vars.ncols() == 0 || discrete_vars.ncols() != continuous_vars.ncols() {
         return Err(
             "The discrete and continuous variables must have the same number of samples.".into(),
         );
@@ -227,19 +309,19 @@ pub fn conditional_entropy(
     let (ptw_joint, avg_joint) =
         shannon_entropy(discrete_vars, continuous_vars, continuous_estimator, k)?;
 
-    let (ptw_marg, avg_marg) = if conditional == "continuous" {
-        continuous_entropy(continuous_vars, continuous_estimator, k)?
+    let nd = discrete_vars.nrows();
+    let group: Vec<_> = if conditional == "continuous" {
+        (nd..nd + continuous_vars.nrows()).collect()
     } else {
-        let n_d = discrete_vars.nrows();
-        let d_idxs: Vec<usize> = (0..n_d).collect();
-        subset_entropy(
-            &d_idxs,
-            discrete_vars,
-            continuous_vars,
-            continuous_estimator,
-            k,
-        )?
+        (0..nd).collect()
     };
+    let (ptw_marg, avg_marg) = subset_entropy(
+        &group,
+        discrete_vars,
+        continuous_vars,
+        continuous_estimator,
+        k,
+    )?;
 
     Ok((ptw_joint - ptw_marg, avg_joint - avg_marg))
 }
@@ -250,46 +332,17 @@ pub fn mutual_information(
     continuous_estimator: &str,
     k: usize,
 ) -> Result<(Array2<f64>, f64), String> {
-    if discrete_vars.ncols() != continuous_vars.ncols() {
-        return Err(
-            "The discrete and continuous variables must have the same number of samples.".into(),
-        );
-    }
-    validate_estimator(continuous_estimator)?;
-
-    let n_samples = continuous_vars.ncols();
-    let nf = n_samples as f64;
-    let (mut ptw, mut avg) = if continuous_estimator == "gaussian" {
-        let cov = cov_matrix(continuous_vars, 0.0);
-        let avg_c = gaussian::differential_entropy(&cov.view(), None);
-        let ptw_c =
-            gaussian::local_differential_entropy(continuous_vars, Some(&cov.view()), None)?;
-        (ptw_c, avg_c)
-    } else {
-        continuous_entropy(continuous_vars, continuous_estimator, k)?
-    };
-
-    let groups = group_discrete_states(discrete_vars);
-    let mut cond_ent = 0.0;
-    for (_, cols) in groups {
-        let prob = (cols.len() as f64) / nf;
-        let c_cond = gather_continuous_cols(continuous_vars, &cols);
-        let (ptw_cond, avg_cond) = if continuous_estimator == "gaussian" {
-            let cov_c = cov_matrix(&c_cond.view(), 0.0);
-            let avg_c = gaussian::differential_entropy(&cov_c.view(), None);
-            let ptw_c =
-                gaussian::local_differential_entropy(&c_cond.view(), Some(&cov_c.view()), None)?;
-            (ptw_c, avg_c)
-        } else {
-            continuous_entropy(&c_cond.view(), continuous_estimator, k)?
-        };
-        cond_ent += prob * avg_cond;
-        for (pos, &col) in cols.iter().enumerate() {
-            ptw[[0, col]] -= ptw_cond[[0, pos]];
-        }
-    }
-    avg -= cond_ent;
-    Ok((ptw, avg))
+    let nd = discrete_vars.nrows();
+    let d: Vec<_> = (0..nd).collect();
+    let c: Vec<_> = (nd..nd + continuous_vars.nrows()).collect();
+    subset_mutual_information(
+        &d,
+        &c,
+        discrete_vars,
+        continuous_vars,
+        continuous_estimator,
+        k,
+    )
 }
 
 /// NEW: Mutual information between arbitrary unified subsets `idxs_x` and `idxs_y`
@@ -356,6 +409,16 @@ fn paired_local_entropies_subset(
     let n_d = d_post.nrows();
     let n_post = c_post.ncols();
     let n_prior = c_prior.ncols();
+    if d_prior.nrows() != n_d
+        || c_post.nrows() != c_prior.nrows()
+        || d_post.ncols() != n_post
+        || d_prior.ncols() != n_prior
+        || n_post == 0
+        || n_prior == 0
+        || idxs.iter().any(|&i| i >= n_d + c_post.nrows())
+    {
+        return Err("Supply matching sets of variables and nonempty paired samples".into());
+    }
 
     let d_idxs: Vec<usize> = idxs.iter().copied().filter(|&i| i < n_d).collect();
     let c_idxs: Vec<usize> = idxs
@@ -365,42 +428,53 @@ fn paired_local_entropies_subset(
         .map(|i| i - n_d)
         .collect();
 
+    if continuous_estimator == "gaussian_mixture" && !c_idxs.is_empty() && d_idxs.len() < n_d {
+        return Ok((
+            mixture_surprisal(d_post, c_post, d_post, c_post, &d_idxs, &c_idxs)?,
+            mixture_surprisal(d_prior, c_prior, d_post, c_post, &d_idxs, &c_idxs)?,
+        ));
+    }
     let eval_cont_pair = |cp: &ArrayView2<f64>, cq: &ArrayView2<f64>| -> Result<(Vec<f64>, Vec<f64>), String> {
         let dim = cp.nrows();
         let np = cp.ncols();
         let nq = cq.ncols();
+        if dim == 0 {
+            return Ok((vec![0.0; np], vec![0.0; np]));
+        }
+        if np < 2 || (continuous_estimator != "knn" && nq < 2) {
+            return Err("Too few observations to estimate a conditional density".into());
+        }
         match continuous_estimator {
-            "gaussian" => {
-                let mean_p: Vec<f64> = (0..dim)
-                    .map(|r| (0..np).map(|t| cp[[r, t]]).sum::<f64>() / (np as f64))
-                    .collect();
-                let cov_p = cov_matrix(cp, 0.0);
-                let mean_q: Vec<f64> = (0..dim)
-                    .map(|r| (0..nq).map(|t| cq[[r, t]]).sum::<f64>() / (nq as f64))
-                    .collect();
-                let cov_q = cov_matrix(cq, 0.0);
-
-                let lp = multivariate_normal_logpdf(cp, &mean_p, &cov_p.view(), true)?;
-                let lq = multivariate_normal_logpdf(cp, &mean_q, &cov_q.view(), true)?;
+            "gaussian" | "gaussian_mixture" => {
+                let lp = gaussian_scores(cp, cp)?;
+                let lq = gaussian_scores(cq, cp)?;
                 Ok((lp.into_iter().map(|v| -v).collect(), lq.into_iter().map(|v| -v).collect()))
             }
             "knn" => {
-                let k_p = k.min(np.saturating_sub(1)).max(1);
-                let k_q = k.min(nq).max(1);
+                if k == 0 {
+                    return Err("k must be positive".into());
+                }
+                let k_p = k.min(np - 1);
+                let k_q = k.min(nq);
                 let tree_p = KdTree::from_cols(cp);
                 let tree_q = KdTree::from_cols(cq);
                 let (dp, _) = tree_p.query_batch_knn(cp, k_p + 1, f64::INFINITY);
                 let (dq, _) = tree_q.query_batch_knn(cp, k_q, f64::INFINITY);
                 let psi_kp = digamma(k_p as f64);
                 let psi_kq = digamma(k_q as f64);
-                let ln_np1 = ((np - 1).max(1) as f64).ln();
+                if (0..np).any(|i| dp[[i, k_p]] <= 0.0 || dq[[i, k_q - 1]] <= 0.0) {
+                    return Err(
+                        "KNN divergence requires positive within- and cross-sample radii".into(),
+                    );
+                }
+                let ln_np1 = ((np - 1) as f64).ln();
                 let ln_nq = (nq as f64).ln();
                 let df = dim as f64;
                 let hp: Vec<f64> = (0..np)
-                    .map(|i| -psi_kp + ln_np1 + df * (2.0 * dp[[i, k_p]].max(1e-300)).ln())
+                    .map(|i| -psi_kp + ln_np1 + df * (LOG_2 + dp[[i, k_p]].ln()))
                     .collect();
                 let hq: Vec<f64> = (0..np)
-                    .map(|i| -psi_kq + ln_nq + df * (2.0 * dq[[i, k_q - 1]].max(1e-300)).ln())
+                    .map(|i| -psi_kq + ln_nq + df * (LOG_2 + dq[[i, k_q - 1]].ln()))
                     .collect();
                 Ok((hp, hq))
             }
@@ -695,6 +769,9 @@ pub fn tse_complexity(
     k: usize,
     seed: u64,
 ) -> Result<f64, String> {
+    if num_samples == 0 {
+        return Err("num_samples must be positive".into());
+    }
     let idxs_ = resolve_mixed_idxs(idxs, discrete_vars, continuous_vars);
     let n = idxs_.len();
     let mut h_marg: FxHashMap<usize, f64> = FxHashMap::default();
@@ -774,6 +851,9 @@ pub fn connected_information(
     k: usize,
     n_bins: Option<usize>,
 ) -> Result<Vec<f64>, String> {
+    if n_bins.is_some_and(|n| n < 2) {
+        return Err("n_bins must be at least 2.".into());
+    }
     let idxs_ = resolve_mixed_idxs(idxs, discrete_vars, continuous_vars);
     let n = idxs_.len();
     let max_ord = maximum_order.unwrap_or(n);
@@ -1114,8 +1194,28 @@ pub fn idep_partial_information_decomposition(
     n_bins: Option<usize>,
     seed: u64,
 ) -> Result<IDepResult, String> {
+    if n_bins.is_some_and(|n| n < 2) {
+        return Err("n_bins must be at least 2.".into());
+    }
     let n_d = discrete_vars.nrows();
     let n_samples = continuous_vars.ncols();
+    if input_0
+        .iter()
+        .chain(input_1)
+        .chain(target)
+        .all(|&i| i < n_d)
+    {
+        // Discrete selections have an exact dependency-lattice solution.
+        let dist = discrete::construct_joint_distribution(discrete_vars);
+        let pid =
+            discrete::idep_partial_information_decomposition(input_0, input_1, target, &dist)?;
+        return Ok(IDepResult {
+            unq0: pid.unq0 * LOG_2,
+            unq1: pid.unq1 * LOG_2,
+            syn: pid.syn * LOG_2,
+            red: pid.red * LOG_2,
+        });
+    }
     let mut x01 = Vec::with_capacity(input_0.len() + input_1.len());
     x01.extend_from_slice(input_0);
     x01.extend_from_slice(input_1);
@@ -1306,6 +1406,9 @@ fn spectra_from_sources(
         return Err("The optional definitions are 'min', 'max', or 'avg'.".into());
     }
     let full: Vec<usize> = (0..n).collect();
+    if num_samples == Some(0) || n == 0 {
+        return Err("Select variables and a positive num_samples".into());
+    }
     let h_whole = &sources[&full];
     let mut spectra = Array2::<f64>::zeros((n, n_samples));
     let mut cum = vec![0.0; n_samples];
@@ -1391,6 +1494,9 @@ pub fn alpha_synergistic_entropy(
     }
     let idxs_ = resolve_mixed_idxs(idxs, discrete_vars, continuous_vars);
     let n = idxs_.len();
+    if num_samples == Some(0) {
+        return Err("num_samples must be positive".into());
+    }
     if alpha == 0 || alpha > n {
         return Err(format!("alpha must be in 1..={}, got {}", n, alpha));
     }
@@ -1686,7 +1792,10 @@ fn delay_embed_mixed(
 ) -> Result<(Array2<i64>, Array2<f64>, Vec<usize>, Vec<usize>), String> {
     let n_d = discrete_vars.nrows();
     let total = continuous_vars.ncols();
-    if lag == 0 || total <= lag + 1 {
+    if idxs.iter().any(|&i| i >= n_d + continuous_vars.nrows()) {
+        return Err("Mixed variable index out of range".into());
+    }
+    if lag == 0 || lag >= total.saturating_sub(1) {
         return Err("lag must be >= 1 and < n_samples - 1".into());
     }
     let n = total - lag;
@@ -1864,6 +1973,9 @@ fn delta_k_rate(
         )?;
         marg_p.push(hp);
         marg_a.push(ha);
+    }
+    if n == 0 {
+        return Err("Select at least one variable".into());
     }
     let mut sum_marg_p = Array2::<f64>::zeros(marg_p[0].raw_dim());
     let mut sum_marg_a = 0.0;

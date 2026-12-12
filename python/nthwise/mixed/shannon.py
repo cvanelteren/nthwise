@@ -28,8 +28,7 @@ def shannon_entropy(
         Continuous variables of shape `(n_c, n_samples)`. A 1D array of shape
         `(n_samples,)` maps to `(1, n_samples)`.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous conditional densities: `"gaussian"`, `"knn"`,
-        or `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -66,8 +65,7 @@ def conditional_entropy(
         Conditioning variable type: `"discrete"` for `H(C | D)` or
         `"continuous"` for `H(D | C)`.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -97,6 +95,10 @@ def mutual_information(
     """Compute mixed mutual information `I(D; C)` in nats on `(n_d, n_samples)` and `(n_c, n_samples)` data.
 
     Evaluates `I(D; C) = H(C) - H(C | D)`.
+    The default Gaussian estimator fits a single Gaussian to the marginal
+    of C. This approximation can exceed H(D) for separated classes.
+    With `gaussian_mixture` the marginal is the probability-weighted mixture
+    of the fitted class densities, evaluated at the observed samples.
 
     Parameters
     ----------
@@ -105,8 +107,7 @@ def mutual_information(
     continuous_vars : NDArray[np.floating]
         Continuous variables of shape `(n_c, n_samples)`.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -148,8 +149,7 @@ def conditional_mutual_information(
     continuous_vars : NDArray[np.floating]
         Continuous variables of shape `(n_c, n_samples)`.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -192,8 +192,7 @@ def kullback_leibler_divergence(
     continuous_prior : NDArray[np.floating]
         Prior continuous samples of shape `(n_c, n_prior)`.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 

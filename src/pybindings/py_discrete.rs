@@ -404,9 +404,15 @@ fn lempel_ziv_delta_k(k: i64, data: PyReadonlyArray2<i64>) -> f64 {
     discrete::lempel_ziv_delta_k(k, &data.as_array())
 }
 
-#[pyfunction]
-fn cross_lempel_ziv_complexity(x: Vec<u64>, y: Vec<u64>) -> f64 {
-    discrete::cross_lempel_ziv_complexity(&x, &y)
+#[pyfunction(signature = (x, y, method="lz78"))]
+fn cross_lempel_ziv_complexity(x: Vec<u64>, y: Vec<u64>, method: &str) -> PyResult<f64> {
+    match method {
+        "lz78" => Ok(discrete::cross_lempel_ziv_complexity(&x, &y)),
+        "syntropy" => Ok(discrete::syntropy_cross_lempel_ziv_complexity(&x, &y)),
+        _ => Err(pyo3::exceptions::PyValueError::new_err(
+            "method must be 'lz78' or 'syntropy'.",
+        )),
+    }
 }
 
 #[pyfunction]
@@ -468,8 +474,14 @@ fn dirichlet_entropy(
     data: PyReadonlyArray2<i64>,
     alphabet: Option<Vec<Vec<i64>>>,
     alpha: Option<f64>,
-) -> f64 {
-    discrete::dirichlet_entropy(&data.as_array(), alphabet.as_deref(), alpha)
+) -> PyResult<f64> {
+    let h = discrete::dirichlet_entropy(&data.as_array(), alphabet.as_deref(), alpha);
+    if !h.is_finite() {
+        return Err(err_to_py(
+            "Invalid Dirichlet concentration, observations or alphabet.".into(),
+        ));
+    }
+    Ok(h)
 }
 
 #[pyfunction]

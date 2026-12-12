@@ -42,16 +42,21 @@ const cell2Out = `Partial entropy spectrum: [0.6103, 1.1719, 1.8162]`;
   <p class="page-meta">Continuous estimation, nthwise.gaussian, <span>nats</span></p>
   <h1>Multivariate Gaussian</h1>
   <p class="lead">
-    Closed-form covariance estimators, Speed-Kiiveri IPS connected information, Kay-Ince Gaussian
+    Closed-form covariance estimators, pairwise connected information, Kay-Ince Gaussian
     I_dep, alpha-synergy spectra, and Welch CSD information rates.
   </p>
 
   <div class="note-box">
     <strong>Convention:</strong> Closed-form functions take a covariance matrix cov of shape (d, d).
-    Sample-based local and spectral functions take data of shape (d, n_samples). All outputs are in nats.
+    Sample-based local and spectral functions take data of shape (d, n_samples). Information
+    measures use nats and spectral rates use nats per sample.
   </div>
 
-  <NotebookCell index={1} title="Closed-form entropy, O-information, and IPS connected information" code={cell1Code} output={cell1Out} />
+  <NotebookCell index={1} title="Closed-form entropy, O-information, and connected information" code={cell1Code} output={cell1Out} />
+  <p>
+    The pairwise marginals of a Gaussian determine the entire covariance matrix. All of the
+    total correlation appears at order two, even when the O-information is nonzero.
+  </p>
   <NotebookCell index={2} title="Alpha-synergy partial entropy spectrum" code={cell2Code} output={cell2Out} />
 
   <h2>API lookup</h2>

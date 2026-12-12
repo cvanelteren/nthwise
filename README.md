@@ -18,7 +18,9 @@
 
 `nthwise` is a fast multivariate information theory library in Rust with Python bindings. It estimates Shannon measures, higher-order interactions, partial information decompositions, and dynamical information flows on discrete, continuous, and mixed data.
 
-The package supports five estimator backends under one API: discrete, Gaussian, k-nearest-neighbor (KNN), normalizing flow (neural), and mixed discrete-continuous. All numerical kernels compile to native Rust with Rayon parallelism. The neural backend trains normalizing flows in pure Rust and needs no PyTorch installation.
+The package supports discrete, Gaussian, k-nearest-neighbor (KNN), normalizing flow (neural), and mixed discrete-continuous estimators. The core numerical kernels compile to native Rust with Rayon parallelism. The neural backend trains normalizing flows in pure Rust and needs no PyTorch installation.
+
+The [measure audit](MEASURE_AUDIT.md) gives equations, paper references, corrections and limitations for each backend. The [Lean project](formal/README.md) verifies identities used in the audit.
 
 ## Benchmarks
 
@@ -26,7 +28,7 @@ The package supports five estimator backends under one API: discrete, Gaussian, 
   <img src="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_speedup.png" alt="nthwise CPU speedups over dit and syntropy" width="100%" />
 </p>
 
-We benchmarked `nthwise` against [`dit`](https://github.com/dit/dit) (v2.4) and [`syntropy`](https://github.com/thosvarley/syntropy) on the same inputs. Every benchmark checks numerical agreement against the reference output.
+We benchmarked `nthwise` against [`dit`](https://github.com/dit/dit) (v2.4) and [`syntropy`](https://github.com/thosvarley/syntropy) on the same inputs. The figure, timings and differences below reflect the [original dit results](benchmarks/results_dit.json) and [original syntropy results](benchmarks/results.json). These predate the estimator corrections. See the [current numerical comparisons](MEASURE_AUDIT.md#verification) for the audited revision.
 
 - Against `dit` (9 discrete and PID tasks), `nthwise` runs 32.5x to 490.1x faster. Closed-form measures agree within `7.77e-16` bits, and iterative proportional fitting (IPF) measures agree within `8.95e-8` bits.
 - Against `syntropy` (13 discrete, Gaussian, KNN, and mixed tasks), `nthwise` runs 1.3x to 311.4x faster. Every result agrees within `2.62e-14`.
@@ -73,7 +75,12 @@ Run `python benchmarks/compare_dit.py` and `python benchmarks/compare_bench.py` 
 
 ## Supported measures
 
-Your measure not here? Add it with a pull request!
+“Yes” indicates an available estimator. The [audit](MEASURE_AUDIT.md#coverage) distinguishes direct formulas, numerical solutions and approximations.
+
+- Discrete probability tables, ePID and discrete impact use bits. The finite-sample routines in `discrete.estimators` and the continuous and mixed backends use nats.
+- For the unit-step impact sums in the papers use `horizon="discrete_infinite"` or `"discrete_finite"`. The default `"infinite"` integrates a fitted transient over continuous time.
+- For multimodal mixed data, `continuous_estimator="gaussian_mixture"` marginalizes class-conditional Gaussian densities. The pooled `"gaussian"` approximation can overestimate MI.
+- KNN, neural and mixed connected-information and `I_dep` profiles can use discretization or resampling. See the audit for the calibration and interpretation of these estimates.
 
 | Measure | Discrete | Gaussian | KNN | Neural | Mixed |
 |---|:---:|:---:|:---:|:---:|:---:|
@@ -110,14 +117,17 @@ pip install nthwise
 # Or build from source in release mode
 maturin develop --release
 
-# Run Rust unit tests (21 tests)
+# Run Rust unit tests
 cargo test --release
 
-# Run Python verification tests (69 tests)
-python -m pytest tests/ -v
+# Run Python verification tests and report optional dependencies
+python -m pytest tests/ -v -rs
+
+# Alternatively, run the suite and check public Python function coverage
+python tests/check_measure_coverage.py -q -rs
 ```
 
-`nthwise` passes 21 Rust tests, 69 Python verification tests, exact checks against `dit` v2.4, and all 201 non-PyTorch tests from the `syntropy` suite.
+The verification suite includes independent finite-law, density, distance and spectral calculations. Comparisons with `dit` and `syntropy` run when available. The [verification notes](MEASURE_AUDIT.md#verification) explain the difference from the upstream Chao–Shen test.
 
 ## References and citation
 

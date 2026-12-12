@@ -1,9 +1,93 @@
 use crate::gaussian::{ContinuousPhiIdOutput, ContinuousPidOutput};
+use crate::kdtree::KdTree;
 use crate::knn;
 use crate::pybindings::{atom_to_py, err_to_py, idep_to_py, product_atom_to_py};
-use numpy::{PyArray1, PyArray2, PyReadonlyArray2, ToPyArray};
+use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, ToPyArray};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
+
+fn check_knn(data: &PyReadonlyArray2<f64>, k: usize, p: f64, indices: &[&[usize]]) -> PyResult<()> {
+    let a = data.as_array();
+    if k == 0 || k >= a.ncols() || p.is_nan() || p < 1.0 {
+        return Err(err_to_py("Require 1 <= k < n_samples and p >= 1".into()));
+    }
+    if a.nrows() == 0 || a.iter().any(|x| !x.is_finite()) {
+        return Err(err_to_py(
+            "KNN requires finite data with at least one variable".into(),
+        ));
+    }
+    let mut seen = vec![false; a.nrows()];
+    for group in indices {
+        for &i in *group {
+            if i >= a.nrows() || seen[i] {
+                return Err(err_to_py("Select distinct, in-range variables".into()));
+            }
+            seen[i] = true;
+        }
+    }
+    Ok(())
+}
+
+fn check_prior(
+    post: &PyReadonlyArray2<f64>,
+    prior: &PyReadonlyArray2<f64>,
+    k: usize,
+) -> PyResult<()> {
+    let q = prior.as_array();
+    if post.as_array().nrows() != q.nrows() || k > q.ncols() || q.iter().any(|x| !x.is_finite()) {
+        return Err(err_to_py(
+            "Prior data need the same variables and at least k finite samples".into(),
+        ));
+    }
+    Ok(())
+}
+
+// The public tree utilities use the estimators' metric for finite p.
+// In particular, query and count must round a boundary the same way.
+type Neighbors<'py> = (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<usize>>);
+
+#[pyfunction]
+fn _neighbors<'py>(
+    py: Python<'py>,
+    data: PyReadonlyArray2<f64>,
+    k: usize,
+    p: f64,
+) -> PyResult<Neighbors<'py>> {
+    check_knn(&data, k, p, &[])?;
+    let points = data.as_array();
+    let tree = KdTree::from_cols(&points);
+    let (distances, indices) = tree.query_batch_knn(&points, k + 1, p);
+    Ok((distances.to_pyarray(py), indices.to_pyarray(py)))
+}
+
+#[pyfunction]
+fn _radius_counts<'py>(
+    py: Python<'py>,
+    data: PyReadonlyArray2<f64>,
+    queries: PyReadonlyArray2<f64>,
+    radii: PyReadonlyArray1<f64>,
+    strict: bool,
+    p: f64,
+) -> PyResult<Bound<'py, PyArray1<usize>>> {
+    let points = data.as_array();
+    let queries = queries.as_array();
+    let radii = radii.as_array();
+    if queries.nrows() != points.nrows()
+        || points.nrows() == 0
+        || queries.ncols() != radii.len()
+        || p.is_nan()
+        || p < 1.0
+        || radii.iter().any(|r| r.is_nan() || *r < 0.0)
+        || points.iter().chain(queries.iter()).any(|x| !x.is_finite())
+    {
+        return Err(err_to_py(
+            "Require finite points and queries with matching dimensions, one nonnegative radius per query and p >= 1".into(),
+        ));
+    }
+    let tree = KdTree::from_cols(&points);
+    let counts = tree.count_within_radii(&queries, &radii.to_vec(), strict, false, p);
+    Ok(PyArray1::from_vec(py, counts))
+}
 
 #[pyfunction]
 fn differential_entropy<'py>(
@@ -14,10 +98,21 @@ fn differential_entropy<'py>(
     p: f64,
     noise_level: f64,
     seed: u64,
-) -> (Bound<'py, PyArray2<f64>>, f64) {
+) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(&data, k, p, &[idxs.as_deref().unwrap_or_default()])?;
+    if !noise_level.is_finite() || noise_level < 0.0 {
+        return Err(err_to_py(
+            "noise_level must be finite and nonnegative".into(),
+        ));
+    }
     let (ptw, avg) =
         knn::differential_entropy(&data.as_array(), k, idxs.as_deref(), p, noise_level, seed);
-    (ptw.to_pyarray(py), avg)
+    if !avg.is_finite() {
+        return Err(err_to_py(
+            "Entropy requires positive finite k-th neighbor radii".into(),
+        ));
+    }
+    Ok((ptw.to_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -28,9 +123,15 @@ fn conditional_entropy<'py>(
     k: usize,
     data: PyReadonlyArray2<f64>,
     p: f64,
-) -> (Bound<'py, PyArray2<f64>>, f64) {
+) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(&data, k, p, &[&idxs_x, &idxs_y])?;
     let (ptw, avg) = knn::conditional_entropy(&idxs_x, &idxs_y, k, &data.as_array(), p);
-    (ptw.to_pyarray(py), avg)
+    if !avg.is_finite() {
+        return Err(err_to_py(
+            "Conditional entropy requires positive finite k-th neighbor radii".into(),
+        ));
+    }
+    Ok((ptw.to_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -43,6 +144,7 @@ fn mutual_information<'py>(
     algorithm: usize,
     p: f64,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(&data, k, p, &[&idxs_x, &idxs_y])?;
     let (ptw, avg) = knn::mutual_information(&idxs_x, &idxs_y, k, &data.as_array(), algorithm, p)
         .map_err(err_to_py)?;
     Ok((ptw.to_pyarray(py), avg))
@@ -57,10 +159,11 @@ fn conditional_mutual_information<'py>(
     k: usize,
     data: PyReadonlyArray2<f64>,
     p: f64,
-) -> (Bound<'py, PyArray2<f64>>, f64) {
+) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(&data, k, p, &[&idxs_x, &idxs_y, &idxs_z])?;
     let (ptw, avg) =
         knn::conditional_mutual_information(&idxs_x, &idxs_y, &idxs_z, k, &data.as_array(), p);
-    (ptw.to_pyarray(py), avg)
+    Ok((ptw.to_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -71,6 +174,8 @@ fn kullback_leibler_divergence<'py>(
     k: usize,
     p: f64,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_knn(&posterior_data, k, p, &[])?;
+    check_prior(&posterior_data, &prior_data, k)?;
     let (ptw, avg) =
         knn::kullback_leibler_divergence(&posterior_data.as_array(), &prior_data.as_array(), k, p)
             .map_err(err_to_py)?;
@@ -85,6 +190,7 @@ fn total_correlation<'py>(
     idxs: Option<Vec<usize>>,
     algorithm: usize,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(&data, k, f64::INFINITY, &[idxs.as_deref().unwrap_or_default()])?;
     let (ptw, avg) =
         knn::total_correlation(&data.as_array(), k, idxs.as_deref(), algorithm).map_err(err_to_py)?;
     Ok((ptw.to_pyarray(py), avg))
@@ -96,9 +202,15 @@ fn dual_total_correlation<'py>(
     data: PyReadonlyArray2<f64>,
     k: usize,
     idxs: Option<Vec<usize>>,
-) -> (Bound<'py, PyArray2<f64>>, f64) {
+) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(
+        &data,
+        k,
+        f64::INFINITY,
+        &[idxs.as_deref().unwrap_or_default()],
+    )?;
     let (ptw, avg) = knn::dual_total_correlation(&data.as_array(), k, idxs.as_deref());
-    (ptw.to_pyarray(py), avg)
+    Ok((ptw.to_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -107,9 +219,15 @@ fn s_information<'py>(
     data: PyReadonlyArray2<f64>,
     k: usize,
     idxs: Option<Vec<usize>>,
-) -> (Bound<'py, PyArray2<f64>>, f64) {
+) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(
+        &data,
+        k,
+        f64::INFINITY,
+        &[idxs.as_deref().unwrap_or_default()],
+    )?;
     let (ptw, avg) = knn::s_information(&data.as_array(), k, idxs.as_deref());
-    (ptw.to_pyarray(py), avg)
+    Ok((ptw.to_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -118,9 +236,15 @@ fn o_information<'py>(
     data: PyReadonlyArray2<f64>,
     k: usize,
     idxs: Option<Vec<usize>>,
-) -> (Bound<'py, PyArray2<f64>>, f64) {
+) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(
+        &data,
+        k,
+        f64::INFINITY,
+        &[idxs.as_deref().unwrap_or_default()],
+    )?;
     let (ptw, avg) = knn::o_information(&data.as_array(), k, idxs.as_deref());
-    (ptw.to_pyarray(py), avg)
+    Ok((ptw.to_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -129,9 +253,15 @@ fn description_complexity<'py>(
     data: PyReadonlyArray2<f64>,
     k: usize,
     idxs: Option<Vec<usize>>,
-) -> (Bound<'py, PyArray2<f64>>, f64) {
+) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(
+        &data,
+        k,
+        f64::INFINITY,
+        &[idxs.as_deref().unwrap_or_default()],
+    )?;
     let (ptw, avg) = knn::description_complexity(&data.as_array(), k, idxs.as_deref());
-    (ptw.to_pyarray(py), avg)
+    Ok((ptw.to_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -141,9 +271,10 @@ fn co_information<'py>(
     k: usize,
     idxs: Option<Vec<usize>>,
     p: f64,
-) -> (Bound<'py, PyArray2<f64>>, f64) {
+) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(&data, k, p, &[idxs.as_deref().unwrap_or_default()])?;
     let (ptw, avg) = knn::co_information(&data.as_array(), k, idxs.as_deref(), p);
-    (ptw.to_pyarray(py), avg)
+    Ok((ptw.to_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -155,6 +286,7 @@ fn tse_complexity(
     algorithm: usize,
     seed: u64,
 ) -> PyResult<f64> {
+    check_knn(&data, k, f64::INFINITY, &[idxs.as_deref().unwrap_or_default()])?;
     knn::tse_complexity(&data.as_array(), k, num_samples, idxs.as_deref(), algorithm, seed)
         .map_err(err_to_py)
 }
@@ -167,6 +299,12 @@ fn connected_information(
     maximum_order: Option<usize>,
     n_bins: Option<usize>,
 ) -> PyResult<Vec<f64>> {
+    check_knn(
+        &data,
+        k,
+        f64::INFINITY,
+        &[idxs.as_deref().unwrap_or_default()],
+    )?;
     knn::connected_information(&data.as_array(), k, idxs.as_deref(), maximum_order, n_bins)
         .map_err(err_to_py)
 }
@@ -178,6 +316,7 @@ fn local_precompute_sources<'py>(
     k: usize,
     p: f64,
 ) -> PyResult<Bound<'py, PyDict>> {
+    check_knn(&data, k, p, &[])?;
     let map = knn::local_precompute_sources(&data.as_array(), k, p);
     let out = PyDict::new(py);
     for (s, v) in map {
@@ -194,6 +333,7 @@ fn partial_entropy_decomposition<'py>(
     inputs: Option<Vec<usize>>,
     p: f64,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+    check_knn(&data, k, p, &[inputs.as_deref().unwrap_or_default()])?;
     let (ptw, avg) =
         knn::partial_entropy_decomposition(&data.as_array(), k, inputs.as_deref(), p)
             .map_err(err_to_py)?;
@@ -220,6 +360,7 @@ fn partial_information_decomposition<'py>(
     algorithm: usize,
     p: f64,
 ) -> PyResult<Py<PyAny>> {
+    check_knn(&data, k, p, &[&inputs, &target])?;
     let out = knn::partial_information_decomposition(
         &inputs,
         &target,
@@ -266,6 +407,7 @@ fn integrated_information_decomposition<'py>(
     algorithm: usize,
     p: f64,
 ) -> PyResult<Py<PyAny>> {
+    check_knn(&data, k, p, &[&inputs, &target])?;
     let out = knn::integrated_information_decomposition(
         &inputs,
         &target,
@@ -309,6 +451,8 @@ fn generalized_information_decomposition<'py>(
     k: usize,
     p: f64,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+    check_knn(&posterior_data, k, p, &[&inputs])?;
+    check_prior(&posterior_data, &prior_data, k)?;
     let (ptw, avg) = knn::generalized_information_decomposition(
         &inputs,
         &posterior_data.as_array(),
@@ -342,6 +486,7 @@ fn idep_partial_information_decomposition<'py>(
     n_bins: Option<usize>,
     seed: u64,
 ) -> PyResult<Bound<'py, PyDict>> {
+    check_knn(&data, k, p, &[&target, &input_0, &input_1])?;
     let res = knn::idep_partial_information_decomposition(
         &input_0,
         &input_1,
@@ -370,6 +515,7 @@ fn alpha_synergistic_entropy<'py>(
     p: f64,
     seed: u64,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(&data, k, p, &[idxs.as_deref().unwrap_or_default()])?;
     let (ptw, avg) = knn::alpha_synergistic_entropy(
         &data.as_array(),
         k,
@@ -396,6 +542,7 @@ fn partial_entropy_spectra<'py>(
     p: f64,
     seed: u64,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, Vec<f64>)> {
+    check_knn(&data, k, p, &[idxs.as_deref().unwrap_or_default()])?;
     let (ptw, avg) = knn::partial_entropy_spectra(
         &data.as_array(),
         k,
@@ -422,6 +569,13 @@ fn partial_kullback_leibler_spectra<'py>(
     p: f64,
     seed: u64,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, Vec<f64>)> {
+    check_knn(
+        &posterior_data,
+        k,
+        p,
+        &[idxs.as_deref().unwrap_or_default()],
+    )?;
+    check_prior(&posterior_data, &prior_data, k)?;
     let (ptw, avg) = knn::partial_kullback_leibler_spectra(
         &posterior_data.as_array(),
         &prior_data.as_array(),
@@ -448,6 +602,7 @@ fn partial_total_correlation_spectra<'py>(
     p: f64,
     seed: u64,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, Vec<f64>)> {
+    check_knn(&data, k, p, &[idxs.as_deref().unwrap_or_default()])?;
     let (ptw, avg) = knn::partial_total_correlation_spectra(
         &data.as_array(),
         k,
@@ -474,6 +629,7 @@ fn partial_information_spectra<'py>(
     p: f64,
     seed: u64,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, Vec<f64>)> {
+    check_knn(&data, k, p, &[&inputs, &target])?;
     let (ptw, avg) = knn::partial_information_spectra(
         &inputs,
         &target,
@@ -496,8 +652,27 @@ fn sample_entropy(
     r: f64,
     normalize_r: bool,
     norm: f64,
-) -> f64 {
-    knn::sample_entropy(idx, &data.as_array(), m, r, normalize_r, norm)
+) -> PyResult<f64> {
+    if m == 0
+        || !r.is_finite()
+        || r < 0.0
+        || norm.is_nan()
+        || norm < 1.0
+        || [idx].iter().any(|&i| i >= data.as_array().nrows())
+        || data.as_array().iter().any(|v| !v.is_finite())
+    {
+        return Err(err_to_py(
+            "Require valid rows, finite data, m >= 1, r >= 0 and norm >= 1".into(),
+        ));
+    }
+    Ok(knn::sample_entropy(
+        idx,
+        &data.as_array(),
+        m,
+        r,
+        normalize_r,
+        norm,
+    ))
 }
 
 #[pyfunction]
@@ -508,8 +683,27 @@ fn cross_sample_entropy(
     m: usize,
     r: f64,
     norm: f64,
-) -> f64 {
-    knn::cross_sample_entropy(idx_x, idx_y, &data.as_array(), m, r, norm)
+) -> PyResult<f64> {
+    if m == 0
+        || !r.is_finite()
+        || r < 0.0
+        || norm.is_nan()
+        || norm < 1.0
+        || [idx_x, idx_y].iter().any(|&i| i >= data.as_array().nrows())
+        || data.as_array().iter().any(|v| !v.is_finite())
+    {
+        return Err(err_to_py(
+            "Require valid rows, finite data, m >= 1, r >= 0 and norm >= 1".into(),
+        ));
+    }
+    Ok(knn::cross_sample_entropy(
+        idx_x,
+        idx_y,
+        &data.as_array(),
+        m,
+        r,
+        norm,
+    ))
 }
 
 #[pyfunction]
@@ -521,6 +715,10 @@ fn differential_entropy_rate<'py>(
     lag: usize,
     p: f64,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(&data, k, p, &[&idxs])?;
+    if lag == 0 || k >= data.as_array().ncols().saturating_sub(lag) {
+        return Err(err_to_py("Require lag >= 1 and k < n_samples - lag".into()));
+    }
     let (ptw, avg) =
         knn::differential_entropy_rate(&idxs, &data.as_array(), k, lag, p).map_err(err_to_py)?;
     Ok((ptw.to_pyarray(py), avg))
@@ -536,6 +734,10 @@ fn mutual_information_rate<'py>(
     lag: usize,
     p: f64,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(&data, k, p, &[&idxs_x, &idxs_y])?;
+    if lag == 0 || k >= data.as_array().ncols().saturating_sub(lag) {
+        return Err(err_to_py("Require lag >= 1 and k < n_samples - lag".into()));
+    }
     let (ptw, avg) = knn::mutual_information_rate(&idxs_x, &idxs_y, &data.as_array(), k, lag, p)
         .map_err(err_to_py)?;
     Ok((ptw.to_pyarray(py), avg))
@@ -550,6 +752,10 @@ fn total_correlation_rate<'py>(
     lag: usize,
     p: f64,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(&data, k, p, &[&idxs])?;
+    if lag == 0 || k >= data.as_array().ncols().saturating_sub(lag) {
+        return Err(err_to_py("Require lag >= 1 and k < n_samples - lag".into()));
+    }
     let (ptw, avg) =
         knn::total_correlation_rate(&idxs, &data.as_array(), k, lag, p).map_err(err_to_py)?;
     Ok((ptw.to_pyarray(py), avg))
@@ -564,6 +770,10 @@ fn dual_total_correlation_rate<'py>(
     lag: usize,
     p: f64,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(&data, k, p, &[&idxs])?;
+    if lag == 0 || k >= data.as_array().ncols().saturating_sub(lag) {
+        return Err(err_to_py("Require lag >= 1 and k < n_samples - lag".into()));
+    }
     let (ptw, avg) =
         knn::dual_total_correlation_rate(&idxs, &data.as_array(), k, lag, p).map_err(err_to_py)?;
     Ok((ptw.to_pyarray(py), avg))
@@ -578,6 +788,10 @@ fn s_information_rate<'py>(
     lag: usize,
     p: f64,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(&data, k, p, &[&idxs])?;
+    if lag == 0 || k >= data.as_array().ncols().saturating_sub(lag) {
+        return Err(err_to_py("Require lag >= 1 and k < n_samples - lag".into()));
+    }
     let (ptw, avg) =
         knn::s_information_rate(&idxs, &data.as_array(), k, lag, p).map_err(err_to_py)?;
     Ok((ptw.to_pyarray(py), avg))
@@ -592,12 +806,18 @@ fn o_information_rate<'py>(
     lag: usize,
     p: f64,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    check_knn(&data, k, p, &[&idxs])?;
+    if lag == 0 || k >= data.as_array().ncols().saturating_sub(lag) {
+        return Err(err_to_py("Require lag >= 1 and k < n_samples - lag".into()));
+    }
     let (ptw, avg) =
         knn::o_information_rate(&idxs, &data.as_array(), k, lag, p).map_err(err_to_py)?;
     Ok((ptw.to_pyarray(py), avg))
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(_neighbors, m)?)?;
+    m.add_function(wrap_pyfunction!(_radius_counts, m)?)?;
     m.add_function(wrap_pyfunction!(differential_entropy, m)?)?;
     m.add_function(wrap_pyfunction!(conditional_entropy, m)?)?;
     m.add_function(wrap_pyfunction!(mutual_information, m)?)?;

@@ -50,7 +50,7 @@ def local_differential_entropy(
     cov : NDArray[np.floating] or None, optional
         Covariance matrix of shape ``(d, d)`` for 2D ``data``. Estimates the
         population covariance (``ddof=0``) from ``data`` when ``None``.
-        Ignored for 1D ``data``. Default is ``None``.
+        For 1D ``data``, supply a single variance. Default is ``None``.
     idxs : tuple[int, ...] or None, optional
         Variable indices to include for 2D ``data``. Must be ``None`` for 1D
         ``data``. Uses all variables when ``None``. Default is ``None``.
@@ -63,13 +63,12 @@ def local_differential_entropy(
     """
     arr = np.asarray(data, dtype=np.float64)
     if arr.ndim == 1:
-        assert idxs is None, "Don't try an index a 1D array like that."
+        if idxs is not None:
+            raise ValueError("idxs must be None for 1D data")
+        if cov is not None:
+            return local_differential_entropy(arr[None, :], cov)[0]
         return _core.gaussian.local_differential_entropy_1d(np.ascontiguousarray(arr))
     c_arg = _f64_2d(cov) if cov is not None else None
-    if c_arg is not None:
-        assert c_arg.shape[0] == arr.shape[0], (
-            "The data and given covariance matrix must have the same dimensionality"
-        )
     return _core.gaussian.local_differential_entropy(
         np.ascontiguousarray(arr),
         c_arg,
@@ -297,6 +296,9 @@ def local_kullback_leibler_divergence(
     data: NDArray[np.floating],
 ) -> NDArray[np.floating]:
     """Compute local Gaussian Kullback-Leibler divergence in nats for ``(d, n_samples)`` data.
+
+    Both Gaussian models use the sample mean of ``data``. The result is
+    ``log p(x) - log q(x)`` for each supplied observation.
 
     Parameters
     ----------

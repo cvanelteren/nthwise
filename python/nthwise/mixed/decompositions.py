@@ -6,6 +6,7 @@ from typing import Any, Callable, Iterable
 import numpy as np
 from numpy.typing import NDArray
 from .. import _core
+from ..utils.utils import _representational_complexity
 from .utils import _check_mixed
 
 Atom = tuple[tuple[int, ...], ...]
@@ -33,8 +34,7 @@ def partial_entropy_decomposition(
         Unified indices of 2 to 4 variables (`0..n_d-1` discrete,
         `n_d..n_d+n_c-1` continuous). Defaults to all variables.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -84,8 +84,7 @@ def partial_information_decomposition(
         Redundancy measure: `"ipm"` (pointwise and average) or `"mmi"`
         (average only).
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -139,8 +138,7 @@ def integrated_information_decomposition(
         Redundancy measure: `"ipm"` (pointwise and average) or `"mmi"`
         (average only).
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -193,8 +191,7 @@ def generalized_information_decomposition(
         Unified indices of 2 to 4 variables (`0..n_d-1` discrete,
         `n_d..n_d+n_c-1` continuous). Defaults to all variables.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
 
@@ -243,11 +240,7 @@ def representational_complexity(
     complexity : float
         Dimensionless weighted average source complexity across lattice atoms.
     """
-    assert comparator in (min, max, np.min, np.max), "The comparator must be min or max"
-    rc = 0.0
-    for atom in avg.keys():
-        rc += avg[atom] * comparator([len(source) for source in atom])
-    return float(rc / sum(avg.values()))
+    return _representational_complexity(avg, comparator)
 
 
 def idep_partial_information_decomposition(
@@ -262,6 +255,10 @@ def idep_partial_information_decomposition(
 ) -> dict[str, float]:
     """Compute two-predictor `I_dep` PID atoms in nats on `(n_d, n_samples)` and `(n_c, n_samples)` data.
 
+    All-discrete selections use the discrete dependency lattice. For selections
+    with continuous rows the constrained edges are approximated by conditional
+    resampling and quantile binning.
+
     Parameters
     ----------
     inputs : tuple[tuple[int, ...], tuple[int, ...]]
@@ -274,8 +271,7 @@ def idep_partial_information_decomposition(
     continuous_vars : NDArray[np.floating]
         Continuous variables of shape `(n_c, n_samples)`.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors for `"knn"` estimation and conditional
         target resampling.

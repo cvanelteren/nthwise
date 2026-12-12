@@ -10,7 +10,7 @@ const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
 const quickCode = `import numpy as np
 import nthwise as nw
 
-# Exact discrete O-information and I_dep PID (bits)
+# Discrete O-information and I_dep PID (bits)
 xor = {(0, 0, 0): 0.25, (0, 1, 1): 0.25, (1, 0, 1): 0.25, (1, 1, 0): 0.25}
 _, o_xor = nw.discrete.o_information(xor)
 pid_xor = nw.discrete.idep_partial_information_decomposition(((0,), (1,)), (2,), xor)
@@ -98,12 +98,14 @@ Markov Connected Info: [0.6733, 0.0]`;
       <h2>Measured speedups</h2>
       <p class="lead">
         We benchmarked nthwise against dit (v2.4) and syntropy on the same inputs and checked
-        numerical agreement on every task.
+        numerical agreement on every task. The timings and numerical differences below predate
+        the estimator corrections. The <a href="https://github.com/cvanelteren/nthwise/blob/main/MEASURE_AUDIT.md#verification">measure audit</a>
+        reports the updated comparisons.
       </p>
       <p>
-        Against dit, nthwise runs 32.5x to 490.1x faster across nine discrete and PID tasks.
-        Closed-form outputs agree within 7.77e-16 bits, and iterative proportional fitting agrees
-        within 8.95e-8 bits. Against syntropy, nthwise runs 1.3x to 311.4x faster across thirteen
+        Against dit, nthwise ran 32.5x to 490.1x faster across nine discrete and PID tasks.
+        Closed-form outputs agreed within 7.77e-16 bits, and iterative proportional fitting agreed
+        within 8.95e-8 bits. Against syntropy, nthwise ran 1.3x to 311.4x faster across thirteen
         discrete, Gaussian, KNN, and mixed tasks with agreement within 2.62e-14.
       </p>
     </div>

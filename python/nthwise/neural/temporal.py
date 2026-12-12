@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 from .. import _core
+from ..utils.utils import _integer_lags
 from .utils import _to_f64_2d, NormalizingFlow
 
 
@@ -339,7 +340,7 @@ def information_decay(
         information in nats.
     """
     d = _to_f64_2d(data)
-    lag_list = list(range(1, 11)) if lags is None else [int(l) for l in lags]
+    lag_list = list(range(1, 11)) if lags is None else _integer_lags(lags)
     return _core.impact.neural_information_decay(
         d,
         lag_list,
@@ -386,7 +387,10 @@ def information_impact(
         Decay model: `"double_exp"`, `"single_exp"`, `"numerical"`, or
         `"trapz"`.
     horizon : str, default="infinite"
-        Integration window for transient impact: `"infinite"` or `"finite"`.
+        Use `"infinite"` or `"finite"` for a continuous integral. For a
+        unit-step sum from the first lag select `"discrete_infinite"` or
+        `"discrete_finite"`. The finite sum includes the last lag. Numerical
+        sums require consecutive lags and a finite horizon.
     flow_kwargs : dict[str, Any] or None, default=None
         Optional architecture overrides (`num_layers`, `hidden_features`,
         `dropout_probability`, `seed`).
@@ -406,7 +410,7 @@ def information_impact(
         Information values are in nats.
     """
     d = _to_f64_2d(data)
-    lag_list = list(range(1, 11)) if lags is None else [int(l) for l in lags]
+    lag_list = list(range(1, 11)) if lags is None else _integer_lags(lags)
     return _core.impact.neural_information_impact(
         d,
         lag_list,

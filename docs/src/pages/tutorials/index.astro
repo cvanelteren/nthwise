@@ -62,8 +62,8 @@ const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
         <tr>
           <td><a href={href('/tutorials/discrete')}>nthwise.discrete</a></td>
           <td>dict of state tuples or (d, N) int array</td>
-          <td>bits</td>
-          <td>Exact categorical distributions, PID, IPF connected information, Lempel-Ziv rates</td>
+          <td>bits or nats</td>
+          <td>Exact categorical distributions, finite-sample estimators, PID, connected information, Lempel-Ziv rates</td>
         </tr>
         <tr>
           <td><a href={href('/tutorials/epid')}>nthwise.epid</a></td>
@@ -75,7 +75,7 @@ const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
           <td><a href={href('/tutorials/gaussian')}>nthwise.gaussian</a></td>
           <td>cov (d, d) or data (d, N)</td>
           <td>nats</td>
-          <td>Closed-form linear Gaussian systems, IPS connected information, spectral rates</td>
+          <td>Closed-form Gaussian systems, pairwise connected information, spectral rates</td>
         </tr>
         <tr>
           <td><a href={href('/tutorials/knn')}>nthwise.knn</a></td>

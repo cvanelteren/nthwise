@@ -31,7 +31,9 @@ def constrained_maximum_entropy_distributions(
     max_iters : int, default=10_000
         Maximum number of iterative proportional fitting iterations.
     tol : float, default=1e-6
-        L1 convergence tolerance between successive distribution iterates.
+        Maximum L1 error in each constrained marginal. Raises `ValueError`
+        when IPF fails to meet this tolerance. Binary grids with all
+        leave-one-out marginals constrained use a one-dimensional solve.
 
     Returns
     -------
@@ -41,7 +43,8 @@ def constrained_maximum_entropy_distributions(
     """
     has_mc = marginal_constraints != [(None,)]
     has_order = order != -1
-    assert has_mc ^ has_order, "Give just one: fixed constraints or marginal order."
+    if has_mc == has_order:
+        raise ValueError("Supply either fixed constraints or a marginal order")
 
     states, probs, dec = encode_dist(joint_distribution)
     mc_arg = [list(c) for c in marginal_constraints] if has_mc else None

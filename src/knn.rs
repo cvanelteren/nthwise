@@ -6,7 +6,7 @@ use crate::gaussian::{
     hmin_differential_redundancy, ipm_differential_redundancy_phiid,
     ipm_differential_redundancy_pid, ContinuousPhiIdOutput, ContinuousPidOutput,
 };
-use crate::kdtree::KdTree;
+use crate::kdtree::{KdTree, lp_distance};
 use crate::lattices::{
     build_product_lattice, build_single_lattice, mobius_inversion_scalar, mobius_inversion_vec,
     Atom,
@@ -34,6 +34,38 @@ fn box_muller_normal(rng: &mut ChaCha8Rng) -> f64 {
 // Shannon measures (nats)
 // =========================================================================
 
+// log Γ(x) for x >= 1. Shift to the range where the Stirling expansion
+// through x^(-13) is accurate to double precision.
+fn log_gamma(mut x: f64) -> f64 {
+    let mut offset = 0.0;
+    while x < 10.0 {
+        offset -= x.ln();
+        x += 1.0;
+    }
+    let z = 1.0 / (x * x);
+    let correction = [
+        1.0 / 12.0,
+        -1.0 / 360.0,
+        1.0 / 1260.0,
+        -1.0 / 1680.0,
+        1.0 / 1188.0,
+        -691.0 / 360360.0,
+        1.0 / 156.0,
+    ]
+    .into_iter()
+    .rev()
+    .fold(0.0, |v, c| v * z + c);
+    offset + (x - 0.5) * x.ln() - x + 0.5 * crate::core_math::LN_TWO_PI + correction / x
+}
+
+/// Volume of the unit-radius Lp ball in logarithmic units.
+pub(crate) fn log_ball_volume(d: f64, p: f64) -> f64 {
+    if p.is_infinite() || d <= 1.0 {
+        return d * LOG_2;
+    }
+    d * (LOG_2 + log_gamma(1.0 + 1.0 / p)) - log_gamma(1.0 + d / p)
+}
+
 pub fn differential_entropy(
     data: &ArrayView2<f64>,
     k: usize,
@@ -44,6 +76,7 @@ pub fn differential_entropy(
 ) -> (Array2<f64>, f64) {
     let idxs_ = resolve_idxs(idxs, data.nrows());
     let d = idxs_.len() as f64;
+    let log_volume = log_ball_volume(d, p);
     let n = data.ncols();
     let psi_k = digamma(k as f64);
     let psi_n = digamma(n as f64);
@@ -62,14 +95,14 @@ pub fn differential_entropy(
     let mut ptw = Array2::<f64>::zeros((1, n));
     let mut sum = 0.0;
     for i in 0..n {
-        let val = -psi_k + psi_n + d * (2.0 * dists[[i, k]]).ln();
+        let val = -psi_k + psi_n + log_volume + d * dists[[i, k]].ln();
         ptw[[0, i]] = val;
         sum += val;
     }
     (ptw, sum / (n as f64))
 }
 
-/// NEW: KSG shared-radius conditional entropy H(X | Y) = <psi(n_y + 1) - psi(k) + d_x * ln(2 * eps_xy)>.
+/// Shared-radius conditional entropy uses the volume of the Lp ball in X.
 pub fn conditional_entropy(
     idxs_x: &[usize],
     idxs_y: &[usize],
@@ -79,6 +112,7 @@ pub fn conditional_entropy(
 ) -> (Array2<f64>, f64) {
     let n = data.ncols();
     let d_x = idxs_x.len() as f64;
+    let log_volume = log_ball_volume(d_x, p);
     let psi_k = digamma(k as f64);
 
     let mut idxs_xy = Vec::with_capacity(idxs_x.len() + idxs_y.len());
@@ -87,7 +121,8 @@ pub fn conditional_entropy(
 
     let sub_xy = subrows(data, &idxs_xy);
     let tree_xy = KdTree::from_cols(&sub_xy.view());
-    let (dists_xy, _) = tree_xy.query_batch_knn(&sub_xy.view(), k + 1, p);
+    let (dists_xy, _) =
+        tree_xy.query_product_knn(&sub_xy.view(), k + 1, p, idxs_x.len(), idxs_xy.len());
     let eps: Vec<f64> = (0..n).map(|i| dists_xy[[i, k]]).collect();
 
     let sub_y = subrows(data, idxs_y);
@@ -97,7 +132,7 @@ pub fn conditional_entropy(
     let mut ptw = Array2::<f64>::zeros((1, n));
     let mut sum = 0.0;
     for i in 0..n {
-        let val = digamma((counts_y[i] + 1) as f64) - psi_k + d_x * (2.0 * eps[i]).ln();
+        let val = digamma((counts_y[i] + 1) as f64) - psi_k + log_volume + d_x * eps[i].ln();
         ptw[[0, i]] = val;
         sum += val;
     }
@@ -137,7 +172,8 @@ pub fn mutual_information_1(
     // Note: matches upstream knn/shannon.py line 186 (joint query uses Chebyshev p=inf by default)
     let sub_xy = subrows(data, &idxs_xy);
     let tree_xy = KdTree::from_cols(&sub_xy.view());
-    let (dists_xy, _) = tree_xy.query_batch_knn(&sub_xy.view(), k + 1, f64::INFINITY);
+    let (dists_xy, _) =
+        tree_xy.query_product_knn(&sub_xy.view(), k + 1, p, idxs_x.len(), idxs_xy.len());
     let eps: Vec<f64> = (0..n).map(|i| dists_xy[[i, k]]).collect();
 
     let mut ptw = Array2::<f64>::from_elem((1, n), psi_k + psi_n);
@@ -151,30 +187,6 @@ pub fn mutual_information_1(
     }
     let avg = ptw.iter().sum::<f64>() / (n as f64);
     (ptw, avg)
-}
-
-fn vec_norm_p(a: &[f64], b: &[f64], p: f64) -> f64 {
-    if p.is_infinite() {
-        let mut m = 0.0_f64;
-        for i in 0..a.len() {
-            m = m.max((a[i] - b[i]).abs());
-        }
-        m
-    } else if (p - 2.0).abs() < 1e-12 {
-        a.iter()
-            .zip(b.iter())
-            .map(|(x, y)| (x - y).powi(2))
-            .sum::<f64>()
-            .sqrt()
-    } else if (p - 1.0).abs() < 1e-12 {
-        a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).sum()
-    } else {
-        a.iter()
-            .zip(b.iter())
-            .map(|(x, y)| (x - y).abs().powf(p))
-            .sum::<f64>()
-            .powf(1.0 / p)
-    }
 }
 
 pub fn mutual_information_2(
@@ -194,7 +206,8 @@ pub fn mutual_information_2(
 
     let sub_xy = subrows(data, &idxs_xy);
     let tree_xy = KdTree::from_cols(&sub_xy.view());
-    let (_, indices) = tree_xy.query_batch_knn(&sub_xy.view(), k + 1, p);
+    let (_, indices) =
+        tree_xy.query_product_knn(&sub_xy.view(), k + 1, p, idxs_x.len(), idxs_xy.len());
 
     let mut ptw = Array2::<f64>::from_elem((1, n), psi_k - (1.0 / (k as f64)) + psi_n);
     for idxs in [idxs_x, idxs_y] {
@@ -212,7 +225,7 @@ pub fn mutual_information_2(
                 for dim in 0..d {
                     b[dim] = sub[[dim, nb]];
                 }
-                let norm = vec_norm_p(&a, &b, p);
+                let norm = lp_distance(&a, &b, p);
                 if norm > eps[i] {
                     eps[i] = norm;
                 }
@@ -254,7 +267,13 @@ pub fn conditional_mutual_information(
 
     let sub_joint = subrows(data, &idxs_joint);
     let tree_joint = KdTree::from_cols(&sub_joint.view());
-    let (dists, _) = tree_joint.query_batch_knn(&sub_joint.view(), k + 1, p);
+    let (dists, _) = tree_joint.query_product_knn(
+        &sub_joint.view(),
+        k + 1,
+        p,
+        idxs_x.len(),
+        idxs_x.len() + idxs_y.len(),
+    );
     let eps: Vec<f64> = (0..n).map(|i| dists[[i, k]]).collect();
 
     let mut ptw = Array2::<f64>::from_elem((1, n), psi_k);
@@ -264,7 +283,8 @@ pub fn conditional_mutual_information(
     {
         let sub = subrows(data, idxs);
         let tree = KdTree::from_cols(&sub.view());
-        let counts = tree.count_within_radii(&sub.view(), &eps, true, true, p);
+        let counts =
+            tree.count_product_radii(&sub.view(), &eps, true, true, p, idxs.len() - idxs_z.len());
         for i in 0..n {
             let psi_c = digamma((counts[i] + 1) as f64);
             if ci == 0 {
@@ -290,6 +310,9 @@ pub fn kullback_leibler_divergence(
     let d = posterior_data.nrows() as f64;
     let n = posterior_data.ncols();
     let m = prior_data.ncols();
+    if k == 0 || k >= n || k > m || p.is_nan() || p < 1.0 {
+        return Err("Require 1 <= k < n_posterior, k <= n_prior and p >= 1".into());
+    }
 
     let tree_p = KdTree::from_cols(posterior_data);
     let tree_q = KdTree::from_cols(prior_data);
@@ -303,7 +326,8 @@ pub fn kullback_leibler_divergence(
     for i in 0..n {
         let rho = dists_within[[i, k]];
         let nu = dists_between[[i, k - 1]];
-        let val = d * (nu / rho).ln() + log_ratio_nm;
+        check_wkv_radii(rho, nu)?;
+        let val = d * (nu.ln() - rho.ln()) + log_ratio_nm;
         ptw.push(val);
         sum += val;
     }
@@ -552,6 +576,9 @@ pub fn co_information(
     if m == 1 {
         return differential_entropy(data, k, Some(&idxs_), p, 0.0, 0);
     }
+    // Every group here is scalar. The product of the scalar balls uses
+    // the maximum distance for all p, just as in two-scalar KSG-1.
+    let p = f64::INFINITY;
 
     let psi_k = digamma(k as f64);
     let psi_n = digamma(n as f64);
@@ -591,6 +618,9 @@ pub fn tse_complexity(
 ) -> Result<f64, String> {
     let idxs_ = resolve_idxs(idxs, data.nrows());
     let n = idxs_.len();
+    if num_samples == 0 {
+        return Err("num_samples must be positive".into());
+    }
     let tc_whole = total_correlation(data, k, Some(&idxs_), algorithm)?.1;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
 
@@ -629,6 +659,9 @@ pub fn connected_information(
     maximum_order: Option<usize>,
     n_bins: Option<usize>,
 ) -> Result<Vec<f64>, String> {
+    if n_bins.is_some_and(|n| n < 2) {
+        return Err("n_bins must be at least 2.".into());
+    }
     let idxs_ = resolve_idxs(idxs, data.nrows());
     let n = idxs_.len();
     let max_ord = maximum_order.unwrap_or(n);
@@ -857,15 +890,28 @@ pub fn integrated_information_decomposition(
 
 /// Helper: compute paired WKV local entropies `(h_post, h_prior)` on posterior samples
 /// for every nonempty subset, such that `h_prior[S] - h_post[S] == d_kl_WKV(P_S || Q_S)`.
+fn check_wkv_radii(rho: f64, nu: f64) -> Result<(), String> {
+    if rho <= 0.0 || nu <= 0.0 || !rho.is_finite() || !nu.is_finite() {
+        return Err(
+            "KNN divergence requires positive finite within- and cross-sample radii".into(),
+        );
+    }
+    Ok(())
+}
+
 fn wkv_local_entropies_subset(
     post_sub: &ArrayView2<f64>,
     prior_sub: &ArrayView2<f64>,
     k: usize,
     p: f64,
-) -> (Array2<f64>, Array2<f64>) {
+) -> Result<(Array2<f64>, Array2<f64>), String> {
     let d = post_sub.nrows() as f64;
+    let log_volume = log_ball_volume(d, p);
     let n = post_sub.ncols();
     let m = prior_sub.ncols();
+    if k == 0 || k >= n || k > m || p.is_nan() || p < 1.0 {
+        return Err("Require 1 <= k < n_posterior, k <= n_prior and p >= 1".into());
+    }
     let psi_k = digamma(k as f64);
     let ln_n1 = ((n - 1) as f64).ln();
     let ln_m = (m as f64).ln();
@@ -878,10 +924,11 @@ fn wkv_local_entropies_subset(
     let mut h_p = Array2::<f64>::zeros((1, n));
     let mut h_q = Array2::<f64>::zeros((1, n));
     for i in 0..n {
-        h_p[[0, i]] = -psi_k + ln_n1 + d * (2.0 * dists_p[[i, k]]).ln();
-        h_q[[0, i]] = -psi_k + ln_m + d * (2.0 * dists_q[[i, k - 1]]).ln();
+        check_wkv_radii(dists_p[[i, k]], dists_q[[i, k - 1]])?;
+        h_p[[0, i]] = -psi_k + ln_n1 + log_volume + d * dists_p[[i, k]].ln();
+        h_q[[0, i]] = -psi_k + ln_m + log_volume + d * dists_q[[i, k - 1]].ln();
     }
-    (h_p, h_q)
+    Ok((h_p, h_q))
 }
 
 /// NEW: Generalized Information Decomposition for KNN (exact sum == KNN KL divergence!).
@@ -909,7 +956,7 @@ pub fn generalized_information_decomposition(
     for s in subsets {
         let ps = subrows(&post_sub.view(), &s);
         let qs = subrows(&prior_sub.view(), &s);
-        let (hp, hq) = wkv_local_entropies_subset(&ps.view(), &qs.view(), k, p);
+        let (hp, hq) = wkv_local_entropies_subset(&ps.view(), &qs.view(), k, p)?;
         src_post.insert(s.clone(), hp);
         src_prior.insert(s, hq);
     }
@@ -960,6 +1007,9 @@ pub fn idep_partial_information_decomposition(
     n_bins: Option<usize>,
     seed: u64,
 ) -> Result<IDepResult, String> {
+    if n_bins.is_some_and(|n| n < 2) {
+        return Err("n_bins must be at least 2.".into());
+    }
     let n0 = input_0.len();
     let n1 = input_1.len();
     let nt = target.len();
@@ -1094,6 +1144,9 @@ pub fn alpha_synergistic_entropy(
     }
     let idxs_ = resolve_idxs(idxs, data.nrows());
     let n = idxs_.len();
+    if num_samples == Some(0) {
+        return Err("num_samples must be positive".into());
+    }
     if alpha == 0 || alpha > n {
         return Err(format!("alpha must be in 1..={}, got {}", n, alpha));
     }
@@ -1208,6 +1261,9 @@ fn spectra_from_source_map(
         return Err("The optional definitions are 'min', 'max', or 'avg'.".into());
     }
     let full: Vec<usize> = (0..n).collect();
+    if num_samples == Some(0) {
+        return Err("num_samples must be positive".into());
+    }
     let h_whole = &sources[&full];
     let mut spectra = Array2::<f64>::zeros((n, n_samples));
     let mut cum = vec![0.0; n_samples];
@@ -1287,6 +1343,9 @@ pub fn partial_kullback_leibler_spectra(
     p: f64,
     seed: u64,
 ) -> Result<(Array2<f64>, Vec<f64>), String> {
+    if posterior_data.nrows() != prior_data.nrows() {
+        return Err("Posterior and prior data must have the same number of variables.".into());
+    }
     let idxs_ = resolve_idxs(idxs, posterior_data.nrows());
     let n = idxs_.len();
     let n_samples = posterior_data.ncols();
@@ -1299,7 +1358,7 @@ pub fn partial_kullback_leibler_spectra(
     for s in powerset_nonempty(&local_all) {
         let ps = subrows(&post_sub.view(), &s);
         let qs = subrows(&prior_sub.view(), &s);
-        let (hp, hq) = wkv_local_entropies_subset(&ps.view(), &qs.view(), k, p);
+        let (hp, hq) = wkv_local_entropies_subset(&ps.view(), &qs.view(), k, p)?;
         src_post.insert(s.clone(), hp);
         src_prior.insert(s, hq);
     }
@@ -1451,11 +1510,36 @@ pub fn partial_information_spectra(
 // Temporal: Sample Entropy, Cross Sample Entropy + NEW KSG Information Rates
 // =========================================================================
 
+/// Subtract the common offset before summing, then scale before squaring.
+/// A constant row represents the same standardized template at every time.
+fn standardize_templates(series: &mut [f64]) {
+    let origin = series[0];
+    let scale = series.iter().map(|&v| (v - origin).abs()).fold(0.0, f64::max);
+    if scale == 0.0 {
+        series.fill(0.0);
+        return;
+    }
+    for v in series.iter_mut() {
+        *v = if scale.is_finite() {
+            (*v - origin) / scale
+        } else {
+            // Opposite signs can make the range exceed the largest float.
+            *v / f64::MAX
+        };
+    }
+    let n = series.len() as f64;
+    let mean = series.iter().sum::<f64>() / n;
+    let std = (series.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n).sqrt();
+    for v in series {
+        *v = (*v - mean) / std;
+    }
+}
+
 pub fn sample_entropy(
     idx: usize,
     data: &ArrayView2<f64>,
     m: usize,
-    mut r: f64,
+    r: f64,
     normalize_r: bool,
     norm: f64,
 ) -> f64 {
@@ -1464,12 +1548,9 @@ pub fn sample_entropy(
         return f64::INFINITY;
     }
     let n = total - m;
-    let series: Vec<f64> = (0..total).map(|t| data[[idx, t]]).collect();
-
-    if normalize_r {
-        let mean = series.iter().sum::<f64>() / (total as f64);
-        let var = series.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / (total as f64);
-        r *= var.sqrt();
+    let mut series = data.row(idx).to_vec();
+    if normalize_r && r > 0.0 {
+        standardize_templates(&mut series);
     }
 
     let mut embed_small = Vec::with_capacity(n * m);
@@ -1508,20 +1589,10 @@ pub fn cross_sample_entropy(
     }
     let n = total - m;
 
-    let zscore_row = |row: usize| -> Vec<f64> {
-        let s: Vec<f64> = (0..total).map(|t| data[[row, t]]).collect();
-        let mean = s.iter().sum::<f64>() / (total as f64);
-        let var = s.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / (total as f64);
-        let std = var.sqrt();
-        if std == 0.0 {
-            vec![0.0; total]
-        } else {
-            s.into_iter().map(|v| (v - mean) / std).collect()
-        }
-    };
-
-    let sx = zscore_row(idx_x);
-    let sy = zscore_row(idx_y);
+    let mut sx = data.row(idx_x).to_vec();
+    let mut sy = data.row(idx_y).to_vec();
+    standardize_templates(&mut sx);
+    standardize_templates(&mut sy);
 
     let mut ex_small = Vec::with_capacity(n * m);
     let mut ey_small = Vec::with_capacity(n * m);
@@ -1552,7 +1623,7 @@ pub fn cross_sample_entropy(
 /// rows `0..d` = present `X_t`, rows `d..d*(1+lag)` = past `(X_{t-1}, ..., X_{t-lag})`.
 fn delay_embed(idxs: &[usize], data: &ArrayView2<f64>, lag: usize) -> Result<Array2<f64>, String> {
     let total = data.ncols();
-    if lag == 0 || total <= lag + 1 {
+    if lag == 0 || lag >= total.saturating_sub(1) {
         return Err("lag must be >= 1 and < n_samples - 1".into());
     }
     let d = idxs.len();
@@ -1579,6 +1650,9 @@ pub fn differential_entropy_rate(
     p: f64,
 ) -> Result<(Array2<f64>, f64), String> {
     let emb = delay_embed(idxs, data, lag)?;
+    if k == 0 || k >= emb.ncols() {
+        return Err("Require 1 <= k < n_samples - lag".into());
+    }
     let d = idxs.len();
     let present: Vec<usize> = (0..d).collect();
     let past: Vec<usize> = (d..d * (1 + lag)).collect();
@@ -1631,6 +1705,10 @@ fn delta_k_rate(
     p: f64,
 ) -> Result<(Array2<f64>, f64), String> {
     let n = idxs.len();
+    if n < 2 {
+        let emb = delay_embed(idxs, data, lag)?;
+        return Ok((Array2::zeros((1, emb.ncols())), 0.0));
+    }
     let mut marg_p = Vec::with_capacity(n);
     let mut marg_a = Vec::with_capacity(n);
     for &i in idxs {

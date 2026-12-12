@@ -17,7 +17,10 @@ def _to_f64_2d(data: Any) -> NDArray[np.float64]:
         arr = np.asarray(data)
     if arr.ndim == 1:
         arr = arr[:, None]
-    return np.ascontiguousarray(arr, dtype=np.float64)
+    arr = np.ascontiguousarray(arr, dtype=np.float64)
+    if arr.ndim != 2 or not arr.size or not np.isfinite(arr).all():
+        raise ValueError("Flows require nonempty, finite sample-by-variable arrays")
+    return arr
 
 
 def initialize_flow(
@@ -46,7 +49,7 @@ def initialize_flow(
     hidden_features : int, default=32
         Hidden layer width of each MADE network.
     dropout_probability : float, default=0.0
-        Dropout rate stored in the flow configuration.
+        Must be zero. The implemented flow has no dropout layers.
     seed : int, default=0
         Random seed for weight initialization.
 

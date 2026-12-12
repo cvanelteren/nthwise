@@ -40,8 +40,7 @@ def alpha_synergistic_entropy(
         Aggregation rule across subsets of size `alpha`: `"min"`, `"max"`, or
         `"avg"`.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
     seed : int, default=0
@@ -97,8 +96,7 @@ def partial_entropy_spectra(
     definition : str, default="min"
         Aggregation rule across subsets: `"min"`, `"max"`, or `"avg"`.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
     seed : int, default=0
@@ -160,8 +158,7 @@ def partial_kullback_leibler_spectra(
     definition : str, default="min"
         Aggregation rule across subsets: `"min"`, `"max"`, or `"avg"`.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
     seed : int, default=0
@@ -225,8 +222,7 @@ def partial_total_correlation_spectra(
     definition : str, default="min"
         Aggregation rule across subsets: `"min"`, `"max"`, or `"avg"`.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
     seed : int, default=0
@@ -288,8 +284,7 @@ def partial_information_spectra(
     definition : str, default="min"
         Aggregation rule across subsets: `"min"`, `"max"`, or `"avg"`.
     continuous_estimator : str, default="gaussian"
-        Estimator for continuous densities: `"gaussian"`, `"knn"`, or
-        `"neural"`.
+        Choose `"gaussian"`, `"gaussian_mixture"`, `"knn"`, or `"neural"`.
     k : int, default=5
         Number of nearest neighbors when `continuous_estimator="knn"`.
     seed : int, default=0

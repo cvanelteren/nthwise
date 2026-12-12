@@ -19,3 +19,6 @@ __pycache__/
 docs/node_modules/
 docs/dist/
 docs/.astro/
+
+# Lean build products and dependencies
+/formal/.lake/

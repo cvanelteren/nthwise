@@ -1,4 +1,4 @@
-use crate::core_math::{binom, combinations, digamma, powerset_nonempty, LOG_2};
+use crate::core_math::{binom, combinations, digamma, kl_cell, powerset_nonempty, LOG_2};
 use crate::lattices::{
     build_product_lattice, build_single_lattice, mobius_inversion_scalar, Atom, ProductAtom,
 };
@@ -226,6 +226,94 @@ pub fn conditional_entropy(
     (ptw, avg)
 }
 
+// Accumulate KL against an implicit product law on just the supplied
+// states. If some cells are absent, sum(p-q) over the supplied cells
+// equals the omitted product mass, since both laws sum to one.
+#[derive(Default)]
+struct ProductKl {
+    shifted: f64,
+    omitted: f64,
+}
+
+impl ProductKl {
+    fn add(&mut self, p: f64, q: f64, log_q: impl FnOnce() -> f64) -> f64 {
+        let (lr, term) = if p > 0.0 && q < f64::MIN_POSITIVE {
+            // A positive product may round to zero even with finite log q.
+            let lr = p.ln() - log_q();
+            (lr, p.mul_add(lr, q - p))
+        } else {
+            kl_cell(p, q)
+        };
+        self.shifted += term;
+        self.omitted += p - q;
+        lr / LOG_2
+    }
+
+    fn bits(self, complete: bool, missing_mass: impl FnOnce() -> f64) -> f64 {
+        let missing = if complete {
+            0.0
+        } else if self.omitted.abs() + self.shifted < 1e-4 {
+            // Near independence the residual itself can lose all its
+            // significant digits, even when p and q are dyadic.
+            missing_mass()
+        } else {
+            self.omitted.max(0.0)
+        };
+        (self.shifted + missing) / LOG_2
+    }
+}
+
+// Sum the product mass outside a sparse table without expanding the
+// Cartesian grid. Every missing row has a first absent prefix. At each
+// factor, multiply the mass of each present prefix by the probability of
+// drawing a symbol that would take it outside the table.
+fn missing_product_mass(dist: &DiscreteDist, ends: impl IntoIterator<Item = usize>) -> f64 {
+    let mut prefix_mass = vec![1.0; dist.len()];
+    let mut missing = 0.0;
+    let mut start = 0;
+    for end in ends {
+        let mut marginal = FxHashMap::default();
+        for (s, &p) in dist.states.iter().zip(&dist.probs) {
+            *marginal.entry(&s[start..end]).or_insert(0.0) += p;
+        }
+        let mut sorted: Vec<_> = marginal.into_iter().collect();
+        sorted.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+        let mut rank = FxHashMap::default();
+        let mut tail = vec![0.0; sorted.len() + 1];
+        for (i, &(symbol, p)) in sorted.iter().enumerate().rev() {
+            rank.insert(symbol, i);
+            tail[i] = p + tail[i + 1];
+        }
+        let mut prefixes = FxHashMap::default();
+        for (s, mass) in dist.states.iter().zip(&mut prefix_mass) {
+            let i = rank[&s[start..end]];
+            prefixes
+                .entry(&s[..start])
+                .or_insert_with(|| (*mass, FxHashSet::default()))
+                .1
+                .insert(i);
+            *mass *= sorted[i].1;
+        }
+        for (mass, seen) in prefixes.into_values() {
+            let k = seen.len();
+            if k == sorted.len() {
+                continue;
+            }
+            // Split after the k largest weights. Seen tail weights can
+            // never outweigh the missed head weights. This both avoids
+            // cancellation and limits work per prefix to O(k).
+            let head: f64 = (0..k)
+                .filter(|i| !seen.contains(i))
+                .map(|i| sorted[i].1)
+                .sum();
+            let used: f64 = seen.iter().filter(|&&i| i >= k).map(|&i| sorted[i].1).sum();
+            missing += mass * ((head - used) + tail[k]);
+        }
+        start = end;
+    }
+    missing
+}
+
 pub fn mutual_information(
     idxs_x: &[usize],
     idxs_y: &[usize],
@@ -235,25 +323,23 @@ pub fn mutual_information(
     let mut idxs_xy = Vec::with_capacity(nx + idxs_y.len());
     idxs_xy.extend_from_slice(idxs_x);
     idxs_xy.extend_from_slice(idxs_y);
-
     let marginal_xy = get_marginal_distribution(&idxs_xy, dist);
     let marginal_x = get_marginal_distribution(idxs_x, dist);
     let marginal_y = get_marginal_distribution(idxs_y, dist);
 
     let mut ptw = FxHashMap::default();
-    let mut avg = 0.0;
-    for (s, &p_xy) in marginal_xy.states.iter().zip(marginal_xy.probs.iter()) {
+    let mut avg = ProductKl::default();
+    for (s, &p_xy) in marginal_xy.states.iter().zip(&marginal_xy.probs) {
+        let (sx, sy) = s.split_at(nx);
+        let p_x = marginal_x.get(sx).unwrap();
+        let p_y = marginal_y.get(sy).unwrap();
+        let mi = avg.add(p_xy, p_x * p_y, || p_x.ln() + p_y.ln());
         if p_xy > 0.0 {
-            let sx = &s[..nx];
-            let sy = &s[nx..];
-            let p_x = marginal_x.get(sx).unwrap();
-            let p_y = marginal_y.get(sy).unwrap();
-            let mi = (p_xy / (p_x * p_y)).log2();
             ptw.insert((sx.to_vec(), sy.to_vec()), mi);
-            avg += p_xy * mi;
         }
     }
-    (ptw, avg)
+    let complete = marginal_x.len().checked_mul(marginal_y.len()) == Some(marginal_xy.len());
+    (ptw, avg.bits(complete, || missing_product_mass(&marginal_xy, [nx, idxs_xy.len()])))
 }
 
 pub fn conditional_mutual_information(
@@ -262,56 +348,67 @@ pub fn conditional_mutual_information(
     idxs_z: &[usize],
     dist: &DiscreteDist,
 ) -> (FxHashMap<(State, State, State), f64>, f64) {
-    let nx = idxs_x.len();
-    let mut joint = Vec::with_capacity(nx + idxs_y.len());
-    joint.extend_from_slice(idxs_x);
-    joint.extend_from_slice(idxs_y);
-
-    let (ptw_xz, avg_xz) = conditional_entropy(idxs_x, idxs_z, dist);
-    let (ptw_yz, avg_yz) = conditional_entropy(idxs_y, idxs_z, dist);
-    let (ptw_xyz, avg_xyz) = conditional_entropy(&joint, idxs_z, dist);
-
-    let avg = avg_xz + avg_yz - avg_xyz;
+    // I(X;Y|Z) is an average of conditional KL divergences. Subtracting
+    // nearly equal conditional entropies erases weak associations.
+    let mut groups: FxHashMap<State, Vec<(State, f64)>> = FxHashMap::default();
+    for (s, &p) in dist.states.iter().zip(&dist.probs) {
+        groups
+            .entry(reduce_state(s, idxs_z))
+            .or_default()
+            .push((s.clone(), p));
+    }
+    let mut avg = 0.0;
     let mut ptw = FxHashMap::default();
-    for ((sxy, sz), &h_xyz) in &ptw_xyz {
-        let sx = sxy[..nx].to_vec();
-        let sy = sxy[nx..].to_vec();
-        let h_xz = ptw_xz[&(sx.clone(), sz.clone())];
-        let h_yz = ptw_yz[&(sy.clone(), sz.clone())];
-        ptw.insert((sx, sy, sz.clone()), h_xz + h_yz - h_xyz);
+    for (sz, mut rows) in groups {
+        let mass: f64 = rows.iter().map(|(_, p)| p).sum();
+        if mass == 0.0 {
+            continue;
+        }
+        for (_, p) in &mut rows {
+            *p /= mass;
+        }
+        let (local, mi) = mutual_information(idxs_x, idxs_y, &DiscreteDist::from_pairs(rows));
+        avg += mass * mi;
+        for ((sx, sy), value) in local {
+            ptw.insert((sx, sy, sz.clone()), value);
+        }
     }
     (ptw, avg)
+}
+
+fn check_support(posterior: &DiscreteDist, prior: &DiscreteDist) -> Result<(), String> {
+    for (s, &p) in posterior.states.iter().zip(posterior.probs.iter()) {
+        if p > 0.0 && prior.get(s).unwrap_or(0.0) <= 0.0 {
+            return Err("The support set of the prior must be a superset of the posterior".into());
+        }
+    }
+    Ok(())
 }
 
 pub fn kullback_leibler_divergence(
     posterior: &DiscreteDist,
     prior: &DiscreteDist,
 ) -> Result<(FxHashMap<State, f64>, f64), String> {
-    for (s, &p) in posterior.states.iter().zip(posterior.probs.iter()) {
-        if p > 0.0 && prior.get(s).unwrap_or(0.0) <= 0.0 {
-            return Err("The support set of the prior must be a superset of the posterior".into());
-        }
-    }
+    check_support(posterior, prior)?;
     let mut ptw = FxHashMap::default();
     let mut avg = 0.0;
-    for (s, &p) in posterior.states.iter().zip(posterior.probs.iter()) {
+    for (s, &q) in prior.states.iter().zip(&prior.probs) {
+        let p = posterior.get(s).unwrap_or(0.0);
+        let (lr, term) = kl_cell(p, q);
+        avg += term;
         if p > 0.0 {
-            let q = prior.get(s).unwrap();
-            let lr = (p / q).log2();
-            ptw.insert(s.clone(), lr);
-            avg += p * lr;
+            ptw.insert(s.clone(), lr / LOG_2);
         }
     }
-    Ok((ptw, avg))
+    Ok((ptw, avg / LOG_2))
 }
 
 // =========================================================================
 // Multivariate MI (bits)
 // =========================================================================
 
-pub fn total_correlation(dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
-    let n = dist.n_vars;
-    let marginals: Vec<FxHashMap<i64, f64>> = (0..n)
+fn univariate_marginals(dist: &DiscreteDist) -> Vec<FxHashMap<i64, f64>> {
+    (0..dist.n_vars)
         .map(|j| {
             let mut m = FxHashMap::default();
             for (s, &p) in dist.states.iter().zip(dist.probs.iter()) {
@@ -319,89 +416,44 @@ pub fn total_correlation(dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
             }
             m
         })
-        .collect();
+        .collect()
+}
 
+pub fn total_correlation(dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
+    let marginals = univariate_marginals(dist);
     let mut ptw = FxHashMap::default();
-    let mut avg = 0.0;
-    for (s, &p) in dist.states.iter().zip(dist.probs.iter()) {
+    let mut avg = ProductKl::default();
+    for (s, &p) in dist.states.iter().zip(&dist.probs) {
+        let factors = || marginals.iter().zip(s).map(|(m, x)| m[x]);
+        let val = avg.add(p, factors().product(), || factors().map(f64::ln).sum());
         if p > 0.0 {
-            let mut log_q = 0.0;
-            for j in 0..n {
-                log_q += marginals[j][&s[j]].log2();
-            }
-            let val = p.log2() - log_q;
             ptw.insert(s.clone(), val);
-            avg += p * val;
         }
     }
-    (ptw, avg)
+    let grid = marginals
+        .iter()
+        .try_fold(1usize, |v, m| v.checked_mul(m.len()));
+    (ptw, avg.bits(grid == Some(dist.len()), || missing_product_mass(dist, 1..=dist.n_vars)))
 }
 
 pub fn delta_k(k: i64, dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
     let n = dist.n_vars;
-    let marginals: Vec<FxHashMap<i64, f64>> = (0..n)
-        .map(|j| {
-            let mut m = FxHashMap::default();
-            for (s, &p) in dist.states.iter().zip(dist.probs.iter()) {
-                *m.entry(s[j]).or_insert(0.0) += p;
-            }
-            m
-        })
-        .collect();
-
-    let n_states = dist.len();
-    let mut ptw_tc = vec![0.0; n_states];
-    let mut avg_tc = 0.0;
-    for (idx, (s, &p)) in dist.states.iter().zip(dist.probs.iter()).enumerate() {
-        if p > 0.0 {
-            let mut log_q = 0.0;
-            for j in 0..n {
-                log_q += marginals[j][&s[j]].log2();
-            }
-            let val = p.log2() - log_q;
-            ptw_tc[idx] = val;
-            avg_tc += p * val;
-        }
+    let (mut ptw, tc) = total_correlation(dist);
+    let coeff = n as f64 - k as f64;
+    let mut avg = coeff * tc;
+    for v in ptw.values_mut() {
+        *v *= coeff;
     }
-
-    let coeff = (n as i64 - k) as f64;
-    let avg_whole = coeff * avg_tc;
-    let mut avg_sum_parts = 0.0;
-    let mut ptw_sum_parts = vec![0.0; n_states];
-
     for i in 0..n {
-        let residuals: Vec<usize> = (0..n).filter(|&j| j != i).collect();
-        let mut reduced_to_full: FxHashMap<State, Vec<usize>> = FxHashMap::default();
-        let mut reduced_prob: FxHashMap<State, f64> = FxHashMap::default();
-        for (idx, (s, &p)) in dist.states.iter().zip(dist.probs.iter()).enumerate() {
-            let r = reduce_state(s, &residuals);
-            reduced_to_full.entry(r.clone()).or_default().push(idx);
-            *reduced_prob.entry(r).or_insert(0.0) += p;
+        let residual: Vec<_> = (0..n).filter(|&j| j != i).collect();
+        let reduced = get_marginal_distribution(&residual, dist);
+        let (scores, part) = total_correlation(&reduced);
+        avg -= part;
+        for (s, v) in &mut ptw {
+            *v -= scores[&reduce_state(s, &residual)];
         }
-        let mut avg_r = 0.0;
-        for (sr, &pr) in &reduced_prob {
-            if pr > 0.0 {
-                let mut log_q = 0.0;
-                for (m, &orig_j) in residuals.iter().enumerate() {
-                    log_q += marginals[orig_j][&sr[m]].log2();
-                }
-                let val = pr.log2() - log_q;
-                avg_r += pr * val;
-                if let Some(full_idxs) = reduced_to_full.get(sr) {
-                    for &fi in full_idxs {
-                        ptw_sum_parts[fi] += val;
-                    }
-                }
-            }
-        }
-        avg_sum_parts += avg_r;
     }
-
-    let mut ptw = FxHashMap::default();
-    for (idx, s) in dist.states.iter().enumerate() {
-        ptw.insert(s.clone(), coeff * ptw_tc[idx] - ptw_sum_parts[idx]);
-    }
-    (ptw, avg_whole - avg_sum_parts)
+    (ptw, avg)
 }
 
 pub fn s_information(dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
@@ -430,24 +482,27 @@ pub fn description_complexity(dist: &DiscreteDist) -> (FxHashMap<State, f64>, f6
 }
 
 pub fn co_information(dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
-    let marginals = get_all_marginal_distributions(dist);
-    let h_marginals: Vec<(Vec<usize>, FxHashMap<State, f64>)> = marginals
-        .into_iter()
-        .map(|(src, m)| (src, shannon_entropy(&m).0))
-        .collect();
-
-    let mut ptw = FxHashMap::default();
-    let mut avg = 0.0;
-    for (s, &p) in dist.states.iter().zip(dist.probs.iter()) {
-        if p > 0.0 {
-            let mut val = 0.0;
-            for (src, hm) in &h_marginals {
-                let sign = if src.len() % 2 == 1 { -1.0 } else { 1.0 };
-                let rs = reduce_state(s, src);
-                val -= sign * hm[&rs];
+    if dist.n_vars < 2 {
+        return shannon_entropy(dist);
+    }
+    // Singleton entropies cancel. Expressing the sum in terms of TC
+    // preserves small interaction terms (see co_information_tc in Lean).
+    let (mut ptw, mut avg) = total_correlation(dist);
+    if dist.n_vars % 2 == 1 {
+        avg = -avg;
+        for v in ptw.values_mut() {
+            *v = -*v;
+        }
+    }
+    let all: Vec<_> = (0..dist.n_vars).collect();
+    for k in 2..dist.n_vars {
+        let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+        for group in combinations(&all, k) {
+            let (scores, tc) = total_correlation(&get_marginal_distribution(&group, dist));
+            avg += sign * tc;
+            for (s, v) in &mut ptw {
+                *v += sign * scores[&reduce_state(s, &group)];
             }
-            ptw.insert(s.clone(), val);
-            avg += p * val;
         }
     }
     (ptw, avg)
@@ -491,6 +546,176 @@ pub fn tse_complexity(dist: &DiscreteDist, num_samples: usize, seed: u64) -> f64
 // Optimization: Constrained Maximum Entropy Distributions (Fast IPF)
 // =========================================================================
 
+// With all (n-1)-marginals fixed on a binary grid, any perturbation flips
+// sign across each edge. Hence q = p + t on even cells and p - t on odd
+// cells. The entropy derivative vanishes when the two parity products agree.
+// The feasible interval can collapse to a point, e.g. for the AND gate.
+fn binary_maxent(p: &[f64]) -> Vec<f64> {
+    let parity = |i: usize| (i.count_ones() & 1) as usize;
+    let mut minima = [f64::INFINITY; 2];
+    for (i, &v) in p.iter().enumerate() {
+        let k = parity(i);
+        minima[k] = minima[k].min(v);
+    }
+    let width = minima[0] + minima[1];
+    let half = width / 2.0;
+    if half == 0.0 {
+        return p.to_vec();
+    }
+
+    // At either endpoint the smallest cell of one parity vanishes. Solve
+    // directly for its distance from the nearer endpoint. Computing p_i ± t
+    // would discard that cell when the optimum is many ulps closer to the
+    // endpoint than to zero, even when its probability is representable.
+    let mut offsets: Vec<_> = p
+        .iter()
+        .enumerate()
+        .map(|(i, v)| v - minima[parity(i)])
+        .collect();
+    let log_ratio = |side: usize, distance: f64| {
+        let mut sum = 0.0;
+        for (i, &v) in offsets.iter().enumerate() {
+            if parity(i) == side {
+                sum += (v + distance).ln();
+            } else {
+                sum -= (v + (width - distance)).ln();
+            }
+        }
+        sum
+    };
+    let side = usize::from(log_ratio(0, half) < 0.0);
+    let (mut lo, mut hi) = (0.0, half);
+    let distance = loop {
+        let mid = (lo + hi) / 2.0;
+        if mid == lo || mid == hi {
+            break hi;
+        }
+        let ratio = log_ratio(side, mid);
+        if ratio == 0.0 {
+            break mid;
+        } else if ratio < 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    };
+    for (i, v) in offsets.iter_mut().enumerate() {
+        *v += if parity(i) == side {
+            distance
+        } else {
+            width - distance
+        };
+    }
+    offsets
+}
+
+struct ConstraintPlan {
+    n_bins: usize,
+    target_probs: Vec<f64>,
+    state_to_bin: Vec<usize>,
+}
+
+// IPF may converge as slowly as 1/iterations for boundary solutions. Take
+// an occasional damped Newton step in the same log-linear model. Denote the
+// stacked marginalization operator by A and current masses by q. We want
+// A diag(q) d = A(p-q), d in range(Aᵀ). Applying Aᵀ diag(1/Aq) gives a
+// self-adjoint system in the q-weighted inner product. Its matrix-vector
+// product uses only marginal sums, without building a dense Hessian.
+fn accelerate_ipf(q: &mut [f64], plans: &[ConstraintPlan], observed: &[f64]) {
+    let n = q.len();
+    let mut residual = vec![0.0; n];
+    let masses: Vec<_> = plans.iter().map(|plan| {
+        let mut marginal = vec![0.0; plan.n_bins];
+        for (&b, &x) in plan.state_to_bin.iter().zip(q.iter()) {
+            marginal[b] += x;
+        }
+        for (i, &b) in plan.state_to_bin.iter().enumerate() {
+            if marginal[b] > 0.0 && q[i] > 0.0 {
+                residual[i] += (plan.target_probs[b] - marginal[b]) / marginal[b];
+            }
+        }
+        marginal
+    }).collect();
+    let dot = |x: &[f64], y: &[f64]| -> f64 {
+        (0..n).map(|i| q[i] * x[i] * y[i]).sum()
+    };
+    let mut d = vec![0.0; n];
+    let mut search = residual.clone();
+    let initial = dot(&residual, &residual);
+    let mut r2 = initial;
+    let mut action = vec![0.0; n];
+    let mut sums = vec![0.0; n];
+    for _ in 0..n.min(128) {
+        if r2 <= initial * 1e-22 || !r2.is_finite() {
+            break;
+        }
+        action.fill(0.0);
+        for (plan, marginal) in plans.iter().zip(&masses) {
+            sums[..plan.n_bins].fill(0.0);
+            for (i, &b) in plan.state_to_bin.iter().enumerate() {
+                sums[b] += q[i] * search[i];
+            }
+            for (i, &b) in plan.state_to_bin.iter().enumerate() {
+                if q[i] > 0.0 {
+                    action[i] += sums[b] / marginal[b];
+                }
+            }
+        }
+        let denom = dot(&search, &action);
+        if denom <= 0.0 || !denom.is_finite() {
+            break;
+        }
+        let alpha = r2 / denom;
+        for i in 0..n {
+            d[i] += alpha * search[i];
+            residual[i] -= alpha * action[i];
+        }
+        let next = dot(&residual, &residual);
+        for i in 0..n {
+            search[i] = residual[i] + (next / r2) * search[i];
+        }
+        r2 = next;
+    }
+
+    // Backtrack until KL(p || q) decreases. Multiplication by exp(step*d)
+    // preserves all structural zeros and the log-linear form on the support.
+    let slope: f64 = (0..n).map(|i| (observed[i] - q[i]) * d[i]).sum();
+    if !slope.is_finite() || slope <= 0.0 {
+        return;
+    }
+    let target: f64 = (0..n).map(|i| observed[i] * d[i]).sum();
+    let mut step = 1.0;
+    for _ in 0..32 {
+        let mut delta = 0.0;
+        for i in 0..n {
+            delta += q[i] * (step * d[i]).exp_m1();
+        }
+        if delta.is_finite() && delta > -1.0 && delta.ln_1p() <= step * (target - 0.01 * slope) {
+            for i in 0..n {
+                action[i] = q[i] * (step * d[i]).exp() / (1.0 + delta);
+            }
+            if (0..n).all(|i| action[i].is_finite() && (observed[i] == 0.0 || action[i] > 0.0)) {
+                q.copy_from_slice(&action);
+                return;
+            }
+        }
+        step *= 0.5;
+    }
+}
+
+fn check_maxent_law(dist: &DiscreteDist) -> Result<(), String> {
+    let n = dist.n_vars;
+    if n == 0
+        || dist.states.len() != dist.probs.len()
+        || dist.states.iter().any(|s| s.len() != n)
+        || dist.probs.iter().any(|&v| !v.is_finite() || v < 0.0)
+        || (dist.probs.iter().sum::<f64>() - 1.0).abs() > 1e-7
+    {
+        return Err("Maximum entropy needs a normalized law over one or more variables.".into());
+    }
+    Ok(())
+}
+
 pub fn constrained_maximum_entropy_distributions(
     dist: &DiscreteDist,
     marginal_constraints: Option<&[Vec<usize>]>,
@@ -502,7 +727,19 @@ pub fn constrained_maximum_entropy_distributions(
         return Err("Give just one: fixed constraints or marginal order.".into());
     }
 
+    check_maxent_law(dist)?;
     let n = dist.n_vars;
+    if order.is_some_and(|k| k == 0 || k > n) {
+        return Err("Marginal order must be between 1 and the number of variables.".into());
+    }
+    if max_iters == 0 || !tol.is_finite() || tol <= 0.0 {
+        return Err("max_iters and tol must be positive, with finite tol.".into());
+    }
+    if marginal_constraints.is_some_and(|cs| cs.iter().any(|c| {
+        c.iter().enumerate().any(|(i, &j)| j >= n || c[..i].contains(&j))
+    })) {
+        return Err("Each constraint must contain distinct, in-range variables.".into());
+    }
     let all_idxs: Vec<usize> = (0..n).collect();
     let constraints: Vec<Vec<usize>> = match (marginal_constraints, order) {
         (Some(mc), None) => mc.to_vec(),
@@ -527,7 +764,10 @@ pub fn constrained_maximum_entropy_distributions(
     }
 
     // Build Cartesian product state grid
-    let total_grid: usize = alphabets.iter().map(|a| a.len()).product();
+    let total_grid = alphabets
+        .iter()
+        .try_fold(1usize, |v, a| v.checked_mul(a.len()))
+        .ok_or("Maximum entropy grid is too large")?;
     let mut grid_states: Vec<State> = Vec::with_capacity(total_grid);
     let mut strides = vec![1usize; n];
     for i in (0..n.saturating_sub(1)).rev() {
@@ -558,13 +798,21 @@ pub fn constrained_maximum_entropy_distributions(
         return Ok(DiscreteDist::from_pairs(pairs));
     }
 
-    // Precompute compact index mappings for each constraint
-    struct ConstraintPlan {
-        n_bins: usize,
-        target_probs: Vec<f64>,
-        state_to_bin: Vec<usize>,
+    let fixed_joint = constraints.iter().any(|c| c.len() == n);
+    let all_facets = n >= 2 && alphabets.iter().all(|a| a.len() == 2) &&
+        (0..n).all(|i| constraints.iter().any(|c| c.len() == n - 1 && !c.contains(&i)));
+    if fixed_joint || all_facets {
+        let p: Vec<_> = grid_states
+            .iter()
+            .map(|s| dist.get(s).unwrap_or(0.0))
+            .collect();
+        let q = if fixed_joint { p } else { binary_maxent(&p) };
+        return Ok(DiscreteDist::from_pairs(
+            grid_states.into_iter().zip(q).collect(),
+        ));
     }
 
+    // Precompute compact index mappings for each constraint.
     let mut plans: Vec<ConstraintPlan> = Vec::with_capacity(constraints.len());
     for c in &constraints {
         let target_marg = get_marginal_distribution(c, dist);
@@ -590,12 +838,11 @@ pub fn constrained_maximum_entropy_distributions(
     }
 
     let mut q = vec![1.0 / (total_grid as f64); total_grid];
-    let mut prev = vec![0.0; total_grid];
     let mut cur_marg: Vec<f64> = Vec::new();
     let mut scales: Vec<f64> = Vec::new();
 
-    for _ in 0..max_iters {
-        prev.copy_from_slice(&q);
+    let mut observed = None;
+    for sweep in 1..=max_iters {
         for plan in &plans {
             cur_marg.clear();
             cur_marg.resize(plan.n_bins, 0.0);
@@ -623,18 +870,32 @@ pub fn constrained_maximum_entropy_distributions(
                 }
             }
         }
-        let diff: f64 = prev
-            .iter()
-            .zip(q.iter())
-            .map(|(a, b)| (a - b).abs())
-            .sum();
-        if diff < tol {
-            break;
+        if sweep >= 16 && sweep % 4 == 0 {
+            let p = observed.get_or_insert_with(|| {
+                grid_states
+                    .iter()
+                    .map(|s| dist.get(s).unwrap_or(0.0))
+                    .collect::<Vec<_>>()
+            });
+            accelerate_ipf(&mut q, &plans, p);
+        }
+        // A small change between iterates does not certify feasibility,
+        // particularly on the boundary of the simplex.
+        let feasible = plans.iter().all(|plan| {
+            cur_marg.clear();
+            cur_marg.extend_from_slice(&plan.target_probs);
+            for (si, &prob) in q.iter().enumerate() {
+                cur_marg[plan.state_to_bin[si]] -= prob;
+            }
+            cur_marg.iter().map(|r| r.abs()).sum::<f64>() <= tol
+        });
+        if feasible {
+            return Ok(DiscreteDist::from_pairs(
+                grid_states.into_iter().zip(q).collect(),
+            ));
         }
     }
-
-    let pairs: Vec<(State, f64)> = grid_states.into_iter().zip(q).collect();
-    Ok(DiscreteDist::from_pairs(pairs))
+    Err("IPF did not match all constrained marginals within tolerance".into())
 }
 
 pub fn connected_information(
@@ -642,20 +903,26 @@ pub fn connected_information(
     maximum_order: Option<usize>,
 ) -> Result<Vec<f64>, String> {
     let max_ord = maximum_order.unwrap_or(dist.n_vars);
-    let mut entropies = Vec::with_capacity(max_ord);
-    for order in 1..=max_ord {
-        let maxent = constrained_maximum_entropy_distributions(
-            dist,
-            None,
-            Some(order),
-            10_000,
-            1e-6,
-        )?;
-        entropies.push(shannon_entropy(&maxent).1);
+    if !(1..=dist.n_vars).contains(&max_ord) {
+        return Err("maximum_order must be between 1 and the number of variables.".into());
     }
-    let profile: Vec<f64> = (1..entropies.len())
-        .map(|i| entropies[i - 1] - entropies[i])
-        .collect();
+    check_maxent_law(dist)?;
+    // The projected distributions share all univariate marginals, hence
+    // H(Q_{k-1}) - H(Q_k) = TC(Q_k) - TC(Q_{k-1}). The endpoints are
+    // the product (TC = 0) and the original law, neither needs a grid.
+    let mut previous = 0.0;
+    let mut profile = Vec::with_capacity(max_ord - 1);
+    for order in 2..=max_ord {
+        let tc = if order == dist.n_vars {
+            total_correlation(dist).1
+        } else {
+            let q =
+                constrained_maximum_entropy_distributions(dist, None, Some(order), 10_000, 1e-10)?;
+            total_correlation(&q).1
+        };
+        profile.push(tc - previous);
+        previous = tc;
+    }
     Ok(profile)
 }
 
@@ -714,6 +981,10 @@ pub fn hsx_discrete_redundancy(atom: &Atom, state: &[i64], dist: &DiscreteDist) 
     if dist.get(state).unwrap_or(0.0) == 0.0 {
         return 0.0;
     }
+    -union_probability(atom, state, dist).log2()
+}
+
+fn union_probability(atom: &Atom, state: &[i64], dist: &DiscreteDist) -> f64 {
     let mut union_prob = 0.0;
     for (s, &p) in dist.states.iter().zip(dist.probs.iter()) {
         let matches_any = atom
@@ -723,9 +994,8 @@ pub fn hsx_discrete_redundancy(atom: &Atom, state: &[i64], dist: &DiscreteDist) 
             union_prob += p;
         }
     }
-    -union_prob.log2()
+    union_prob
 }
-
 pub fn mmi_discrete_redundancy_pid(
     atom: &Atom,
     inputs: &[usize],
@@ -772,6 +1042,95 @@ fn sorted_union(a: &[usize], b: &[usize]) -> Vec<usize> {
     v
 }
 
+// Compile an antichain pair into global indices once for all observations.
+// A single PID target is the antichain containing that whole target.
+struct Events {
+    left: Atom,
+    right: Atom,
+    joint: Atom,
+}
+
+impl Events {
+    fn new(left: &Atom, right: Option<&Atom>, inputs: &[usize], target: &[usize]) -> Self {
+        let project = |group: &Atom, ids: &[usize]| -> Atom {
+            group
+                .iter()
+                .map(|g| {
+                    let mut v: Vec<_> = g.iter().map(|&i| ids[i]).collect();
+                    v.sort_unstable();
+                    v.dedup();
+                    v
+                })
+                .collect()
+        };
+        let left = project(left, inputs);
+        let right = match right {
+            None => vec![sorted_union(target, &[])],
+            Some(group) => project(group, target),
+        };
+        let mut joint = Vec::with_capacity(left.len() * right.len());
+        for a in &left {
+            for b in &right {
+                joint.push(sorted_union(a, b));
+            }
+        }
+        Self { left, right, joint }
+    }
+
+    fn score_from_surprisals(&self, h: impl Fn(&Atom) -> f64) -> f64 {
+        h(&self.left) + h(&self.right) - h(&self.joint)
+    }
+
+    fn score(&self, mass: impl Fn(&Atom) -> f64) -> f64 {
+        let (p, x, y) = (mass(&self.joint), mass(&self.left), mass(&self.right));
+        if x * y < f64::MIN_POSITIVE {
+            p.log2() - x.log2() - y.log2()
+        } else {
+            kl_cell(p, x * y).0 / LOG_2
+        }
+    }
+}
+
+// Taking the minimum of surprisals corresponds to taking the largest
+// matching probability. Keep these masses in probability space until
+// the log ratio, and only compute the marginals used by the lattice.
+fn event_marginals(
+    events: &[Events],
+    dist: &DiscreteDist,
+    kind: &str,
+) -> Option<FxHashMap<Vec<usize>, DiscreteDist>> {
+    if kind != "ipm" {
+        return None;
+    }
+    let mut result = FxHashMap::default();
+    for event in events {
+        for group in event.left.iter().chain(&event.right).chain(&event.joint) {
+            result
+                .entry(group.clone())
+                .or_insert_with(|| get_marginal_distribution(group, dist));
+        }
+    }
+    Some(result)
+}
+
+fn event_scores(
+    events: &[Events],
+    state: &[i64],
+    dist: &DiscreteDist,
+    marginals: Option<&FxHashMap<Vec<usize>, DiscreteDist>>,
+) -> Vec<f64> {
+    let mass = |atom: &Atom| {
+        if let Some(cache) = marginals {
+            atom.iter()
+                .map(|group| cache[group].get(&reduce_state(state, group)).unwrap())
+                .fold(0.0, f64::max)
+        } else {
+            union_probability(atom, state, dist)
+        }
+    };
+    events.iter().map(|event| event.score(mass)).collect()
+}
+
 pub fn ipm_discrete_redundancy_pid(
     atom: &Atom,
     inputs: &[usize],
@@ -780,21 +1139,8 @@ pub fn ipm_discrete_redundancy_pid(
     sources: &FxHashMap<State, FxHashMap<Vec<usize>, f64>>,
     dist: &DiscreteDist,
 ) -> f64 {
-    let atom_inputs: Atom = atom
-        .iter()
-        .map(|a| a.iter().map(|&x| inputs[x]).collect())
-        .collect();
-    let mn_inputs = hmin_discrete_redundancy(&atom_inputs, state, sources, dist);
-    let mut t_key = target.to_vec();
-    t_key.sort_unstable();
-    t_key.dedup();
-    let h_target = sources[state][&t_key];
-    let joint_atom: Atom = atom_inputs
-        .iter()
-        .map(|a| sorted_union(a, target))
-        .collect();
-    let mn_joint = hmin_discrete_redundancy(&joint_atom, state, sources, dist);
-    mn_inputs + h_target - mn_joint
+    Events::new(atom, None, inputs, target)
+        .score_from_surprisals(|g| hmin_discrete_redundancy(g, state, sources, dist))
 }
 
 pub fn ipm_discrete_redundancy_phiid(
@@ -805,27 +1151,8 @@ pub fn ipm_discrete_redundancy_phiid(
     sources: &FxHashMap<State, FxHashMap<Vec<usize>, f64>>,
     dist: &DiscreteDist,
 ) -> f64 {
-    let atom_inputs: Atom = atom
-        .0
-        .iter()
-        .map(|a| a.iter().map(|&x| inputs[x]).collect())
-        .collect();
-    let atom_target: Atom = atom
-        .1
-        .iter()
-        .map(|b| b.iter().map(|&y| target[y]).collect())
-        .collect();
-    let mn_inputs = hmin_discrete_redundancy(&atom_inputs, state, sources, dist);
-    let mn_target = hmin_discrete_redundancy(&atom_target, state, sources, dist);
-    let mut mn_joint = f64::INFINITY;
-    let state_sources = &sources[state];
-    for s1 in &atom_inputs {
-        for s2 in &atom_target {
-            let key = sorted_union(s1, s2);
-            mn_joint = mn_joint.min(state_sources[&key]);
-        }
-    }
-    mn_inputs + mn_target - mn_joint
+    Events::new(&atom.0, Some(&atom.1), inputs, target)
+        .score_from_surprisals(|g| hmin_discrete_redundancy(g, state, sources, dist))
 }
 
 pub fn isx_discrete_redundancy_pid(
@@ -833,24 +1160,13 @@ pub fn isx_discrete_redundancy_pid(
     inputs: &[usize],
     target: &[usize],
     state: &[i64],
-    sources: &FxHashMap<State, FxHashMap<Vec<usize>, f64>>,
+    _sources: &FxHashMap<State, FxHashMap<Vec<usize>, f64>>,
     dist: &DiscreteDist,
 ) -> f64 {
-    let atom_inputs: Atom = atom
-        .iter()
-        .map(|a| a.iter().map(|&x| inputs[x]).collect())
-        .collect();
-    let sx_inputs = hsx_discrete_redundancy(&atom_inputs, state, dist);
-    let mut t_key = target.to_vec();
-    t_key.sort_unstable();
-    t_key.dedup();
-    let h_target = sources[state][&t_key];
-    let joint_atom: Atom = atom_inputs
-        .iter()
-        .map(|a| sorted_union(a, target))
-        .collect();
-    let sx_joint = hsx_discrete_redundancy(&joint_atom, state, dist);
-    sx_inputs + h_target - sx_joint
+    if dist.get(state).unwrap_or(0.0) == 0.0 {
+        return 0.0;
+    }
+    Events::new(atom, None, inputs, target).score(|g| union_probability(g, state, dist))
 }
 
 pub fn isx_discrete_redundancy_phiid(
@@ -860,26 +1176,10 @@ pub fn isx_discrete_redundancy_phiid(
     state: &[i64],
     dist: &DiscreteDist,
 ) -> f64 {
-    let atom_inputs: Atom = atom
-        .0
-        .iter()
-        .map(|a| a.iter().map(|&x| inputs[x]).collect())
-        .collect();
-    let atom_target: Atom = atom
-        .1
-        .iter()
-        .map(|b| b.iter().map(|&y| target[y]).collect())
-        .collect();
-    let sx_inputs = hsx_discrete_redundancy(&atom_inputs, state, dist);
-    let sx_target = hsx_discrete_redundancy(&atom_target, state, dist);
-    let mut atom_joint = Vec::with_capacity(atom_inputs.len() * atom_target.len());
-    for s1 in &atom_inputs {
-        for s2 in &atom_target {
-            atom_joint.push(sorted_union(s1, s2));
-        }
+    if dist.get(state).unwrap_or(0.0) == 0.0 {
+        return 0.0;
     }
-    let sx_joint = hsx_discrete_redundancy(&atom_joint, state, dist);
-    sx_inputs + sx_target - sx_joint
+    Events::new(&atom.0, Some(&atom.1), inputs, target).score(|g| union_probability(g, state, dist))
 }
 
 pub fn partial_entropy_decomposition(
@@ -912,6 +1212,9 @@ pub fn partial_entropy_decomposition(
     let mut ptw: FxHashMap<State, Vec<(Atom, f64)>> = FxHashMap::default();
 
     for (state, &prob) in dist.states.iter().zip(dist.probs.iter()) {
+        if prob == 0.0 {
+            continue;
+        }
         let total: Vec<f64> = lattice
             .atoms
             .iter()
@@ -966,19 +1269,33 @@ fn imin_discrete_redundancy_pid(
         let joint_marg = get_marginal_distribution(&joint_idxs, dist);
         let ns = global_src.len();
 
-        let mut map: FxHashMap<State, f64> = FxHashMap::default();
+        let mut terms: FxHashMap<State, (ProductKl, usize)> = FxHashMap::default();
         for (st, &p_st) in joint_marg.states.iter().zip(joint_marg.probs.iter()) {
-            if p_st <= 0.0 {
-                continue;
-            }
             let s_part = &st[..ns];
             let t_part = &st[ns..];
             let p_s = src_marg.get(s_part).unwrap_or(0.0);
             let p_t = target_marg.get(t_part).unwrap_or(0.0);
-            if p_s > 0.0 && p_t > 0.0 {
-                let contrib = (p_st / p_t) * (p_st / (p_s * p_t)).log2();
-                *map.entry(t_part.to_vec()).or_insert(0.0) += contrib;
+            if p_t > 0.0 {
+                let (kl, count) = terms.entry(t_part.to_vec()).or_default();
+                kl.add(p_st / p_t, p_s, || p_s.ln());
+                *count += 1;
             }
+        }
+        let mut map = FxHashMap::default();
+        for (t, (kl, count)) in terms {
+            let value = kl.bits(count == src_marg.len(), || {
+                src_marg
+                    .states
+                    .iter()
+                    .zip(&src_marg.probs)
+                    .filter_map(|(s, &p)| {
+                        let mut joint = s.clone();
+                        joint.extend_from_slice(&t);
+                        joint_marg.get(&joint).is_none().then_some(p)
+                    })
+                    .sum()
+            });
+            map.insert(t, value);
         }
         specs.push(map);
     }
@@ -1038,22 +1355,20 @@ pub fn partial_information_decomposition(
         return Ok((None, avg));
     }
 
-    let sources = local_precompute_sources(dist);
+    let events: Vec<_> = lattice
+        .atoms
+        .iter()
+        .map(|a| Events::new(a, None, inputs, target))
+        .collect();
+    let marginals = event_marginals(&events, dist, redundancy_function);
     let mut avg_vals = vec![0.0; n_nodes];
     let mut ptw: FxHashMap<(State, State), Vec<(Atom, f64)>> = FxHashMap::default();
 
     for (state, &prob) in dist.states.iter().zip(dist.probs.iter()) {
-        let total: Vec<f64> = lattice
-            .atoms
-            .iter()
-            .map(|atom| {
-                if redundancy_function == "isx" {
-                    isx_discrete_redundancy_pid(atom, inputs, target, state, &sources, dist)
-                } else {
-                    ipm_discrete_redundancy_pid(atom, inputs, target, state, &sources, dist)
-                }
-            })
-            .collect();
+        if prob == 0.0 {
+            continue;
+        }
+        let total = event_scores(&events, state, dist, marginals.as_ref());
         let pi = mobius_inversion_scalar(&lattice, &total);
         let state_inputs = reduce_state(state, inputs);
         let state_targets = reduce_state(state, target);
@@ -1109,34 +1424,21 @@ pub fn integrated_information_decomposition(
         return Ok((None, avg));
     }
 
-    let sources = if redundancy_function == "ipm" {
-        Some(local_precompute_sources(dist))
-    } else {
-        None
-    };
+    let events: Vec<_> = lattice
+        .atoms
+        .iter()
+        .map(|(a, b)| Events::new(a, Some(b), inputs, target))
+        .collect();
+    let marginals = event_marginals(&events, dist, redundancy_function);
 
     let mut avg_vals = vec![0.0; n_nodes];
     let mut ptw: FxHashMap<(State, State), Vec<(ProductAtom, f64)>> = FxHashMap::default();
 
     for (state, &prob) in dist.states.iter().zip(dist.probs.iter()) {
-        let total: Vec<f64> = lattice
-            .atoms
-            .iter()
-            .map(|atom| {
-                if redundancy_function == "isx" {
-                    isx_discrete_redundancy_phiid(atom, inputs, target, state, dist)
-                } else {
-                    ipm_discrete_redundancy_phiid(
-                        atom,
-                        inputs,
-                        target,
-                        state,
-                        sources.as_ref().unwrap(),
-                        dist,
-                    )
-                }
-            })
-            .collect();
+        if prob == 0.0 {
+            continue;
+        }
+        let total = event_scores(&events, state, dist, marginals.as_ref());
         let pi = mobius_inversion_scalar(&lattice, &total);
         let state_inputs = reduce_state(state, inputs);
         let state_targets = reduce_state(state, target);
@@ -1156,14 +1458,7 @@ pub fn generalized_information_decomposition(
     prior: &DiscreteDist,
     redundancy_function: &str,
 ) -> Result<(FxHashMap<State, Vec<(Atom, f64)>>, Vec<(Atom, f64)>), String> {
-    for (s, &p) in posterior.states.iter().zip(posterior.probs.iter()) {
-        if p > 0.0 && prior.get(s).unwrap_or(0.0) <= 0.0 {
-            return Err(
-                "The support set of the prior must be a superset of the support set of the posterior."
-                    .into(),
-            );
-        }
-    }
+    check_support(posterior, prior)?;
     let rf = redundancy_function.to_lowercase();
     let (ptw_prior, avg_prior) = partial_entropy_decomposition(prior, &rf)?;
     let (ptw_post, _) = partial_entropy_decomposition(posterior, &rf)?;
@@ -1174,6 +1469,9 @@ pub fn generalized_information_decomposition(
     let mut ptw: FxHashMap<State, Vec<(Atom, f64)>> = FxHashMap::default();
 
     for (state, &prob) in posterior.states.iter().zip(posterior.probs.iter()) {
+        if prob == 0.0 {
+            continue;
+        }
         let pr = &ptw_prior[state];
         let po = &ptw_post[state];
         let mut diffs = Vec::with_capacity(n_nodes);
@@ -1200,7 +1498,11 @@ pub fn representational_complexity(avg: &[(Atom, f64)], use_max: bool) -> f64 {
         rc += val * (comp as f64);
         total += val;
     }
-    rc / total
+    if total == 0.0 || !total.is_finite() {
+        f64::NAN
+    } else {
+        rc / total
+    }
 }
 
 /// Exact I_dep Partial Information Decomposition for discrete distributions
@@ -1272,7 +1574,7 @@ pub fn idep_partial_information_decomposition(
         if let (Some(xs0), Some(xs1)) = (x0_by_y.get(&y), x1_by_y.get(&y)) {
             for &(x0, p0y) in xs0 {
                 for &(x1, p1y) in xs1 {
-                    q_0y_1y_pairs.push((vec![x0, x1, y], (p0y * p1y) / py));
+                    q_0y_1y_pairs.push((vec![x0, x1, y], (p0y / py) * p1y));
                 }
             }
         }
@@ -1311,10 +1613,26 @@ pub fn alpha_synergistic_entropy(
     definition: &str,
     seed: u64,
 ) -> Result<FxHashMap<State, f64>, String> {
+    alpha_scores(dist, alpha, num_samples, definition, seed, None)
+}
+
+// Evaluate on the observed support, optionally under the product of the
+// marginals. Both laws must use identical subsets for a sampled TC spectrum.
+fn alpha_scores(
+    dist: &DiscreteDist,
+    alpha: usize,
+    num_samples: Option<usize>,
+    definition: &str,
+    seed: u64,
+    product: Option<&[FxHashMap<i64, f64>]>,
+) -> Result<FxHashMap<State, f64>, String> {
     if !matches!(definition, "min" | "max" | "avg") {
         return Err("The optional definitions are 'min', 'max', or 'avg'.".into());
     }
     let n = dist.n_vars;
+    if !(1..=n).contains(&alpha) || num_samples == Some(0) {
+        return Err("Require 1 <= alpha <= n_vars and a positive sample count.".into());
+    }
     let init_val = match definition {
         "min" => f64::INFINITY,
         "max" => f64::NEG_INFINITY,
@@ -1323,7 +1641,9 @@ pub fn alpha_synergistic_entropy(
     let mut alpha_syns: FxHashMap<State, f64> = dist
         .states
         .iter()
-        .map(|s| (s.clone(), init_val))
+        .zip(&dist.probs)
+        .filter(|&(_, &p)| p > 0.0)
+        .map(|(s, _)| (s.clone(), init_val))
         .collect();
 
     let all_idxs: Vec<usize> = (0..n).collect();
@@ -1343,36 +1663,33 @@ pub fn alpha_synergistic_entropy(
         }
     };
     let num_sources = sources.len();
+    let update = |entry: &mut f64, h: f64| match definition {
+        "min" => *entry = entry.min(h),
+        "max" => *entry = entry.max(h),
+        _ => *entry += h / num_sources as f64,
+    };
 
     for source in &sources {
-        let src_set: FxHashSet<usize> = source.iter().copied().collect();
-        let complement: Vec<usize> = (0..n).filter(|i| !src_set.contains(i)).collect();
-        let mut idxs = Vec::with_capacity(n);
-        idxs.extend_from_slice(source);
-        idxs.extend_from_slice(&complement);
-
-        let (ptw, _) = conditional_entropy(source, &complement, dist);
-        for ((s_src, s_comp), &h) in &ptw {
-            let mut full = vec![0i64; n];
-            for (pos, &val) in s_src.iter().chain(s_comp.iter()).enumerate() {
-                full[idxs[pos]] = val;
+        if let Some(marginals) = product {
+            // Independence makes the conditional surprisal a sum over
+            // just the selected variables. Their product can underflow.
+            for (state, entry) in &mut alpha_syns {
+                let h = source
+                    .iter()
+                    .map(|&i| -marginals[i][&state[i]].log2())
+                    .sum();
+                update(entry, h);
             }
-            if let Some(entry) = alpha_syns.get_mut(&full) {
-                match definition {
-                    "min" => {
-                        if h < *entry {
-                            *entry = h;
-                        }
-                    }
-                    "max" => {
-                        if h > *entry {
-                            *entry = h;
-                        }
-                    }
-                    _ => {
-                        *entry += h / (num_sources as f64);
-                    }
-                }
+            continue;
+        }
+        let complement: Vec<_> = (0..n)
+            .filter(|i| source.binary_search(i).is_err())
+            .collect();
+        let margin = get_marginal_distribution(&complement, dist);
+        for (s, &p) in dist.states.iter().zip(&dist.probs) {
+            if let Some(entry) = alpha_syns.get_mut(s) {
+                let mass = margin.get(&reduce_state(s, &complement)).unwrap();
+                update(entry, -(p / mass).log2());
             }
         }
     }
@@ -1385,28 +1702,56 @@ pub fn partial_entropy_spectra(
     definition: &str,
     seed: u64,
 ) -> Result<FxHashMap<State, Vec<f64>>, String> {
+    entropy_orders(dist, num_samples, definition, seed, None)
+}
+
+fn entropy_orders(
+    dist: &DiscreteDist,
+    num_samples: Option<usize>,
+    definition: &str,
+    seed: u64,
+    product: Option<&[FxHashMap<i64, f64>]>,
+) -> Result<FxHashMap<State, Vec<f64>>, String> {
     let n = dist.n_vars;
     let mut spectra: FxHashMap<State, Vec<f64>> = dist
         .states
         .iter()
-        .map(|s| (s.clone(), Vec::with_capacity(n)))
+        .zip(&dist.probs)
+        .filter(|&(_, &p)| p > 0.0)
+        .map(|(s, _)| (s.clone(), Vec::with_capacity(n)))
         .collect();
 
     for alpha in 1..=n {
-        let syns = alpha_synergistic_entropy(
+        let syns = alpha_scores(
             dist,
             alpha,
             num_samples,
             definition,
             seed.wrapping_add(alpha as u64),
+            product,
         )?;
         for (state, val) in syns {
-            let vec = spectra.get_mut(&state).unwrap();
-            let prev_sum: f64 = vec.iter().sum();
-            vec.push(val - prev_sum);
+            spectra.get_mut(&state).unwrap().push(val);
+        }
+    }
+    for values in spectra.values_mut() {
+        for i in (1..n).rev() {
+            values[i] -= values[i - 1];
         }
     }
     Ok(spectra)
+}
+
+fn spectrum_difference(
+    prior: &FxHashMap<State, Vec<f64>>,
+    mut posterior: FxHashMap<State, Vec<f64>>,
+) -> FxHashMap<State, Vec<f64>> {
+    for (state, bins) in &mut posterior {
+        for (v, &q) in bins.iter_mut().zip(&prior[state]) {
+            *v = q - *v;
+        }
+    }
+    posterior
 }
 
 pub fn partial_kullback_leibler_spectra(
@@ -1416,16 +1761,10 @@ pub fn partial_kullback_leibler_spectra(
     definition: &str,
     seed: u64,
 ) -> Result<FxHashMap<State, Vec<f64>>, String> {
+    check_support(posterior, prior)?;
     let prior_spec = partial_entropy_spectra(prior, num_samples, definition, seed)?;
     let post_spec = partial_entropy_spectra(posterior, num_samples, definition, seed)?;
-    let mut out = FxHashMap::default();
-    for s in &posterior.states {
-        let pr = &prior_spec[s];
-        let po = &post_spec[s];
-        let diff: Vec<f64> = pr.iter().zip(po.iter()).map(|(a, b)| a - b).collect();
-        out.insert(s.clone(), diff);
-    }
-    Ok(out)
+    Ok(spectrum_difference(&prior_spec, post_spec))
 }
 
 pub fn partial_total_correlation_spectra(
@@ -1434,8 +1773,10 @@ pub fn partial_total_correlation_spectra(
     definition: &str,
     seed: u64,
 ) -> Result<FxHashMap<State, Vec<f64>>, String> {
-    let prior = constrained_maximum_entropy_distributions(dist, None, Some(1), 10_000, 1e-6)?;
-    partial_kullback_leibler_spectra(dist, &prior, num_samples, definition, seed)
+    let marginals = univariate_marginals(dist);
+    let post = partial_entropy_spectra(dist, num_samples, definition, seed)?;
+    let prior = entropy_orders(dist, num_samples, definition, seed, Some(&marginals))?;
+    Ok(spectrum_difference(&prior, post))
 }
 
 pub fn partial_information_spectra(
@@ -1483,47 +1824,48 @@ pub fn partial_information_spectra(
 // Temporal: Lempel-Ziv Complexity (O(N) Trie!)
 // =========================================================================
 
+/// Extend a prefix-closed LZ78 dictionary. A suffix that is already a phrase
+/// creates no entry. Each symbol is consumed exactly once, including the
+/// symbol that distinguishes a new phrase from its longest known prefix.
+fn extend_lz78(
+    seq: &[u64],
+    children: &mut Vec<FxHashMap<u64, usize>>,
+    mut phrases: Option<&mut Vec<Vec<u64>>>,
+) {
+    let mut node = 0;
+    let mut start = 0;
+    for (j, &symbol) in seq.iter().enumerate() {
+        if let Some(&next) = children[node].get(&symbol) {
+            node = next;
+        } else {
+            let new_id = children.len();
+            children.push(FxHashMap::default());
+            children[node].insert(symbol, new_id);
+            if let Some(ref mut ps) = phrases {
+                ps.push(seq[start..=j].to_vec());
+            }
+            start = j + 1;
+            node = 0;
+        }
+    }
+}
+
+fn lz78_rate(count: usize, n: usize) -> f64 {
+    if count == 0 {
+        return 0.0;
+    }
+    let c = count as f64;
+    c * c.log2() / n as f64
+}
+
 pub fn lempel_ziv_complexity(seq: &[u64], return_dict: bool) -> (f64, Option<Vec<Vec<u64>>>) {
     let n = seq.len();
-    if n == 0 {
-        return (0.0, if return_dict { Some(Vec::new()) } else { None });
-    }
     // Trie: each node has transitions symbol -> child_node_id.
     // Root is node 0 (empty phrase). Every non-root node represents a unique phrase in dictionary.
     let mut children: Vec<FxHashMap<u64, usize>> = vec![FxHashMap::default()];
-    let mut phrases: Option<Vec<Vec<u64>>> = if return_dict {
-        Some(Vec::new())
-    } else {
-        None
-    };
-
-    let mut i = 0;
-    while i < n {
-        let mut node = 0usize;
-        let mut j = i;
-        while j < n {
-            if let Some(&next_node) = children[node].get(&seq[j]) {
-                node = next_node;
-                j += 1;
-            } else {
-                let new_id = children.len();
-                children.push(FxHashMap::default());
-                children[node].insert(seq[j], new_id);
-                if let Some(ref mut ps) = phrases {
-                    ps.push(seq[i..=j].to_vec());
-                }
-                j += 1;
-                break;
-            }
-        }
-        // If j == n and the trailing suffix was already in the trie, dictionary.add is a no-op
-        // (matches upstream `while j <= N and tuples[i:j] in dictionary: j += 1; dictionary.add(tuples[i:j])`).
-        i = j;
-    }
-
-    let c = (children.len() - 1) as f64; // exclude root
-    let complexity = if c > 0.0 { (c * c.log2()) / (n as f64) } else { 0.0 };
-    (complexity, phrases)
+    let mut phrases = return_dict.then(Vec::new);
+    extend_lz78(seq, &mut children, phrases.as_mut());
+    (lz78_rate(children.len() - 1, n), phrases)
 }
 
 fn pair_sequences(x: &[u64], y: &[u64]) -> Vec<u64> {
@@ -1539,12 +1881,18 @@ fn pair_sequences(x: &[u64], y: &[u64]) -> Vec<u64> {
 }
 
 pub fn lempel_ziv_mutual_information(x: &[u64], y: &[u64]) -> f64 {
+    if x.len() != y.len() {
+        return f64::NAN;
+    }
     let joint = pair_sequences(x, y);
     lempel_ziv_complexity(x, false).0 + lempel_ziv_complexity(y, false).0
         - lempel_ziv_complexity(&joint, false).0
 }
 
 pub fn conditional_lempel_ziv_complexity(x: &[u64], y: &[u64]) -> f64 {
+    if x.len() != y.len() {
+        return f64::NAN;
+    }
     let joint = pair_sequences(x, y);
     lempel_ziv_complexity(&joint, false).0 - lempel_ziv_complexity(y, false).0
 }
@@ -1584,6 +1932,9 @@ pub fn lempel_ziv_total_correlation(data: &ArrayView2<i64>) -> f64 {
 
 pub fn lempel_ziv_delta_k(k: i64, data: &ArrayView2<i64>) -> f64 {
     let n = data.nrows();
+    if n <= 1 {
+        return 0.0;
+    }
     let h_marg: Vec<f64> = (0..n)
         .map(|i| lempel_ziv_complexity(&encode_columns(data, &[i]), false).0)
         .collect();
@@ -1600,7 +1951,17 @@ pub fn lempel_ziv_delta_k(k: i64, data: &ArrayView2<i64>) -> f64 {
     ((n as i64 - k) as f64) * tc_whole - sum_parts
 }
 
+/// LZ78 rate for the new phrases in x after seeding the dictionary with y.
 pub fn cross_lempel_ziv_complexity(x: &[u64], y: &[u64]) -> f64 {
+    let mut children = vec![FxHashMap::default()];
+    extend_lz78(y, &mut children, None);
+    let initial = children.len();
+    extend_lz78(x, &mut children, None);
+    lz78_rate(children.len() - initial, x.len())
+}
+
+/// Experimental overlapping parser retained for reproducing syntropy results.
+pub fn syntropy_cross_lempel_ziv_complexity(x: &[u64], y: &[u64]) -> f64 {
     // Match upstream exact dictionary & parsing loop (syntropy/discrete/temporal.py:238-256)
     let (_, dict_opt) = lempel_ziv_complexity(y, true);
     let mut dict: FxHashSet<Vec<u64>> = dict_opt.unwrap_or_default().into_iter().collect();
@@ -1657,28 +2018,40 @@ pub enum DirichletPrior<'a> {
     Custom(&'a [f64]),
 }
 
+/// Align pseudocounts with observations without dropping any empirical mass.
+fn dirichlet_counts(
+    data: &ArrayView2<i64>,
+    alphabet: Option<&[State]>,
+) -> Result<(Vec<State>, Vec<f64>), String> {
+    let (observed, n_samples) = count_columns(data);
+    if n_samples == 0 {
+        return Err("At least one sample is required.".into());
+    }
+    let Some(states) = alphabet else {
+        return Ok(observed.into_iter().map(|(s, n)| (s, n as f64)).unzip());
+    };
+    let support: FxHashSet<_> = states.iter().collect();
+    if support.len() != states.len()
+        || states.iter().any(|s| s.len() != data.nrows())
+        || observed.iter().any(|(s, _)| !support.contains(s))
+    {
+        return Err("The alphabet must contain distinct states covering all observations.".into());
+    }
+    let obs_map: FxHashMap<State, u64> = observed.into_iter().collect();
+    let counts = states
+        .iter()
+        .map(|s| *obs_map.get(s).unwrap_or(&0) as f64)
+        .collect();
+    Ok((states.to_vec(), counts))
+}
+
 pub fn dirichlet_probabilities(
     data: &ArrayView2<i64>,
     prior: DirichletPrior<'_>,
     alphabet: Option<&[State]>,
 ) -> Result<DiscreteDist, String> {
-    let (observed, n_samples) = count_columns(data);
-    let obs_map: FxHashMap<State, u64> = observed.iter().cloned().collect();
-
-    let (states, counts): (Vec<State>, Vec<f64>) = match alphabet {
-        None => (
-            observed.iter().map(|(s, _)| s.clone()).collect(),
-            observed.iter().map(|&(_, c)| c as f64).collect(),
-        ),
-        Some(alpha_states) => (
-            alpha_states.to_vec(),
-            alpha_states
-                .iter()
-                .map(|s| *obs_map.get(s).unwrap_or(&0) as f64)
-                .collect(),
-        ),
-    };
-
+    let (states, counts) = dirichlet_counts(data, alphabet)?;
+    let n_samples = data.ncols();
     let k = states.len();
     let alpha_vec: Vec<f64> = match prior {
         DirichletPrior::Named(name) => {
@@ -1704,6 +2077,9 @@ pub fn dirichlet_probabilities(
     };
 
     let alpha_sum: f64 = alpha_vec.iter().sum();
+    if !alpha_sum.is_finite() || alpha_vec.iter().any(|&a| a < 0.0) {
+        return Err("Dirichlet pseudocounts must be nonnegative and finite.".into());
+    }
     let denom = (n_samples as f64) + alpha_sum;
     let pairs: Vec<(State, f64)> = states
         .into_iter()
@@ -1722,10 +2098,13 @@ pub fn dirichlet_probabilities(
 }
 
 pub fn plugin_probabilities(data: &ArrayView2<i64>) -> DiscreteDist {
-    dirichlet_probabilities(data, DirichletPrior::Named("mle"), None).unwrap()
+    construct_joint_distribution(data)
 }
 
 pub fn miller_madow_entropy(data: &ArrayView2<i64>) -> f64 {
+    if data.ncols() == 0 {
+        return f64::NAN;
+    }
     let n = data.ncols() as f64;
     let dist = plugin_probabilities(data);
     let (_, ent_bits) = shannon_entropy(&dist);
@@ -1736,7 +2115,12 @@ pub fn miller_madow_entropy(data: &ArrayView2<i64>) -> f64 {
 
 pub fn grassberger_entropy(data: &ArrayView2<i64>) -> f64 {
     let (counts, n_samples) = count_columns(data);
+    if n_samples == 0 {
+        return f64::NAN;
+    }
     let nf = n_samples as f64;
+    // Grassberger, physics/0307138, note [14] gives the fixed-N
+    // binomial version of Eq. (23), replacing ln(N) with psi(N).
     let psi_n = digamma(nf);
     let mut ent = 0.0;
     for (_, c) in counts {
@@ -1749,19 +2133,19 @@ pub fn grassberger_entropy(data: &ArrayView2<i64>) -> f64 {
 pub fn chao_shen_entropy(data: &ArrayView2<i64>) -> f64 {
     let (counts, n_samples) = count_columns(data);
     if n_samples == 0 {
-        return 0.0;
+        return f64::NAN;
     }
     let nf = n_samples as f64;
     let f1 = counts.iter().filter(|&&(_, c)| c == 1).count() as f64;
-    let cov = 1.0 - f1 / nf;
-    if cov <= 0.0 {
-        return 0.0;
-    }
+    // For all singletons use the 1/N coverage convention of entropy.ChaoShen.
+    let cov = (nf - f1).max(1.0) / nf;
     let mut h = 0.0;
     for (_, c) in counts {
         let p_adj = cov * (c as f64) / nf;
         if p_adj > 0.0 {
-            h -= p_adj * p_adj.ln();
+            // Horvitz-Thompson inclusion probability 1 - (1 - p_adj)^N.
+            let observed = -(nf * (-p_adj).ln_1p()).exp_m1();
+            h -= p_adj * p_adj.ln() / observed;
         }
     }
     h
@@ -1772,15 +2156,12 @@ pub fn dirichlet_entropy(
     alphabet: Option<&[State]>,
     alpha: Option<f64>,
 ) -> f64 {
-    let (observed, _) = count_columns(data);
-    let obs_map: FxHashMap<State, u64> = observed.iter().cloned().collect();
-    let counts: Vec<f64> = match alphabet {
-        None => observed.iter().map(|&(_, c)| c as f64).collect(),
-        Some(al) => al
-            .iter()
-            .map(|s| *obs_map.get(s).unwrap_or(&0) as f64)
-            .collect(),
+    let Ok((_, counts)) = dirichlet_counts(data, alphabet) else {
+        return f64::NAN;
     };
+    if alpha.is_some_and(|a| !a.is_finite() || a < 0.0) {
+        return f64::NAN;
+    }
     let k = counts.len() as f64;
     let n: f64 = counts.iter().sum();
     let a = alpha.unwrap_or(1.0 / k);
@@ -1789,10 +2170,16 @@ pub fn dirichlet_entropy(
         .iter()
         .map(|&c| {
             let av = c + a;
-            av * digamma(av + 1.0)
+            (av / denom) * digamma(av + 1.0)
         })
         .sum();
-    digamma(denom + 1.0) - sum_term / denom
+    digamma(denom + 1.0) - sum_term
+}
+
+/// First-order MI bias in nats with observed support (Panzeri & Treves, Eq. 6).
+/// Only under full support does the numerator reduce to (r - 1)(c - 1).
+pub(crate) fn mi_bias_nats(joint: usize, x: usize, y: usize, samples: usize) -> f64 {
+    (joint as f64 - x as f64 - y as f64 + 1.0) / (2.0 * samples as f64)
 }
 
 pub fn panzeri_treves_mutual_information(
@@ -1816,10 +2203,10 @@ pub fn panzeri_treves_mutual_information(
     let joint_dist = plugin_probabilities(&sub.view());
     let local_x: Vec<usize> = (0..nx).collect();
     let local_y: Vec<usize> = (nx..nx + ny).collect();
-    let r = get_marginal_distribution(&local_x, &joint_dist).len() as f64;
-    let c = get_marginal_distribution(&local_y, &joint_dist).len() as f64;
+    let r = get_marginal_distribution(&local_x, &joint_dist).len();
+    let c = get_marginal_distribution(&local_y, &joint_dist).len();
     let (_, mi_bits) = mutual_information(&local_x, &local_y, &joint_dist);
-    mi_bits * LOG_2 - ((r - 1.0) * (c - 1.0)) / (2.0 * (n_samples as f64))
+    mi_bits * LOG_2 - mi_bias_nats(joint_dist.len(), r, c, n_samples)
 }
 
 #[cfg(test)]

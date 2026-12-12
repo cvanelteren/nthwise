@@ -104,7 +104,7 @@ DECK_OF_CARDS: dict[tuple[str, str], float] = {
 _probs_2 = [0.1545648, 0.17202542, 0.31893614, 0.35447365]
 _states_2 = list(it.product((0, 1), repeat=2))
 RANDOM_DIST_2: dict[tuple[int, int], float] = {
-    _states_2[i]: _probs_2[i] for i in range(4)
+    _states_2[i]: _probs_2[i] / sum(_probs_2) for i in range(4)
 }
 
 _probs_3 = [
@@ -119,7 +119,7 @@ _probs_3 = [
 ]
 _states_3 = list(it.product((0, 1), repeat=3))
 RANDOM_DIST_3: dict[tuple[int, int, int], float] = {
-    _states_3[i]: _probs_3[i] for i in range(8)
+    _states_3[i]: _probs_3[i] / sum(_probs_3) for i in range(8)
 }
 
 _probs_4 = [

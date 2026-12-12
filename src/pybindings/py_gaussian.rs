@@ -624,6 +624,51 @@ fn partial_information_spectra<'py>(
     Ok((ptw.to_pyarray(py), avg))
 }
 
+fn check_welch(
+    idxs: &[usize],
+    data: &PyReadonlyArray2<f64>,
+    fs: f64,
+    nperseg: usize,
+    require_full_rank: bool,
+) -> PyResult<()> {
+    let (d, n) = data.as_array().dim();
+    let m = nperseg.min(n);
+    if !fs.is_finite() || fs <= 0.0 || m < 2 {
+        return Err(err_to_py(
+            "Welch estimation needs positive fs and at least two samples per segment".into(),
+        ));
+    }
+    if idxs.is_empty()
+        || idxs
+            .iter()
+            .enumerate()
+            .any(|(i, &v)| v >= d || idxs[..i].contains(&v))
+    {
+        return Err(err_to_py("Select distinct, in-range channels".into()));
+    }
+    if require_full_rank && 1 + (n - m) / (m - m / 2) < idxs.len() {
+        return Err(err_to_py(
+            "Fewer Welch segments than channels. Reduce nperseg or use more samples".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn rate_output<'py>(
+    py: Python<'py>,
+    ptw: Vec<f64>,
+    avg: f64,
+) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    if !avg.is_finite() {
+        return Err(err_to_py(
+            "Gaussian rates require finite data and full-rank spectral matrices".into(),
+        ));
+    }
+    Ok((PyArray1::from_vec(py, ptw), avg))
+}
+
+type CsdOutput<'py> = (Bound<'py, PyArray3<Complex64>>, Bound<'py, PyArray1<f64>>);
+
 #[pyfunction]
 fn construct_csd_tensor<'py>(
     py: Python<'py>,
@@ -631,9 +676,10 @@ fn construct_csd_tensor<'py>(
     data: PyReadonlyArray2<f64>,
     fs: f64,
     nperseg: usize,
-) -> (Bound<'py, PyArray3<Complex64>>, Bound<'py, PyArray1<f64>>) {
+) -> PyResult<CsdOutput<'py>> {
+    check_welch(&idxs, &data, fs, nperseg, false)?;
     let (s, omega) = gaussian::construct_csd_tensor(&idxs, &data.as_array(), fs, nperseg);
-    (s.to_pyarray(py), PyArray1::from_vec(py, omega))
+    Ok((s.to_pyarray(py), PyArray1::from_vec(py, omega)))
 }
 
 #[pyfunction]
@@ -648,9 +694,10 @@ fn differential_entropy_rate<'py>(
     data: PyReadonlyArray2<f64>,
     fs: f64,
     nperseg: usize,
-) -> (Bound<'py, PyArray1<f64>>, f64) {
+) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_welch(&idxs, &data, fs, nperseg, true)?;
     let (ptw, avg) = gaussian::differential_entropy_rate(&idxs, &data.as_array(), fs, nperseg);
-    (PyArray1::from_vec(py, ptw), avg)
+    rate_output(py, ptw, avg)
 }
 
 #[pyfunction]
@@ -661,10 +708,17 @@ fn mutual_information_rate<'py>(
     data: PyReadonlyArray2<f64>,
     fs: f64,
     nperseg: usize,
-) -> (Bound<'py, PyArray1<f64>>, f64) {
+) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_welch(
+        &[&idxs_x[..], &idxs_y[..]].concat(),
+        &data,
+        fs,
+        nperseg,
+        true,
+    )?;
     let (ptw, avg) =
         gaussian::mutual_information_rate(&idxs_x, &idxs_y, &data.as_array(), fs, nperseg);
-    (PyArray1::from_vec(py, ptw), avg)
+    rate_output(py, ptw, avg)
 }
 
 #[pyfunction]
@@ -674,9 +728,10 @@ fn total_correlation_rate<'py>(
     data: PyReadonlyArray2<f64>,
     fs: f64,
     nperseg: usize,
-) -> (Bound<'py, PyArray1<f64>>, f64) {
+) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_welch(&idxs, &data, fs, nperseg, true)?;
     let (ptw, avg) = gaussian::total_correlation_rate(&idxs, &data.as_array(), fs, nperseg);
-    (PyArray1::from_vec(py, ptw), avg)
+    rate_output(py, ptw, avg)
 }
 
 #[pyfunction]
@@ -687,9 +742,10 @@ fn k_wms_rate<'py>(
     data: PyReadonlyArray2<f64>,
     fs: f64,
     nperseg: usize,
-) -> (Bound<'py, PyArray1<f64>>, f64) {
+) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_welch(&idxs, &data, fs, nperseg, true)?;
     let (ptw, avg) = gaussian::k_wms_rate(&idxs, k, &data.as_array(), fs, nperseg);
-    (PyArray1::from_vec(py, ptw), avg)
+    rate_output(py, ptw, avg)
 }
 
 #[pyfunction]
@@ -699,9 +755,10 @@ fn s_information_rate<'py>(
     data: PyReadonlyArray2<f64>,
     fs: f64,
     nperseg: usize,
-) -> (Bound<'py, PyArray1<f64>>, f64) {
+) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_welch(&idxs, &data, fs, nperseg, true)?;
     let (ptw, avg) = gaussian::s_information_rate(&idxs, &data.as_array(), fs, nperseg);
-    (PyArray1::from_vec(py, ptw), avg)
+    rate_output(py, ptw, avg)
 }
 
 #[pyfunction]
@@ -711,9 +768,10 @@ fn dual_total_correlation_rate<'py>(
     data: PyReadonlyArray2<f64>,
     fs: f64,
     nperseg: usize,
-) -> (Bound<'py, PyArray1<f64>>, f64) {
+) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_welch(&idxs, &data, fs, nperseg, true)?;
     let (ptw, avg) = gaussian::dual_total_correlation_rate(&idxs, &data.as_array(), fs, nperseg);
-    (PyArray1::from_vec(py, ptw), avg)
+    rate_output(py, ptw, avg)
 }
 
 #[pyfunction]
@@ -723,9 +781,10 @@ fn o_information_rate<'py>(
     data: PyReadonlyArray2<f64>,
     fs: f64,
     nperseg: usize,
-) -> (Bound<'py, PyArray1<f64>>, f64) {
+) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    check_welch(&idxs, &data, fs, nperseg, true)?;
     let (ptw, avg) = gaussian::o_information_rate(&idxs, &data.as_array(), fs, nperseg);
-    (PyArray1::from_vec(py, ptw), avg)
+    rate_output(py, ptw, avg)
 }
 
 #[pyfunction]

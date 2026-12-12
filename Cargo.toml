@@ -15,6 +15,7 @@ exclude = [
     "assets/",
     "benchmarks/",
     "docs/",
+    "formal/",
     "paper/",
     "python/",
     "tests/",

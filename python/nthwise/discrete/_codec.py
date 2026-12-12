@@ -2,8 +2,24 @@
 
 from __future__ import annotations
 
+from math import fsum, isclose, isfinite
 from typing import Any
 import numpy as np
+
+
+def _validate_distribution(dist):
+    if not dist:
+        raise ValueError("A probability distribution must be nonempty.")
+    n = len(next(iter(dist)))
+    if any(len(s) != n for s in dist):
+        raise ValueError("All states must have the same number of variables.")
+    if any(not isfinite(p) or p < 0 for p in dist.values()):
+        raise ValueError("Probabilities must be finite and nonnegative.")
+    total = fsum(dist.values())
+    if not isclose(total, 1.0, rel_tol=1e-7):
+        raise ValueError("Probabilities must sum to one.")
+    # Renormalize roundoff so a rounded point mass cannot give negative entropy.
+    return n, total
 
 
 def encode_dist(dist: dict[tuple[Any, ...], float]):
@@ -24,11 +40,7 @@ def encode_dist(dist: dict[tuple[Any, ...], float]):
         Per-column symbol lookup tables for non-integer states, or `None` when
         all state values are integers.
     """
-    if not dist:
-        return [], [], None
-
-    first_key = next(iter(dist))
-    n_vars = len(first_key)
+    n_vars, total = _validate_distribution(dist)
 
     # Check if all state entries are integer-like (and not bool)
     all_int = True
@@ -42,7 +54,7 @@ def encode_dist(dist: dict[tuple[Any, ...], float]):
 
     if all_int:
         states = [[int(x) for x in s] for s in dist.keys()]
-        probs = [float(p) for p in dist.values()]
+        probs = [float(p) / total for p in dist.values()]
         return states, probs, None
 
     encoders: list[dict[Any, int]] = [{} for _ in range(n_vars)]
@@ -60,7 +72,7 @@ def encode_dist(dist: dict[tuple[Any, ...], float]):
                 decoders[col].append(el)
             row.append(idx)
         states.append(row)
-        probs.append(float(p))
+        probs.append(float(p) / total)
     return states, probs, decoders
 
 
@@ -90,11 +102,10 @@ def encode_dist_pair(
         Shared per-column symbol lookup tables, or `None` when all state values
         in both distributions are integers.
     """
-    if not dist_a and not dist_b:
-        return [], [], [], [], None
-
-    sample_key = next(iter(dist_b)) if dist_b else next(iter(dist_a))
-    n_vars = len(sample_key)
+    n_vars, total_a = _validate_distribution(dist_a)
+    n_b, total_b = _validate_distribution(dist_b)
+    if n_b != n_vars:
+        raise ValueError("Both distributions must have the same number of variables.")
 
     all_int = True
     for d in (dist_a, dist_b):
@@ -110,15 +121,15 @@ def encode_dist_pair(
 
     if all_int:
         sa = [[int(x) for x in s] for s in dist_a.keys()]
-        pa = [float(p) for p in dist_a.values()]
+        pa = [float(p) / total_a for p in dist_a.values()]
         sb = [[int(x) for x in s] for s in dist_b.keys()]
-        pb = [float(p) for p in dist_b.values()]
+        pb = [float(p) / total_b for p in dist_b.values()]
         return sa, pa, sb, pb, None
 
     encoders: list[dict[Any, int]] = [{} for _ in range(n_vars)]
     decoders: list[list[Any]] = [[] for _ in range(n_vars)]
 
-    def _enc(d):
+    def _enc(d, total):
         st, pr = [], []
         for s, p in d.items():
             row = []
@@ -131,11 +142,11 @@ def encode_dist_pair(
                     decoders[col].append(el)
                 row.append(idx)
             st.append(row)
-            pr.append(float(p))
+            pr.append(float(p) / total)
         return st, pr
 
-    sb, pb = _enc(dist_b)
-    sa, pa = _enc(dist_a)
+    sb, pb = _enc(dist_b, total_b)
+    sa, pa = _enc(dist_a, total_a)
     return sa, pa, sb, pb, decoders
 
 
@@ -183,6 +194,8 @@ def encode_2d_array(data: np.ndarray):
     """
     arr = np.asarray(data)
     assert arr.ndim == 2, "The data must be two-dimensional."
+    if arr.shape[1] == 0:
+        raise ValueError("At least one sample is required.")
     if np.issubdtype(arr.dtype, np.integer):
         return np.ascontiguousarray(arr, dtype=np.int64), None
     assert not np.issubdtype(arr.dtype, np.floating), (

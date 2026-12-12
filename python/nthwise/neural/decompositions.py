@@ -6,6 +6,7 @@ from typing import Any, Callable, Iterable
 import numpy as np
 from numpy.typing import NDArray
 from .. import _core
+from ..utils.utils import _representational_complexity
 from .utils import _to_f64_2d
 
 Atom = tuple[tuple[int, ...], ...]
@@ -257,11 +258,7 @@ def representational_complexity(
     complexity : float
         Dimensionless weighted average source complexity across lattice atoms.
     """
-    assert comparator in (min, max, np.min, np.max), "The comparator must be min or max"
-    rc = 0.0
-    for atom in avg.keys():
-        rc += avg[atom] * comparator([len(source) for source in atom])
-    return float(rc / sum(avg.values()))
+    return _representational_complexity(avg, comparator)
 
 
 def idep_partial_information_decomposition(

@@ -164,7 +164,11 @@ def main():
             "Gaussian",
             "O-Info Rate (3 x 500k CSD)",
             lambda: ft_gt.o_information_rate((0, 1, 2), ts_csd, nperseg=2048)[1],
-            lambda: up.gaussian.temporal.o_information_rate((0, 1, 2), ts_csd, nperseg=2048)[1],
+            # Compare the same periodic quadrature over all two-sided FFT
+            # bins. Upstream's returned scalar omits the wraparound interval.
+            lambda: np.real(up.gaussian.temporal.o_information_rate(
+                (0, 1, 2), ts_csd, nperseg=2048
+            )[0]).mean(),
             3,
         ),
         (

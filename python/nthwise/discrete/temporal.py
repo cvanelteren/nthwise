@@ -6,6 +6,7 @@ from typing import Any, Iterable
 import numpy as np
 from numpy.typing import NDArray
 from .. import _core
+from ..utils.utils import _integer_lags
 from ._codec import encode_2d_array
 
 
@@ -87,6 +88,8 @@ def lempel_ziv_mutual_information(X: Iterable[Any], Y: Iterable[Any]) -> float:
         Lempel-Ziv mutual information `C(X) + C(Y) - C(X, Y)` in bits per symbol.
     """
     ix, iy = _encode_pair_sequences(X, Y)
+    if len(ix) != len(iy):
+        raise ValueError("Paired sequences must have the same length.")
     return _core.discrete.lempel_ziv_mutual_information(ix, iy)
 
 
@@ -106,6 +109,8 @@ def conditional_lempel_ziv_complexity(X: Iterable[Any], Y: Iterable[Any]) -> flo
         Conditional complexity `C(X, Y) - C(Y)` in bits per symbol.
     """
     ix, iy = _encode_pair_sequences(X, Y)
+    if len(ix) != len(iy):
+        raise ValueError("Paired sequences must have the same length.")
     return _core.discrete.conditional_lempel_ziv_complexity(ix, iy)
 
 
@@ -177,10 +182,15 @@ def lempel_ziv_o_information(data: NDArray[Any]) -> float:
     return -_core.discrete.lempel_ziv_delta_k(2, enc)
 
 
-def cross_lempel_ziv_complexity(X: Iterable[Any], Y: Iterable[Any]) -> float:
+def cross_lempel_ziv_complexity(
+    X: Iterable[Any], Y: Iterable[Any], *, method: str = "lz78"
+) -> float:
     """Compute cross Lempel-Ziv complexity of `X` relative to `Y` in bits per symbol.
 
-    Initializes the LZ78 dictionary from `Y` and parses `X` against it.
+    Initializes the LZ78 dictionary from `Y` and extends it while parsing
+    `X`. For `c` new phrases the score is `c * log2(c) / len(X)`, with
+    zero for an empty parse. This is a dictionary-based statistic. The
+    Ziv–Merhav cross parser instead searches all substrings of the reference.
 
     Parameters
     ----------
@@ -188,6 +198,9 @@ def cross_lempel_ziv_complexity(X: Iterable[Any], Y: Iterable[Any]) -> float:
         Discrete sequence to parse.
     Y : Iterable
         Reference discrete sequence used to seed the dictionary.
+    method : str, default="lz78"
+        Use disjoint LZ78 phrases, or select `"syntropy"` to reproduce
+        the previous experimental overlapping parse.
 
     Returns
     -------
@@ -195,7 +208,7 @@ def cross_lempel_ziv_complexity(X: Iterable[Any], Y: Iterable[Any]) -> float:
         Normalized cross Lempel-Ziv complexity in bits per symbol.
     """
     ix, iy = _encode_pair_sequences(X, Y)
-    return _core.discrete.cross_lempel_ziv_complexity(ix, iy)
+    return _core.discrete.cross_lempel_ziv_complexity(ix, iy, method)
 
 
 def information_decay(
@@ -233,7 +246,7 @@ def information_decay(
         Lagged mutual information curves in bits.
     """
     enc, _ = encode_2d_array(data)
-    lag_list = list(range(16)) if lags is None else [int(l) for l in lags]
+    lag_list = list(range(16)) if lags is None else _integer_lags(lags)
     return _core.impact.discrete_information_decay(
         enc,
         lag_list,
@@ -270,8 +283,11 @@ def information_impact(
         Direction of lagged mutual information.
     model : {'double_exp', 'single_exp', 'numerical', 'trapz'}, default='double_exp'
         Decay curve model used to separate transient excess from the asymptotic floor.
-    horizon : {'infinite', 'finite'}, default='infinite'
-        Integration horizon for the transient excess above the asymptotic floor.
+    horizon : str, default="infinite"
+        Use `"infinite"` or `"finite"` for a continuous integral. For a
+        unit-step sum from the first lag select `"discrete_infinite"` or
+        `"discrete_finite"`. The finite sum includes the last lag. Numerical
+        sums require consecutive lags and a finite horizon.
     bias_correction : bool, default=False
         If `True`, applies Panzeri-Treves finite-sample bias correction in bits.
 
@@ -282,7 +298,7 @@ def information_impact(
         `'mi_curves'`, `'fitted_curves'`, `'mse'`, `'params'`, and `'lags'`.
     """
     enc, _ = encode_2d_array(data)
-    lag_list = list(range(16)) if lags is None else [int(l) for l in lags]
+    lag_list = list(range(16)) if lags is None else _integer_lags(lags)
     return _core.impact.discrete_information_impact(
         enc,
         lag_list,

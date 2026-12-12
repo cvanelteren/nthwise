@@ -303,6 +303,8 @@ def tse_complexity(
     float
         Tononi-Sporns-Edelman complexity in nats.
     """
+    if num_samples <= 0:
+        raise ValueError("num_samples must be positive")
     return _core.gaussian.tse_complexity(num_samples, _f64_2d(cov), seed)
 
 

@@ -11,6 +11,35 @@ from ._codec import encode_2d_array, decode_state
 DiscreteDist = dict[tuple[Any, ...], float]
 
 
+def _encode_alphabet(data, alphabet):
+    """Encode the sample and any extra states without changing category labels."""
+    enc, dec = encode_2d_array(np.asarray(data))
+    if alphabet is None:
+        return enc, dec, None
+    try:
+        states = [tuple(s) for s in alphabet]
+    except TypeError as exc:
+        raise ValueError("An alphabet must be a sequence of state tuples.") from exc
+    if any(len(s) != enc.shape[0] for s in states):
+        raise ValueError("Every alphabet state must have one symbol per variable.")
+    if dec is None:
+        if all(isinstance(v, (int, np.integer)) for s in states for v in s):
+            return enc, dec, states
+        # Additional labels may have a different type, e.g. a missing category.
+        enc, dec = encode_2d_array(np.asarray(data, dtype=object))
+    maps = [{v: i for i, v in enumerate(labels)} for labels in dec]
+    encoded = []
+    for state in states:
+        row = []
+        for symbol, mapping, labels in zip(state, maps, dec):
+            if symbol not in mapping:
+                mapping[symbol] = len(labels)
+                labels.append(symbol)
+            row.append(mapping[symbol])
+        encoded.append(row)
+    return enc, dec, encoded
+
+
 def dirichlet_probabilities(
     data: NDArray[Any],
     prior: str | Sequence[float],
@@ -35,28 +64,7 @@ def dirichlet_probabilities(
         Posterior mean probability distribution over all states with positive
         estimated probability.
     """
-    arr = np.asarray(data)
-    assert len(arr.shape) == 2, "The data must be two-dimensional."
-    enc, dec = encode_2d_array(arr)
-
-    alpha_enc = None
-    if alphabet is not None:
-        if dec is None:
-            alpha_enc = [[int(x) for x in s] for s in alphabet]
-        else:
-            enc_maps = [{v: i for i, v in enumerate(d)} for d in dec]
-            alpha_enc = []
-            for s in alphabet:
-                row = []
-                for col, el in enumerate(s):
-                    idx = enc_maps[col].get(el)
-                    if idx is None:
-                        idx = len(dec[col])
-                        enc_maps[col][el] = idx
-                        dec[col].append(el)
-                    row.append(idx)
-                alpha_enc.append(row)
-
+    enc, dec, alpha_enc = _encode_alphabet(data, alphabet)
     if isinstance(prior, str):
         assert prior in {"mle", "laplace", "jeffreys", "perks"}
         states, probs = _core.discrete.dirichlet_probabilities(
@@ -105,7 +113,10 @@ def miller_madow_entropy(data: NDArray[Any]) -> float:
 
 
 def grassberger_entropy(data: NDArray[Any]) -> float:
-    """Estimate Shannon entropy with the Grassberger digamma estimator in nats.
+    """Estimate entropy with Grassberger's fixed-sample digamma estimator.
+
+    For fixed N use psi(N) - sum_i n_i psi(n_i) / N in nats, as specified
+    in note [14] of physics/0307138. Equation (23) uses the Poisson limit.
 
     Parameters
     ----------
@@ -127,6 +138,9 @@ def grassberger_entropy(data: NDArray[Any]) -> float:
 
 def chao_shen_entropy(data: NDArray[Any]) -> float:
     """Estimate Shannon entropy with the Chao-Shen coverage-adjusted estimator in nats.
+
+    Each term is divided by the probability of observing the state. If every
+    observation is a singleton, use coverage 1/N as in R's entropy.ChaoShen.
 
     Parameters
     ----------
@@ -165,26 +179,7 @@ def dirichlet_entropy(
     float
         Posterior mean Shannon entropy estimate in nats.
     """
-    arr = np.asarray(data)
-    assert len(arr.shape) == 2, "Data must be 2D: channels x samples"
-    enc, dec = encode_2d_array(arr)
-    alpha_enc = None
-    if alphabet is not None:
-        if dec is None:
-            alpha_enc = [[int(x) for x in s] for s in alphabet]
-        else:
-            enc_maps = [{v: i for i, v in enumerate(d)} for d in dec]
-            alpha_enc = []
-            for s in alphabet:
-                row = []
-                for col, el in enumerate(s):
-                    idx = enc_maps[col].get(el)
-                    if idx is None:
-                        idx = len(dec[col])
-                        enc_maps[col][el] = idx
-                        dec[col].append(el)
-                    row.append(idx)
-                alpha_enc.append(row)
+    enc, _, alpha_enc = _encode_alphabet(data, alphabet)
     return _core.discrete.dirichlet_entropy(enc, alpha_enc, alpha)
 
 
@@ -192,6 +187,9 @@ def panzeri_treves_mutual_information(
     idxs_x: tuple[int, ...], idxs_y: tuple[int, ...], data: NDArray[Any]
 ) -> float:
     """Estimate mutual information with the Panzeri-Treves bias correction in nats.
+
+    The first-order bias uses observed support sizes in Eq. (6). Structural
+    zeros can make this correction negative.
 
     Parameters
     ----------

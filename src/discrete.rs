@@ -441,21 +441,34 @@ fn univariate_marginals(dist: &DiscreteDist) -> Vec<FxHashMap<i64, f64>> {
         .collect()
 }
 
-pub fn total_correlation(dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
+// Marginals already have an index for each state. Consumers can reuse
+// those indices for local scores or skip storing scores for scalar results.
+fn visit_total_correlation(dist: &DiscreteDist, mut score: impl FnMut(usize, f64)) -> f64 {
     let marginals = univariate_marginals(dist);
-    let mut ptw = FxHashMap::default();
     let mut avg = ProductKl::default();
-    for (s, &p) in dist.states.iter().zip(&dist.probs) {
+    for (i, (s, &p)) in dist.states.iter().zip(&dist.probs).enumerate() {
         let factors = || marginals.iter().zip(s).map(|(m, x)| m[x]);
         let val = avg.add(p, factors().product(), || factors().map(f64::ln).sum());
         if p > 0.0 {
-            ptw.insert(s.clone(), val);
+            score(i, val);
         }
     }
     let grid = marginals
         .iter()
         .try_fold(1usize, |v, m| v.checked_mul(m.len()));
-    (ptw, avg.bits(grid == Some(dist.len()), || missing_product_mass(dist, 1..=dist.n_vars)))
+    avg.bits(grid == Some(dist.len()), || missing_product_mass(dist, 1..=dist.n_vars))
+}
+
+fn mean_total_correlation(dist: &DiscreteDist) -> f64 {
+    visit_total_correlation(dist, |_, _| {})
+}
+
+pub fn total_correlation(dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
+    let mut ptw = FxHashMap::default();
+    let avg = visit_total_correlation(dist, |i, value| {
+        ptw.insert(dist.states[i].clone(), value);
+    });
+    (ptw, avg)
 }
 
 pub fn delta_k(k: i64, dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
@@ -466,17 +479,18 @@ pub fn delta_k(k: i64, dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
     for v in ptw.values_mut() {
         *v *= coeff;
     }
+    let mut key = Vec::with_capacity(n);
+    let mut scores = Vec::new();
     for i in 0..n {
         let residual: Vec<_> = (0..n).filter(|&j| j != i).collect();
         let reduced = get_marginal_distribution(&residual, dist);
-        let (scores, part) = total_correlation(&reduced);
-        avg -= part;
-        let mut key = Vec::with_capacity(n - 1);
+        scores.resize(reduced.len(), 0.0);
+        avg -= visit_total_correlation(&reduced, |j, value| scores[j] = value);
         for (s, v) in &mut ptw {
             key.clear();
             key.extend_from_slice(&s[..i]);
             key.extend_from_slice(&s[i + 1..]);
-            *v -= scores[&key];
+            *v -= scores[reduced.index[&key]];
         }
     }
     (ptw, avg)
@@ -521,13 +535,18 @@ pub fn co_information(dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
         }
     }
     let all: Vec<_> = (0..dist.n_vars).collect();
+    let mut key = Vec::with_capacity(dist.n_vars);
+    let mut scores = Vec::new();
     for k in 2..dist.n_vars {
         let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
         for group in combinations(&all, k) {
-            let (scores, tc) = total_correlation(&get_marginal_distribution(&group, dist));
-            avg += sign * tc;
+            let reduced = get_marginal_distribution(&group, dist);
+            scores.resize(reduced.len(), 0.0);
+            avg += sign * visit_total_correlation(&reduced, |j, value| scores[j] = value);
             for (s, v) in &mut ptw {
-                *v += sign * scores[&reduce_state(s, &group)];
+                key.clear();
+                key.extend(group.iter().map(|&i| s[i]));
+                *v += sign * scores[reduced.index[&key]];
             }
         }
     }
@@ -536,7 +555,7 @@ pub fn co_information(dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
 
 pub fn tse_complexity(dist: &DiscreteDist, num_samples: usize, seed: u64) -> f64 {
     let n = dist.n_vars;
-    let tc_whole = total_correlation(dist).1;
+    let tc_whole = mean_total_correlation(dist);
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let all_idxs: Vec<usize> = (0..n).collect();
 
@@ -560,7 +579,7 @@ pub fn tse_complexity(dist: &DiscreteDist, num_samples: usize, seed: u64) -> f64
         let mut tcs = 0.0;
         for sub in &subsets {
             let marg = get_marginal_distribution(sub, dist);
-            tcs += total_correlation(&marg).1;
+            tcs += mean_total_correlation(&marg);
         }
         let exp_tc = tcs / (subsets.len() as f64);
         sum_diff += null_tc - exp_tc;
@@ -940,11 +959,11 @@ pub fn connected_information(
     let mut profile = Vec::with_capacity(max_ord - 1);
     for order in 2..=max_ord {
         let tc = if order == dist.n_vars {
-            total_correlation(dist).1
+            mean_total_correlation(dist)
         } else {
             let q =
                 constrained_maximum_entropy_distributions(dist, None, Some(order), 10_000, 1e-10)?;
-            total_correlation(&q).1
+            mean_total_correlation(&q)
         };
         profile.push(tc - previous);
         previous = tc;
@@ -2274,6 +2293,27 @@ mod tests {
         let ci_xor = connected_information(&xor, None).unwrap();
         assert!(ci_xor[0].abs() < 1e-5);
         assert!((ci_xor[1] - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn local_interaction_scores_follow_the_projected_state_order() {
+        // Relabel XOR, shuffle its rows, split one atom and include
+        // a state outside the support with zero probability.
+        let dist = DiscreteDist::from_pairs(vec![
+            (vec![2, -1, 2], 0.125),
+            (vec![8, 1, 1], 0.0),
+            (vec![-4, 1, 2], 0.25),
+            (vec![2, 1, -1], 0.25),
+            (vec![2, -1, 2], 0.125),
+            (vec![-4, -1, -1], 0.25),
+        ]);
+        for (scores, mean) in [o_information(&dist), co_information(&dist)] {
+            assert_eq!(scores.len(), 4);
+            assert!(!scores.contains_key(&[8, 1, 1][..]));
+            assert!(scores.values().all(|v| (v + 1.0).abs() < 1e-14));
+            assert!((mean + 1.0).abs() < 1e-14);
+        }
+        assert_eq!(mean_total_correlation(&dist), total_correlation(&dist).1);
     }
 
     #[test]

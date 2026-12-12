@@ -24,7 +24,7 @@ impl DiscreteDist {
         let n_vars = pairs.first().map(|(s, _)| s.len()).unwrap_or(0);
         let mut states = Vec::with_capacity(pairs.len());
         let mut probs = Vec::with_capacity(pairs.len());
-        let mut index = FxHashMap::default();
+        let mut index = FxHashMap::with_capacity_and_hasher(pairs.len(), Default::default());
         for (s, p) in pairs {
             if let Some(&idx) = index.get(&s) {
                 probs[idx] += p;
@@ -44,9 +44,18 @@ impl DiscreteDist {
     }
 
     pub fn from_map(map: FxHashMap<State, f64>) -> Self {
-        let mut pairs: Vec<(State, f64)> = map.into_iter().collect();
-        pairs.sort_by(|a, b| a.0.cmp(&b.0));
-        Self::from_pairs(pairs)
+        // The keys are already unique. Preserve the canonical order
+        // without checking every key a second time for duplicates.
+        let mut pairs: Vec<_> = map.into_iter().collect();
+        pairs.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let (states, probs): (Vec<_>, Vec<_>) = pairs.into_iter().unzip();
+        let index = states.iter().cloned().enumerate().map(|(i, s)| (s, i)).collect();
+        Self {
+            n_vars: states.first().map_or(0, Vec::len),
+            states,
+            probs,
+            index,
+        }
     }
 
     pub fn get(&self, state: &[i64]) -> Option<f64> {

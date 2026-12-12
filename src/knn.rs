@@ -1530,8 +1530,8 @@ pub fn sample_entropy(
         embed_big.extend_from_slice(&series[i..i + m + 1]);
     }
 
-    let tree_small = KdTree::from_row_major(embed_small, n, m);
-    let tree_big = KdTree::from_row_major(embed_big, n, m + 1);
+    let tree_small = KdTree::for_counts(embed_small, n, m, norm);
+    let tree_big = KdTree::for_counts(embed_big, n, m + 1, norm);
 
     let counts_small = tree_small.count_self_pairs(r, norm) - (n as u64);
     let counts_big = tree_big.count_self_pairs(r, norm) - (n as u64);
@@ -1574,8 +1574,8 @@ pub fn cross_sample_entropy(
         ey_big.extend_from_slice(&sy[i..i + m + 1]);
     }
 
-    let tree_y_small = KdTree::from_row_major(ey_small, n, m);
-    let tree_y_big = KdTree::from_row_major(ey_big, n, m + 1);
+    let tree_y_small = KdTree::for_counts(ey_small, n, m, norm);
+    let tree_y_big = KdTree::for_counts(ey_big, n, m + 1, norm);
 
     let b = tree_y_small.count_neighbors_from_rows(&ex_small, n, r, norm);
     let a = tree_y_big.count_neighbors_from_rows(&ex_big, n, r, norm);

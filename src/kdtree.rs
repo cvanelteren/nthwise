@@ -2,6 +2,9 @@ use ndarray::{Array2, ArrayView2};
 use rayon::prelude::*;
 
 const LEAF_SIZE: usize = 16;
+// Fixed-stride radius scans amortize traversal over more points.
+// Keep nearest-neighbor leaves small to limit candidate comparisons.
+const COUNT_LEAF_SIZE: usize = 48;
 
 /// Inputs are absolute coordinate differences. Scaling by the largest
 /// entry keeps the powers representable even when the norm is very large
@@ -15,11 +18,28 @@ fn lp_norm(mut values: impl ExactSizeIterator<Item = f64> + Clone, p: f64) -> f6
         return values.sum();
     }
     if p == 2.0 {
+        // Avoid a second scan for a two-coordinate projection, including
+        // boxes containing the query. A zero square may also be underflow.
+        if values.len() == 2 {
+            let mut pair = values.clone();
+            let x = pair.next().unwrap();
+            let y = pair.next().unwrap();
+            let sq = x * x + y * y;
+            if sq.is_normal() || (x == 0.0 && y == 0.0) {
+                return sq.sqrt();
+            }
+            return scaled_norm(values, p);
+        }
         let squares: f64 = values.clone().map(|x| x * x).sum();
         if squares.is_normal() {
             return squares.sqrt();
         }
     }
+    scaled_norm(values, p)
+}
+
+#[inline(never)]
+fn scaled_norm(values: impl Iterator<Item = f64> + Clone, p: f64) -> f64 {
     let largest = values.clone().fold(0.0_f64, f64::max);
     if p.is_infinite() || largest == 0.0 || !largest.is_finite() {
         return largest;
@@ -45,6 +65,13 @@ pub(crate) fn lp_distance(a: &[f64], b: &[f64], p: f64) -> f64 {
 trait Norm: Copy + Sync {
     fn norm(self, dim: usize, diff: impl Fn(usize) -> f64) -> f64;
 
+    // A fixed-stride scan can handle a whole leaf at once. All other
+    // cases use the pointwise distance, including scaled finite norms.
+    #[inline]
+    fn count_leaf<const STRICT: bool>(self, _points: &[f64], _q: &[f64], _r: f64) -> Option<usize> {
+        None
+    }
+
     #[inline]
     fn distance(self, a: &[f64], b: &[f64]) -> f64 {
         self.norm(a.len(), |i| (a[i] - b[i]).abs())
@@ -55,6 +82,18 @@ trait Norm: Copy + Sync {
 struct Lp(f64);
 
 impl Norm for Lp {
+    #[inline]
+    fn count_leaf<const STRICT: bool>(self, points: &[f64], q: &[f64], r: f64) -> Option<usize> {
+        if self.0 != 2.0 {
+            return None;
+        }
+        match q.len() {
+            2 => count_euclidean::<2, STRICT>(points, q, r),
+            3 => count_euclidean::<3, STRICT>(points, q, r),
+            _ => None,
+        }
+    }
+
     #[inline]
     fn norm(self, dim: usize, diff: impl Fn(usize) -> f64) -> f64 {
         lp_norm((0..dim).map(&diff), self.0)
@@ -88,14 +127,16 @@ struct Chebyshev;
 
 impl Norm for Chebyshev {
     #[inline]
+    fn count_leaf<const STRICT: bool>(self, points: &[f64], q: &[f64], r: f64) -> Option<usize> {
+        match q.len() {
+            2 => Some(count_max_norm::<2, STRICT>(points, q, r)),
+            3 => Some(count_max_norm::<3, STRICT>(points, q, r)),
+            _ => None,
+        }
+    }
+
+    #[inline]
     fn norm(self, dim: usize, diff: impl Fn(usize) -> f64) -> f64 {
-        // The small dimensions dominate marginal and template searches.
-        if dim == 2 {
-            return diff(0).max(diff(1));
-        }
-        if dim == 3 {
-            return diff(0).max(diff(1)).max(diff(2));
-        }
         let mut largest = 0.0;
         for i in 0..dim {
             let d = diff(i);
@@ -107,10 +148,63 @@ impl Norm for Chebyshev {
     }
 }
 
+/// On a max-norm ball every coordinate has to pass the same test. Use
+/// a fixed stride and combine comparisons without branching so LLVM can
+/// check several points at once. The last partial vector stays scalar.
+#[inline]
+fn count_max_norm<const D: usize, const STRICT: bool>(
+    points: &[f64],
+    q: &[f64],
+    radius: f64,
+) -> usize {
+    let q: &[f64; D] = q.try_into().unwrap();
+    let mut total = 0;
+    for pt in points.chunks_exact(D) {
+        let mut inside = true;
+        for axis in 0..D {
+            let d = (q[axis] - pt[axis]).abs();
+            inside &= if STRICT { d < radius } else { d <= radius };
+        }
+        total += usize::from(inside);
+    }
+    total
+}
+
+/// Use the same sum of squares and square root as lp_norm. In two or
+/// three dimensions an underflowing sum implies every coordinate is
+/// smaller than sqrt(MIN_POSITIVE) in magnitude. An overflowing sum
+/// requires at least one coordinate larger than sqrt(MAX) / 2. Between
+/// the bounds below both outcomes lie safely away from the boundary.
+/// Outside this range use the general norm with its scaled fallback.
+#[inline]
+fn count_euclidean<const D: usize, const STRICT: bool>(
+    points: &[f64],
+    q: &[f64],
+    radius: f64,
+) -> Option<usize> {
+    debug_assert!(matches!(D, 2 | 3));
+    let q: &[f64; D] = q.try_into().unwrap();
+    let mut total = 0;
+    if !(radius > 2.0 * f64::MIN_POSITIVE.sqrt() && radius < 0.5 * f64::MAX.sqrt()) {
+        return None;
+    }
+    for pt in points.chunks_exact(D) {
+        let mut squares = 0.0;
+        for axis in 0..D {
+            let d = q[axis] - pt[axis];
+            squares += d * d;
+        }
+        let d = squares.sqrt();
+        total += usize::from(if STRICT { d < radius } else { d <= radius });
+    }
+    Some(total)
+}
+
 enum Node {
     Leaf {
         start: usize,
         end: usize,
+        repeated: bool,
     },
     Internal {
         split_dim: usize,
@@ -138,6 +232,10 @@ pub struct KdTree {
 impl KdTree {
     /// Build a KD-tree from data of shape `(n_vars, n_samples)` (columns are points).
     pub fn from_cols(data: &ArrayView2<f64>) -> Self {
+        Self::from_row_major(Self::copy_points(data), data.ncols(), data.nrows())
+    }
+
+    fn copy_points(data: &ArrayView2<f64>) -> Vec<f64> {
         let (dim, n_points) = data.dim();
         let mut pts = vec![0.0; n_points * dim];
         for i in 0..n_points {
@@ -146,15 +244,28 @@ impl KdTree {
                 pts[base + d] = data[[d, i]];
             }
         }
-        Self::from_row_major(pts, n_points, dim)
+        pts
     }
 
     /// Build a KD-tree from row-major points `(n_points x dim)`.
     pub fn from_row_major(pts: Vec<f64>, n_points: usize, dim: usize) -> Self {
-        let mut idx: Vec<usize> = (0..n_points).collect();
-        let mut nodes = Vec::with_capacity((n_points / LEAF_SIZE) * 2 + 1);
+        Self::build(pts, n_points, dim, LEAF_SIZE)
+    }
 
-        let root = Self::build_recursive(&pts, dim, &mut idx, 0, n_points, &mut nodes);
+    pub(crate) fn for_counts(pts: Vec<f64>, n_points: usize, dim: usize, p: f64) -> Self {
+        let leaf_size = if (p.is_infinite() || p == 2.0) && matches!(dim, 2 | 3) {
+            COUNT_LEAF_SIZE
+        } else {
+            LEAF_SIZE
+        };
+        Self::build(pts, n_points, dim, leaf_size)
+    }
+
+    fn build(pts: Vec<f64>, n_points: usize, dim: usize, leaf_size: usize) -> Self {
+        let mut idx: Vec<usize> = (0..n_points).collect();
+        let mut nodes = Vec::with_capacity((n_points / leaf_size) * 2 + 1);
+
+        let root = Self::build_recursive(&pts, dim, &mut idx, 0, n_points, leaf_size, &mut nodes);
 
         // Reorder coordinates into tree order for cache-friendly leaf scans
         let mut coords = vec![0.0; n_points * dim];
@@ -180,12 +291,17 @@ impl KdTree {
         idx: &mut [usize],
         start: usize,
         end: usize,
+        leaf_size: usize,
         nodes: &mut Vec<Node>,
     ) -> usize {
         let count = end - start;
-        if count <= LEAF_SIZE {
+        if count <= leaf_size {
             let id = nodes.len();
-            nodes.push(Node::Leaf { start, end });
+            nodes.push(Node::Leaf {
+                start,
+                end,
+                repeated: false,
+            });
             return id;
         }
 
@@ -216,14 +332,25 @@ impl KdTree {
             }
         }
         if max_spread <= 0.0 {
-            // All points identical
+            // All points are identical. Only the first k indices in the
+            // tie order can ever contribute to a k-neighbor search.
+            idx[start..end].sort_unstable();
             let id = nodes.len();
-            nodes.push(Node::Leaf { start, end });
+            nodes.push(Node::Leaf {
+                start,
+                end,
+                repeated: true,
+            });
             return id;
         }
 
-        // Sliding midpoint split
-        let mut split_val = bbox_min[split_dim].midpoint(bbox_max[split_dim]);
+        // With tight bounds and distinct endpoints both children will
+        // be nonempty unless the midpoint rounds to the minimum. Slide
+        // to the maximum then, keeping all copies of the minimum together.
+        let lo = bbox_min[split_dim];
+        let hi = bbox_max[split_dim];
+        let mid = lo.midpoint(hi);
+        let split_val = if mid > lo { mid } else { hi };
         let mut left_i = start;
         let mut right_i = end;
         while left_i < right_i {
@@ -236,42 +363,17 @@ impl KdTree {
             }
         }
 
-        // Slide if one side is empty
-        if left_i == start {
-            // All >= split_val; move minimum element to left
-            let mut min_pos = start;
-            let mut min_v = pts[idx[start] * dim + split_dim];
-            for i in (start + 1)..end {
-                let v = pts[idx[i] * dim + split_dim];
-                if v < min_v {
-                    min_v = v;
-                    min_pos = i;
-                }
-            }
-            idx.swap(start, min_pos);
-            split_val = min_v;
-            left_i = start + 1;
-        } else if left_i == end {
-            // All < split_val; move maximum element to right
-            let mut max_pos = start;
-            let mut max_v = pts[idx[start] * dim + split_dim];
-            for i in (start + 1)..end {
-                let v = pts[idx[i] * dim + split_dim];
-                if v > max_v {
-                    max_v = v;
-                    max_pos = i;
-                }
-            }
-            idx.swap(end - 1, max_pos);
-            split_val = max_v;
-            left_i = end - 1;
-        }
+        debug_assert!(start < left_i && left_i < end);
 
         let node_id = nodes.len();
-        nodes.push(Node::Leaf { start: 0, end: 0 }); // placeholder
+        nodes.push(Node::Leaf {
+            start,
+            end,
+            repeated: false,
+        }); // placeholder
 
-        let left = Self::build_recursive(pts, dim, idx, start, left_i, nodes);
-        let right = Self::build_recursive(pts, dim, idx, left_i, end, nodes);
+        let left = Self::build_recursive(pts, dim, idx, start, left_i, leaf_size, nodes);
+        let right = Self::build_recursive(pts, dim, idx, left_i, end, leaf_size, nodes);
 
         nodes[node_id] = Node::Internal {
             split_dim,
@@ -296,21 +398,21 @@ impl KdTree {
     #[inline]
     fn bbox_min_dist(q: &[f64], bmin: &[f64], bmax: &[f64], metric: impl Norm) -> f64 {
         metric.norm(q.len(), |d| {
-            let v = q[d];
-            if v < bmin[d] {
-                bmin[d] - v
-            } else if v > bmax[d] {
-                v - bmax[d]
-            } else {
-                0.0
-            }
+            let left = bmin[d] - q[d];
+            let right = q[d] - bmax[d];
+            let gap = if left > right { left } else { right };
+            if gap > 0.0 { gap } else { 0.0 }
         })
     }
 
     #[inline]
     fn bbox_max_dist(q: &[f64], bmin: &[f64], bmax: &[f64], metric: impl Norm) -> f64 {
         metric.norm(q.len(), |d| {
-            (q[d] - bmin[d]).abs().max((q[d] - bmax[d]).abs())
+            // For an ordered interval the farther endpoint is always
+            // given by max(q - min, max - q), even outside the interval.
+            let left = q[d] - bmin[d];
+            let right = bmax[d] - q[d];
+            if left > right { left } else { right }
         })
     }
 
@@ -344,9 +446,18 @@ impl KdTree {
         best: &mut Vec<(f64, usize)>,
     ) {
         match &self.nodes[node_idx] {
-            Node::Leaf { start, end } => {
+            Node::Leaf {
+                start,
+                end,
+                repeated,
+            } => {
                 let dim = self.dim;
-                for pos in *start..*end {
+                let stop = if *repeated {
+                    (*end).min(*start + k)
+                } else {
+                    *end
+                };
+                for pos in *start..stop {
                     let pt = &self.coords[pos * dim..(pos + 1) * dim];
                     let rd = metric.distance(q, pt);
                     let orig = self.orig_indices[pos];
@@ -527,8 +638,24 @@ impl KdTree {
     ) -> usize {
         let inside = |d: f64| if STRICT { d < radius } else { d <= radius };
         match &self.nodes[node_idx] {
-            Node::Leaf { start, end } => {
+            Node::Leaf {
+                start,
+                end,
+                repeated,
+            } => {
                 let dim = self.dim;
+                if *repeated {
+                    let pt = &self.coords[start * dim..(start + 1) * dim];
+                    return if inside(metric.distance(q, pt)) {
+                        end - start
+                    } else {
+                        0
+                    };
+                }
+                let points = &self.coords[start * dim..end * dim];
+                if let Some(count) = metric.count_leaf::<STRICT>(points, q, radius) {
+                    return count;
+                }
                 let mut cnt = 0;
                 for pos in *start..*end {
                     let pt = &self.coords[pos * dim..(pos + 1) * dim];
@@ -650,7 +777,7 @@ impl KdTree {
                 })
                 .collect();
         }
-        let tree = Self::from_cols(points);
+        let tree = Self::for_counts(Self::copy_points(points), points.ncols(), points.nrows(), p);
         if p.is_infinite() {
             tree.marginal_by(eps, strict, Chebyshev)
         } else {
@@ -768,6 +895,66 @@ mod tests {
         let (ds, ids) = tree.query_batch_knn(&queries, 0, 2.0);
         assert_eq!(ds.dim(), (queries.ncols(), 0));
         assert_eq!(ids.dim(), ds.dim());
+    }
+
+    #[test]
+    fn adjacent_floats_with_many_ties_split_into_two_leaves() {
+        let n = 2048;
+        let points = Array2::from_shape_fn((1, n), |(_, i)| 1.0 + (i % 2) as f64 * f64::EPSILON);
+        let tree = KdTree::from_cols(&points.view());
+        assert_eq!(tree.nodes.len(), 3);
+        let (ds, ids) = tree.query_one_knn(&[1.0], 4, f64::INFINITY);
+        assert_eq!(ds, [0.0; 4]);
+        assert_eq!(ids, [0, 2, 4, 6]);
+        let (_, odd) = tree.query_one_knn(&[1.0 + f64::EPSILON], 4, 2.0);
+        assert_eq!(odd, [1, 3, 5, 7]);
+        let pairs = (n * n) as u64;
+        assert_eq!(tree.count_self_pairs(0.0, 2.0), pairs / 2);
+        assert_eq!(tree.count_self_pairs(f64::EPSILON, f64::INFINITY), pairs);
+    }
+
+    #[test]
+    fn short_max_norm_scans_match_direct_counts_at_every_length() {
+        for dim in [2, 3] {
+            let q = [0.0, 0.5, -0.5];
+            let pts: Vec<_> = (0..COUNT_LEAF_SIZE * dim)
+                .map(|i| ((i * 43) % 17) as f64 / 8.0 - 1.0)
+                .collect();
+            for len in 0..=COUNT_LEAF_SIZE {
+                let tree = KdTree::for_counts(pts[..len * dim].to_vec(), len, dim, f64::INFINITY);
+                let distances = pts.chunks_exact(dim).take(len).map(|p| {
+                    p.iter()
+                        .zip(q)
+                        .map(|(&x, y)| (x - y).abs())
+                        .fold(0.0, f64::max)
+                });
+                let r = 0.875;
+                let open = tree.count_ball_node::<true>(tree.root, &q[..dim], r, Chebyshev);
+                let closed = tree.count_ball_node::<false>(tree.root, &q[..dim], r, Chebyshev);
+                assert_eq!(open, distances.clone().filter(|&d| d < r).count());
+                assert_eq!(closed, distances.filter(|&d| d <= r).count());
+            }
+        }
+    }
+
+    #[test]
+    fn euclidean_scans_handle_extreme_scales_and_exact_ties() {
+        for dim in [2, 3] {
+            let q = vec![0.0; dim];
+            let scales = [0.0, 1e-250, 1e-155, 1e-100, 1.0, 1e100, 1e153, 1e250];
+            let pts: Vec<_> = scales.iter().flat_map(|&v| vec![v; dim]).collect();
+            let ds: Vec<_> = pts
+                .chunks_exact(dim)
+                .map(|p| lp_distance(&q, p, 2.0))
+                .collect();
+            let tree = KdTree::for_counts(pts, scales.len(), dim, 2.0);
+            for &r in &ds {
+                let open = tree.count_ball_node::<true>(tree.root, &q, r, Lp(2.0));
+                let closed = tree.count_ball_node::<false>(tree.root, &q, r, Lp(2.0));
+                assert_eq!(open, ds.iter().filter(|&&d| d < r).count());
+                assert_eq!(closed, ds.iter().filter(|&&d| d <= r).count());
+            }
+        }
     }
 
     #[test]

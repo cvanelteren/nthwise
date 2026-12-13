@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from ..utils.utils import _integer_lags
-from ._codec import encode_2d_array
+from ._codec import _as_symbol, encode_2d_array
 
 
 def _encode_sequence(X: Iterable[Any]):
@@ -16,7 +17,7 @@ def _encode_sequence(X: Iterable[Any]):
     dec: list[Any] = []
     ids: list[int] = []
     for item in seq:
-        key = item.item() if hasattr(item, "item") else item
+        key = _as_symbol(item)
         idx = enc.get(key)
         if idx is None:
             idx = len(dec)
@@ -34,7 +35,7 @@ def _encode_pair_sequences(X: Iterable[Any], Y: Iterable[Any]):
     def _map(seq):
         out = []
         for item in seq:
-            key = item.item() if hasattr(item, "item") else item
+            key = _as_symbol(item)
             idx = enc.get(key)
             if idx is None:
                 idx = len(dec)

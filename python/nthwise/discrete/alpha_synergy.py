@@ -39,7 +39,6 @@ def alpha_synergistic_entropy(
     dict of tuple to float
         Mapping from each joint state to its pointwise alpha-synergistic entropy in bits.
     """
-    assert definition in {"min", "max", "avg"}
     states, probs, dec = encode_dist(joint_distribution)
     ns = None if num_samples == -1 else num_samples
     raw = _core.discrete.alpha_synergistic_entropy(
@@ -73,7 +72,6 @@ def partial_entropy_spectra(
         Mapping from each joint state to a list of `n_vars` partial entropy terms
         in bits, ordered from `alpha = 1` to `alpha = n_vars`.
     """
-    assert definition in {"min", "max", "avg"}
     states, probs, dec = encode_dist(joint_distribution)
     ns = None if num_samples == -1 else num_samples
     raw = _core.discrete.partial_entropy_spectra(states, probs, ns, definition, seed)
@@ -108,7 +106,6 @@ def partial_kullback_leibler_spectra(
         Mapping from each state in `posterior` to a list of `n_vars` partial
         Kullback-Leibler divergence terms in bits.
     """
-    assert definition in {"min", "max", "avg"}
     sp, pp, sq, pq, dec = encode_dist_pair(posterior, prior)
     ns = None if num_samples == -1 else num_samples
     raw = _core.discrete.partial_kullback_leibler_spectra(
@@ -145,7 +142,6 @@ def partial_total_correlation_spectra(
         Mapping from each joint state to a list of `n_vars` partial total
         correlation terms in bits.
     """
-    assert definition in {"min", "max", "avg"}
     states, probs, dec = encode_dist(joint_distribution)
     ns = None if num_samples == -1 else num_samples
     raw = _core.discrete.partial_total_correlation_spectra(
@@ -185,7 +181,6 @@ def partial_information_spectra(
         Expected partial mutual information values in bits for orders `1`
         through `len(inputs)`.
     """
-    assert definition in {"min", "max", "avg"}
     states, probs, _ = encode_dist(joint_distribution)
     ns = None if num_samples == -1 else num_samples
     return _core.discrete.partial_information_spectra(

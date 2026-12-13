@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+from math import fsum
 from typing import Any, Callable, Sequence
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
-from ._codec import encode_2d_array, decode_state
+from .._typing import NDArray
+from ._codec import _encode_ordered_array, _fits_i64, encode_2d_array, decode_state
 
 DiscreteDist = dict[tuple[Any, ...], float]
 
 
 def _encode_alphabet(data, alphabet):
     """Encode the sample and any extra states without changing category labels."""
-    enc, dec = encode_2d_array(np.asarray(data))
+    enc, dec = encode_2d_array(data)
     if alphabet is None:
         return enc, dec, None
     try:
@@ -23,7 +25,7 @@ def _encode_alphabet(data, alphabet):
     if any(len(s) != enc.shape[0] for s in states):
         raise ValueError("Every alphabet state must have one symbol per variable.")
     if dec is None:
-        if all(isinstance(v, (int, np.integer)) for s in states for v in s):
+        if all(_fits_i64(v) for s in states for v in s):
             return enc, dec, states
         # Additional labels may have a different type, e.g. a missing category.
         enc, dec = encode_2d_array(np.asarray(data, dtype=object))
@@ -53,7 +55,8 @@ def dirichlet_probabilities(
         Two-dimensional array of discrete non-floating observations.
     prior : {'mle', 'laplace', 'jeffreys', 'perks'} or Sequence of float
         Named Dirichlet pseudocount rule or a custom concentration vector with
-        one entry per state.
+        one entry per state. Entries follow the supplied alphabet or, when
+        omitted, the lexicographic order of the observed states.
     alphabet : Sequence of tuple or None, default=None
         Optional full list of state tuples defining the state space. Uses only
         observed states when `None`.
@@ -64,9 +67,12 @@ def dirichlet_probabilities(
         Posterior mean probability distribution over all states with positive
         estimated probability.
     """
-    enc, dec, alpha_enc = _encode_alphabet(data, alphabet)
+    if alphabet is None and not isinstance(prior, str):
+        enc, dec = _encode_ordered_array(data)
+        alpha_enc = None
+    else:
+        enc, dec, alpha_enc = _encode_alphabet(data, alphabet)
     if isinstance(prior, str):
-        assert prior in {"mle", "laplace", "jeffreys", "perks"}
         states, probs = _core.discrete.dirichlet_probabilities(
             enc, prior, None, alpha_enc
         )
@@ -128,11 +134,7 @@ def grassberger_entropy(data: NDArray[Any]) -> float:
     float
         Grassberger entropy estimate in nats.
     """
-    arr = np.asarray(data)
-    assert len(arr.shape) == 2, (
-        "The data array must be two-dimensional, in channels x time format."
-    )
-    enc, _ = encode_2d_array(arr)
+    enc, _ = encode_2d_array(data)
     return _core.discrete.grassberger_entropy(enc)
 
 
@@ -239,11 +241,13 @@ def mutual_information(
     float
         Estimated mutual information in the units of `estimator` (nats by default).
     """
-    joint = idxs_x + idxs_y
-    return (
-        estimator(data[list(idxs_x), :], **entropy_kwargs)
-        + estimator(data[list(idxs_y), :], **entropy_kwargs)
-        - estimator(data[list(joint), :], **entropy_kwargs)
+    x, y = list(idxs_x), list(idxs_y)
+    return fsum(
+        (
+            estimator(data[x, :], **entropy_kwargs),
+            estimator(data[y, :], **entropy_kwargs),
+            -estimator(data[x + y, :], **entropy_kwargs),
+        )
     )
 
 
@@ -279,14 +283,14 @@ def conditional_mutual_information(
         Estimated conditional mutual information in the units of `estimator`
         (nats by default).
     """
-    xz = idxs_x + idxs_z
-    yz = idxs_y + idxs_z
-    xyz = idxs_x + idxs_y + idxs_z
-    return (
-        estimator(data[list(xz), :], **entropy_kwargs)
-        + estimator(data[list(yz), :], **entropy_kwargs)
-        - estimator(data[list(idxs_z), :], **entropy_kwargs)
-        - estimator(data[list(xyz), :], **entropy_kwargs)
+    x, y, z = list(idxs_x), list(idxs_y), list(idxs_z)
+    return fsum(
+        (
+            estimator(data[x + z, :], **entropy_kwargs),
+            estimator(data[y + z, :], **entropy_kwargs),
+            -estimator(data[z, :], **entropy_kwargs),
+            -estimator(data[x + y + z, :], **entropy_kwargs),
+        )
     )
 
 
@@ -315,9 +319,9 @@ def total_correlation(
     float
         Estimated total correlation in the units of `estimator` (nats by default).
     """
-    h_marginals = sum(estimator(data[i : i + 1, :], **entropy_kwargs) for i in idxs)
-    h_joint = estimator(data[list(idxs), :], **entropy_kwargs)
-    return h_marginals - h_joint
+    ids = list(idxs)
+    marginals = [estimator(data[[i], :], **entropy_kwargs) for i in ids]
+    return fsum([*marginals, -estimator(data[ids, :], **entropy_kwargs)])
 
 
 def delta_k(
@@ -348,17 +352,17 @@ def delta_k(
     float
         Estimated delta-k value in the units of `estimator` (nats by default).
     """
-    N = len(idxs)
-    h_marginals = {i: estimator(data[i : i + 1, :], **entropy_kwargs) for i in idxs}
-    h_marginals_total = sum(h_marginals.values())
-    h_joint_whole = estimator(data[list(idxs), :], **entropy_kwargs)
-    tc_whole = h_marginals_total - h_joint_whole
-    tc_parts = 0.0
-    for i in idxs:
-        residuals = tuple(j for j in idxs if j != i)
-        h_joint_reduced = estimator(data[list(residuals), :], **entropy_kwargs)
-        tc_parts += (h_marginals_total - h_marginals[i]) - h_joint_reduced
-    return (N - k) * tc_whole - tc_parts
+    ids = list(idxs)
+    marginals = [estimator(data[[i], :], **entropy_kwargs) for i in ids]
+    whole = fsum([*marginals, -estimator(data[ids, :], **entropy_kwargs)])
+    parts = []
+    if len(ids) > 2:
+        # Delete one position even when a coordinate occurs more than once.
+        for pos in range(len(ids)):
+            remaining = ids[:pos] + ids[pos + 1 :]
+            joint = estimator(data[remaining, :], **entropy_kwargs)
+            parts.append(fsum([*marginals, -marginals[pos], -joint]))
+    return (len(ids) - k) * whole - fsum(parts)
 
 
 def s_information(

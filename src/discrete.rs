@@ -1,4 +1,9 @@
-use crate::core_math::{binom, combinations, digamma, kl_cell, powerset_nonempty, LOG_2};
+mod precise;
+
+use crate::core_math::{
+    CompensatedSum, LOG_2, alpha_subsets, combinations, compensated_sum, digamma, kl_cell,
+    kl_cell_with_delta, powerset_nonempty, tse_subsets,
+};
 use crate::lattices::{
     build_product_lattice, build_single_lattice, mobius_inversion_scalar, Atom, ProductAtom,
 };
@@ -62,6 +67,20 @@ impl DiscreteDist {
         self.index.get(state).map(|&i| self.probs[i])
     }
 
+    fn tail(&self, i: usize) -> f64 {
+        compensated_sum(self.probs[..i].iter().chain(&self.probs[i + 1..]).copied())
+    }
+
+    fn surprisal(&self, i: usize) -> f64 {
+        // At most one cell can exceed 1/2. Its mass may round to one
+        // even though the other outcomes have positive probability.
+        if self.probs[i] > 0.5 {
+            -(-self.tail(i)).ln_1p() / LOG_2
+        } else {
+            -self.probs[i].log2()
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.states.len()
     }
@@ -90,6 +109,86 @@ pub struct IDepResult {
     pub syn: f64,
 }
 
+impl IDepResult {
+    // Sampled approximations can overshoot the exact edge bounds. Project
+    // only the two fitted edges, preserving the three measured MI totals.
+    // If those totals themselves are inconsistent, finite-sample signed
+    // atoms are unavoidable and remain visible.
+    pub(crate) fn from_sampled_edges(
+        a: f64,
+        b: f64,
+        observed: f64,
+        conditional: f64,
+        loss: f64,
+    ) -> Result<Self, String> {
+        if [a, b, observed, conditional, loss]
+            .iter()
+            .any(|v| !v.is_finite())
+        {
+            return Err(
+                "I_dep requires finite mutual information and conditional information".into(),
+            );
+        }
+        let weak = a.min(b);
+        let unique = weak
+            .min(observed)
+            .min(conditional.max(0.0))
+            .min((observed - loss).max(0.0));
+        let red = weak - unique;
+        let (unq0, unq1) = if unique >= 0.0 {
+            ((a - weak) + unique, (b - weak) + unique)
+        } else if a <= b {
+            (unique, b - red)
+        } else {
+            (a - red, unique)
+        };
+        Ok(Self {
+            unq0,
+            unq1,
+            red,
+            syn: observed - unique,
+        })
+    }
+
+    /// Evaluate the James et al. edges from the less informative source.
+    /// In the completion with independent predictors given Y, the i edge
+    /// equals I(X;Y) - I(X;Z). The k edge is I(X;Y|Z) in the pairwise
+    /// completion. Both avoid subtracting the other source's (possibly
+    /// much larger) MI from the joint MI.
+    pub(crate) fn from_dependency_edges(
+        a: f64,
+        b: f64,
+        shared: f64,
+        pair_cmi: f64,
+        observed_cmi: f64,
+    ) -> Result<Self, String> {
+        if [a, b, shared, pair_cmi, observed_cmi]
+            .iter()
+            .any(|v| !v.is_finite())
+        {
+            return Err(
+                "I_dep requires finite mutual information and conditional information".into(),
+            );
+        }
+        let weak = a.min(b);
+        // The observed law satisfies all pairwise constraints. Its CMI
+        // bounds the minimum attainable here, up to numerical fit error.
+        let cap = pair_cmi.min(observed_cmi);
+        let red = shared.max(weak - cap).min(weak);
+        let unique = (weak - shared).max(0.0).min(cap);
+        // The difference between the two unique atoms is a - b.
+        // Near-duplicate predictors can share almost all their MI,
+        // so subtracting the rounded redundancy would lose either atom.
+        let (unq0, unq1) = ((a - weak) + unique, (b - weak) + unique);
+        Ok(Self {
+            unq0,
+            unq1,
+            red,
+            syn: observed_cmi - unique,
+        })
+    }
+}
+
 // =========================================================================
 // Utilities
 // =========================================================================
@@ -98,13 +197,23 @@ pub fn reduce_state(state: &[i64], idxs: &[usize]) -> State {
     idxs.iter().map(|&i| state[i]).collect()
 }
 
-fn marginal_probabilities(idxs: &[usize], dist: &DiscreteDist) -> FxHashMap<State, f64> {
-    let mut map = FxHashMap::default();
+fn marginal_parts<T: Default + std::ops::AddAssign<f64>>(
+    idxs: &[usize],
+    dist: &DiscreteDist,
+) -> FxHashMap<State, T> {
+    let mut map: FxHashMap<State, T> = FxHashMap::default();
     for (s, &p) in dist.states.iter().zip(dist.probs.iter()) {
         let r = reduce_state(s, idxs);
-        *map.entry(r).or_insert(0.0) += p;
+        *map.entry(r).or_default() += p;
     }
     map
+}
+
+fn marginal_probabilities(idxs: &[usize], dist: &DiscreteDist) -> FxHashMap<State, f64> {
+    marginal_parts::<CompensatedSum>(idxs, dist)
+        .into_iter()
+        .map(|(key, value)| (key, value.total()))
+        .collect()
 }
 
 pub fn get_marginal_distribution(idxs: &[usize], dist: &DiscreteDist) -> DiscreteDist {
@@ -161,18 +270,34 @@ pub fn construct_joint_distribution(data: &ArrayView2<i64>) -> DiscreteDist {
 }
 
 pub fn generate_closed_distribution(n: usize, seed: u64) -> DiscreteDist {
+    try_generate_closed_distribution(n, seed).expect("Binary state space too large")
+}
+
+/// Fallible variant for callers that accept a user supplied dimension.
+pub fn try_generate_closed_distribution(n: usize, seed: u64) -> Result<DiscreteDist, String> {
+    let too_large = "The binary state space is too large to enumerate";
+    if n >= usize::BITS as usize {
+        return Err(too_large.into());
+    }
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let total_states = 1usize << n;
-    let mut candidates: Vec<usize> = (0..total_states).collect();
+    let mut candidates = Vec::new();
+    candidates
+        .try_reserve_exact(total_states)
+        .map_err(|_| too_large)?;
+    candidates.extend(0..total_states);
     candidates.shuffle(&mut rng);
 
+    // Greedy packing in the shuffled order, marking just the Hamming-1
+    // neighbors instead of scanning the entire support for every candidate.
     let mut support: Vec<usize> = Vec::new();
+    let mut blocked = vec![false; total_states];
     for cand in candidates {
-        let valid = support
-            .iter()
-            .all(|&s| (s ^ cand).count_ones() >= 2);
-        if valid {
+        if !blocked[cand] {
             support.push(cand);
+            for bit in 0..n {
+                blocked[cand ^ (1 << bit)] = true;
+            }
         }
     }
 
@@ -192,7 +317,7 @@ pub fn generate_closed_distribution(n: usize, seed: u64) -> DiscreteDist {
             (s, p)
         })
         .collect();
-    DiscreteDist::from_pairs(pairs)
+    Ok(DiscreteDist::from_pairs(pairs))
 }
 
 // =========================================================================
@@ -202,14 +327,30 @@ pub fn generate_closed_distribution(n: usize, seed: u64) -> DiscreteDist {
 pub fn shannon_entropy(dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
     let mut ptw = FxHashMap::default();
     let mut avg = 0.0;
-    for (s, &p) in dist.states.iter().zip(dist.probs.iter()) {
+    for (i, (s, &p)) in dist.states.iter().zip(&dist.probs).enumerate() {
         if p > 0.0 {
-            let h = -p.log2();
+            let h = dist.surprisal(i);
             ptw.insert(s.clone(), h);
             avg += p * h;
         }
     }
     (ptw, avg)
+}
+
+// A marginal and its cells are summed in different orders, so two
+// balanced outcomes can *both* round above half the marginal. Only
+// use the complement near probability one, well clear of that tie.
+// The same test must determine which masses are included in the tail.
+fn use_complement(p: f64, mass: f64) -> bool {
+    p > 0.75 * mass
+}
+
+fn conditional_surprisal(p: f64, mass: f64, tail: f64) -> f64 {
+    if use_complement(p, mass) {
+        -(-tail / mass).ln_1p() / LOG_2
+    } else {
+        -(p / mass).log2()
+    }
 }
 
 pub fn conditional_entropy(
@@ -224,14 +365,22 @@ pub fn conditional_entropy(
 
     let marginal_xy = get_marginal_distribution(&idxs_xy, dist);
     let marginal_y = get_marginal_distribution(idxs_y, dist);
+    let mut tails = vec![0.0; marginal_y.len()];
+    for (s, &p) in marginal_xy.states.iter().zip(&marginal_xy.probs) {
+        let i = marginal_y.index[&s[nx..]];
+        if !use_complement(p, marginal_y.probs[i]) {
+            tails[i] += p;
+        }
+    }
 
     let mut ptw = FxHashMap::default();
     let mut avg = 0.0;
     for (s, &p_xy) in marginal_xy.states.iter().zip(marginal_xy.probs.iter()) {
         if p_xy > 0.0 {
             let sy = &s[nx..];
-            let p_y = marginal_y.get(sy).unwrap_or(1.0);
-            let h = -(p_xy / p_y).log2();
+            let i = marginal_y.index[sy];
+            let p_y = marginal_y.probs[i];
+            let h = conditional_surprisal(p_xy, p_y, tails[i]);
             ptw.insert((s[..nx].to_vec(), sy.to_vec()), h);
             avg += p_xy * h;
         }
@@ -244,35 +393,41 @@ pub fn conditional_entropy(
 // equals the omitted product mass, since both laws sum to one.
 #[derive(Default)]
 struct ProductKl {
-    shifted: f64,
-    omitted: f64,
+    shifted: CompensatedSum,
+    omitted: CompensatedSum,
 }
 
 impl ProductKl {
     fn add(&mut self, p: f64, q: f64, log_q: impl FnOnce() -> f64) -> f64 {
+        self.add_delta(p, q, p - q, log_q)
+    }
+
+    fn add_delta(&mut self, p: f64, q: f64, delta: f64, log_q: impl FnOnce() -> f64) -> f64 {
         let (lr, term) = if p > 0.0 && q < f64::MIN_POSITIVE {
             // A positive product may round to zero even with finite log q.
             let lr = p.ln() - log_q();
             (lr, p.mul_add(lr, q - p))
         } else {
-            kl_cell(p, q)
+            kl_cell_with_delta(p, q, delta)
         };
         self.shifted += term;
-        self.omitted += p - q;
+        self.omitted += delta;
         lr / LOG_2
     }
 
     fn bits(self, complete: bool, missing_mass: impl FnOnce() -> f64) -> f64 {
+        let omitted = self.omitted.total();
+        let shifted = self.shifted.total();
         let missing = if complete {
             0.0
-        } else if self.omitted.abs() + self.shifted < 1e-4 {
+        } else if omitted.abs() + shifted < 1e-4 {
             // Near independence the residual itself can lose all its
             // significant digits, even when p and q are dyadic.
             missing_mass()
         } else {
-            self.omitted.max(0.0)
+            omitted.max(0.0)
         };
-        (self.shifted + missing) / LOG_2
+        (shifted + missing) / LOG_2
     }
 }
 
@@ -327,6 +482,80 @@ fn missing_product_mass(dist: &DiscreteDist, ends: impl IntoIterator<Item = usiz
     missing
 }
 
+// A nearly certain row or column can round to probability one. In
+// that case compute p(x,y)-p(x)p(y) via the opposite row or column.
+// Each tail is accumulated once, including for large sparse alphabets.
+struct RarePair<'a> {
+    x: Option<&'a [i64]>,
+    y: Option<&'a [i64]>,
+    a: f64,
+    b: f64,
+    neither: f64,
+    not_x: FxHashMap<&'a [i64], CompensatedSum>,
+    not_y: FxHashMap<&'a [i64], CompensatedSum>,
+}
+
+impl<'a> RarePair<'a> {
+    fn new(
+        joint: &'a DiscreteDist,
+        nx: usize,
+        mx: &'a FxHashMap<State, f64>,
+        my: &'a FxHashMap<State, f64>,
+    ) -> Option<Self> {
+        let common = |m: &'a FxHashMap<State, f64>| {
+            m.iter()
+                .find_map(|(s, &p)| (p > 0.999).then_some(s.as_slice()))
+        };
+        let (x, y) = (common(mx), common(my));
+        if x.is_none() && y.is_none() {
+            return None;
+        }
+        let mut a = CompensatedSum::default();
+        let mut b = CompensatedSum::default();
+        let mut neither = CompensatedSum::default();
+        let mut not_x = FxHashMap::default();
+        let mut not_y = FxHashMap::default();
+        for (s, &p) in joint.states.iter().zip(&joint.probs) {
+            let (u, v) = s.split_at(nx);
+            let outside_x = x.is_some_and(|k| k != u);
+            let outside_y = y.is_some_and(|k| k != v);
+            if outside_x {
+                a += p;
+                *not_x.entry(v).or_insert_with(CompensatedSum::default) += p;
+            }
+            if outside_y {
+                b += p;
+                *not_y.entry(u).or_insert_with(CompensatedSum::default) += p;
+            }
+            if outside_x && outside_y {
+                neither += p;
+            }
+        }
+        Some(Self {
+            x,
+            y,
+            a: a.total(),
+            b: b.total(),
+            neither: neither.total(),
+            not_x,
+            not_y,
+        })
+    }
+
+    fn delta(&self, x: &[i64], y: &[i64], p: f64, px: f64, py: f64) -> f64 {
+        match (self.x == Some(x), self.y == Some(y)) {
+            (true, true) => (-self.a).mul_add(self.b, self.neither),
+            (true, false) => self
+                .a
+                .mul_add(py, -self.not_x.get(y).copied().unwrap_or_default().total()),
+            (false, true) => self
+                .b
+                .mul_add(px, -self.not_y.get(x).copied().unwrap_or_default().total()),
+            (false, false) => p - px * py,
+        }
+    }
+}
+
 pub fn mutual_information(
     idxs_x: &[usize],
     idxs_y: &[usize],
@@ -348,6 +577,7 @@ pub fn mutual_information(
     };
     let marginal_x = marginal_probabilities(idxs_x, dist);
     let marginal_y = marginal_probabilities(idxs_y, dist);
+    let rare = RarePair::new(marginal_xy, nx, &marginal_x, &marginal_y);
 
     let mut ptw = FxHashMap::default();
     let mut avg = ProductKl::default();
@@ -355,13 +585,31 @@ pub fn mutual_information(
         let (sx, sy) = s.split_at(nx);
         let p_x = marginal_x[sx];
         let p_y = marginal_y[sy];
-        let mi = avg.add(p_xy, p_x * p_y, || p_x.ln() + p_y.ln());
+        let delta = rare
+            .as_ref()
+            .map_or_else(|| p_xy - p_x * p_y, |r| r.delta(sx, sy, p_xy, p_x, p_y));
+        let mi = avg.add_delta(p_xy, p_x * p_y, delta, || p_x.ln() + p_y.ln());
         if p_xy > 0.0 {
             ptw.insert((sx.to_vec(), sy.to_vec()), mi);
         }
     }
     let complete = marginal_x.len().checked_mul(marginal_y.len()) == Some(marginal_xy.len());
-    (ptw, avg.bits(complete, || missing_product_mass(marginal_xy, [nx, idxs_xy.len()])))
+    let mean = avg.bits(complete, || {
+        missing_product_mass(marginal_xy, [nx, idxs_xy.len()])
+    });
+    if mean < 1e-10 && complete {
+        match block_relation(marginal_xy, nx, dist) {
+            Relation::Independent => {
+                for score in ptw.values_mut() {
+                    *score = 0.0;
+                }
+                return (ptw, 0.0);
+            }
+            Relation::Weak => return precise::mi(dist, idxs_x, idxs_y),
+            Relation::General => {}
+        }
+    }
+    (ptw, mean)
 }
 
 pub fn conditional_mutual_information(
@@ -382,7 +630,7 @@ pub fn conditional_mutual_information(
     let mut avg = 0.0;
     let mut ptw = FxHashMap::default();
     for (sz, mut rows) in groups {
-        let mass: f64 = rows.iter().map(|(_, p)| p).sum();
+        let mass = compensated_sum(rows.iter().map(|(_, p)| *p));
         if mass == 0.0 {
             continue;
         }
@@ -419,7 +667,14 @@ pub fn kullback_leibler_divergence(
         let (lr, term) = kl_cell(p, q);
         avg += term;
         if p > 0.0 {
-            ptw.insert(s.clone(), lr / LOG_2);
+            let local = if p > 0.999 && q > 0.999 {
+                let a = posterior.tail(posterior.index[s]);
+                let b = prior.tail(prior.index[s]);
+                ((b - a) / q).ln_1p()
+            } else {
+                lr
+            };
+            ptw.insert(s.clone(), local / LOG_2);
         }
     }
     Ok((ptw, avg / LOG_2))
@@ -432,19 +687,106 @@ pub fn kullback_leibler_divergence(
 fn univariate_marginals(dist: &DiscreteDist) -> Vec<FxHashMap<i64, f64>> {
     (0..dist.n_vars)
         .map(|j| {
-            let mut m = FxHashMap::default();
+            let mut m: FxHashMap<i64, CompensatedSum> = FxHashMap::default();
             for (s, &p) in dist.states.iter().zip(dist.probs.iter()) {
-                *m.entry(s[j]).or_insert(0.0) += p;
+                *m.entry(s[j]).or_default() += p;
             }
-            m
+            m.into_iter().map(|(k, v)| (k, v.total())).collect()
         })
         .collect()
+}
+
+// A product distribution has a complete positive grid and rank one
+// in every split of a coordinate from the remaining variables. A quick
+// check against the univariate product lets ordinary tables exit early.
+fn product_relation(dist: &DiscreteDist, m: &[FxHashMap<i64, f64>]) -> Relation {
+    use Relation::*;
+    let grid = m.iter().try_fold(1usize, |n, law| {
+        n.checked_mul(law.values().filter(|&&w| w > 0.0).count())
+    });
+    if grid != Some(dist.probs.iter().filter(|&&w| w > 0.0).count()) {
+        return General;
+    }
+    let Some(i) = dist.probs.iter().position(|&w| w > 0.0) else {
+        return General;
+    };
+    let (base, t) = (&dist.states[i], dist.probs[i]);
+    let mut relation = Independent;
+    let mut reference = base.clone();
+    let mut row = base.clone();
+    for (s, &w) in dist.states.iter().zip(&dist.probs) {
+        if w == 0.0 {
+            continue;
+        }
+        let q: f64 = m.iter().zip(s).map(|(law, x)| law[x]).product();
+        if (w - q).abs() > 1e-4 * w || !w.is_normal() {
+            return General;
+        }
+        if relation == Weak {
+            continue;
+        }
+        row.clone_from(s);
+        for j in 0..s.len() {
+            if s[j] == base[j] {
+                continue;
+            }
+            reference[j] = s[j];
+            row[j] = base[j];
+            let u = dist.get(&reference).unwrap_or_default();
+            let v = dist.get(&row).unwrap_or_default();
+            reference[j] = base[j];
+            row[j] = s[j];
+            if !product_within_roundoff(t, w, u, v, false) {
+                relation = Weak;
+                break;
+            }
+        }
+    }
+    relation
 }
 
 // Marginals already have an index for each state. Consumers can reuse
 // those indices for local scores or skip storing scores for scalar results.
 fn visit_total_correlation(dist: &DiscreteDist, mut score: impl FnMut(usize, f64)) -> f64 {
     let marginals = univariate_marginals(dist);
+    match product_relation(dist, &marginals) {
+        Relation::Independent => {
+            for (i, &w) in dist.probs.iter().enumerate() {
+                if w > 0.0 {
+                    score(i, 0.0);
+                }
+            }
+            return 0.0;
+        }
+        Relation::Weak => return precise::total_correlation(dist, score),
+        Relation::General => {}
+    }
+    if marginals
+        .iter()
+        .any(|m| m.len() > 1 && m.values().any(|&p| p > 0.999))
+    {
+        // TC = sum_i I(X_i ; X_<i) pointwise as well as on average.
+        // This form lets each factor use the same rare-cell identities
+        // without expanding the full product of marginal supports.
+        let mut vals = vec![CompensatedSum::default(); dist.len()];
+        let mut total = CompensatedSum::default();
+        let all: Vec<_> = (0..dist.n_vars).collect();
+        for j in 1..dist.n_vars {
+            let (mi, mean) = mutual_information(&all[..j], &[j], dist);
+            total += mean;
+            for (s, v) in dist.states.iter().zip(&mut vals) {
+                if let Some(value) = mi.get(&(s[..j].to_vec(), vec![s[j]])) {
+                    *v += *value;
+                }
+            }
+        }
+        for (i, v) in vals.into_iter().enumerate() {
+            if dist.probs[i] > 0.0 {
+                score(i, v.total());
+            }
+        }
+        return total.total();
+    }
     let mut avg = ProductKl::default();
     for (i, (s, &p)) in dist.states.iter().zip(&dist.probs).enumerate() {
         let factors = || marginals.iter().zip(s).map(|(m, x)| m[x]);
@@ -474,6 +816,9 @@ pub fn total_correlation(dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
 pub fn delta_k(k: i64, dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
     let n = dist.n_vars;
     let (mut ptw, tc) = total_correlation(dist);
+    if tc == 0.0 && ptw.values().all(|&v| v == 0.0) {
+        return (ptw, 0.0);
+    }
     let coeff = n as f64 - k as f64;
     let mut avg = coeff * tc;
     for v in ptw.values_mut() {
@@ -528,6 +873,9 @@ pub fn co_information(dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
     // Singleton entropies cancel. Expressing the sum in terms of TC
     // preserves small interaction terms (see co_information_tc in Lean).
     let (mut ptw, mut avg) = total_correlation(dist);
+    if avg == 0.0 && ptw.values().all(|&v| v == 0.0) {
+        return (ptw, 0.0);
+    }
     if dist.n_vars % 2 == 1 {
         avg = -avg;
         for v in ptw.values_mut() {
@@ -556,26 +904,16 @@ pub fn co_information(dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
 pub fn tse_complexity(dist: &DiscreteDist, num_samples: usize, seed: u64) -> f64 {
     let n = dist.n_vars;
     let tc_whole = mean_total_correlation(dist);
+    if tc_whole == 0.0 {
+        return 0.0;
+    }
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let all_idxs: Vec<usize> = (0..n).collect();
 
     let mut sum_diff = 0.0;
     for k in 1..n {
         let null_tc = (k as f64 / n as f64) * tc_whole;
-        let b = binom(n, k);
-        let subsets: Vec<Vec<usize>> = if b > (num_samples as u128) {
-            let mut seen: FxHashSet<Vec<usize>> = FxHashSet::default();
-            for _ in 0..num_samples {
-                let mut pool = all_idxs.clone();
-                pool.shuffle(&mut rng);
-                let mut sub = pool[..k].to_vec();
-                sub.sort_unstable();
-                seen.insert(sub);
-            }
-            seen.into_iter().collect()
-        } else {
-            combinations(&all_idxs, k)
-        };
+        let subsets = tse_subsets(&all_idxs, k, num_samples, &mut rng);
         let mut tcs = 0.0;
         for sub in &subsets {
             let marg = get_marginal_distribution(sub, dist);
@@ -658,6 +996,77 @@ struct ConstraintPlan {
     n_bins: usize,
     target_probs: Vec<f64>,
     state_to_bin: Vec<usize>,
+}
+
+impl ConstraintPlan {
+    // Scale each bin to its prescribed mass. Keep the current iterate
+    // intact until the projection is known to fit in floating point.
+    fn project(&self, q: &[f64], next: &mut [f64], work: &mut [f64]) -> bool {
+        let scale = &mut work[..self.n_bins];
+        scale.fill(0.0);
+        for (&b, &v) in self.state_to_bin.iter().zip(q) {
+            scale[b] += v;
+        }
+        for (sum, &target) in scale.iter_mut().zip(&self.target_probs) {
+            if target > 0.0 {
+                *sum = target / *sum;
+            }
+        }
+        let mut total = 0.0;
+        for ((out, &v), &b) in next.iter_mut().zip(q).zip(&self.state_to_bin) {
+            *out = v * scale[b];
+            if v > 0.0 && !out.is_normal() {
+                return false;
+            }
+            total += *out;
+        }
+        for v in next {
+            *v /= total;
+        }
+        true
+    }
+
+    // A positive state can vanish transiently while matching two rare
+    // margins, then be required by a third. Normalize each bin in log
+    // space, retaining log(q) even when exp(log(q)) rounds to zero.
+    fn project_log(&self, log_q: &mut [f64], q: &mut [f64], work: &mut [f64]) {
+        let (maxima, sums) = work.split_at_mut(self.n_bins);
+        maxima.fill(f64::NEG_INFINITY);
+        let sums = &mut sums[..self.n_bins];
+        sums.fill(0.0);
+        for (&b, &v) in self.state_to_bin.iter().zip(log_q.iter()) {
+            maxima[b] = maxima[b].max(v);
+        }
+        for (&b, &v) in self.state_to_bin.iter().zip(log_q.iter()) {
+            if v.is_finite() {
+                sums[b] += (v - maxima[b]).exp();
+            }
+        }
+        for ((&b, v), prob) in self.state_to_bin.iter().zip(log_q).zip(q) {
+            if v.is_finite() {
+                let fraction = (*v - maxima[b]) - sums[b].ln();
+                *v = self.target_probs[b].ln() + fraction;
+                *prob = v.exp();
+            }
+        }
+    }
+
+    fn satisfied(&self, q: &[f64], work: &mut [f64], tol: f64) -> bool {
+        let masses = &mut work[..self.n_bins];
+        masses.fill(0.0);
+        for (&b, &v) in self.state_to_bin.iter().zip(q) {
+            masses[b] += v;
+        }
+        let mut l1 = 0.0;
+        for (&target, &mass) in self.target_probs.iter().zip(masses.iter()) {
+            let error = (mass - target).abs();
+            if target > 0.0 && (mass == 0.0 || error > tol.sqrt() * target) {
+                return false;
+            }
+            l1 += error;
+        }
+        l1 <= tol
+    }
 }
 
 // IPF may converge as slowly as 1/iterations for boundary solutions. Take
@@ -785,12 +1194,9 @@ pub fn constrained_maximum_entropy_distributions(
     })) {
         return Err("Each constraint must contain distinct, in-range variables.".into());
     }
-    let all_idxs: Vec<usize> = (0..n).collect();
-    let constraints: Vec<Vec<usize>> = match (marginal_constraints, order) {
-        (Some(mc), None) => mc.to_vec(),
-        (None, Some(ord)) => combinations(&all_idxs, ord),
-        _ => unreachable!(),
-    };
+    if let Some(k) = order {
+        crate::core_math::check_subset_size(n, Some(k))?;
+    }
 
     // Extract sorted alphabets for each variable from first-order marginals
     let mut first_order_marginals: Vec<FxHashMap<i64, f64>> = Vec::with_capacity(n);
@@ -813,7 +1219,16 @@ pub fn constrained_maximum_entropy_distributions(
         .iter()
         .try_fold(1usize, |v, a| v.checked_mul(a.len()))
         .ok_or("Maximum entropy grid is too large")?;
-    let mut grid_states: Vec<State> = Vec::with_capacity(total_grid);
+    let mut grid_states: Vec<State> = Vec::new();
+    grid_states
+        .try_reserve_exact(total_grid)
+        .map_err(|_| "Maximum entropy grid is too large")?;
+    let all_idxs: Vec<usize> = (0..n).collect();
+    let constraints: Vec<Vec<usize>> = match (marginal_constraints, order) {
+        (Some(mc), None) => mc.to_vec(),
+        (None, Some(ord)) => combinations(&all_idxs, ord),
+        _ => unreachable!(),
+    };
     let mut strides = vec![1usize; n];
     for i in (0..n.saturating_sub(1)).rev() {
         strides[i] = strides[i + 1] * alphabets[i + 1].len();
@@ -882,40 +1297,36 @@ pub fn constrained_maximum_entropy_distributions(
         });
     }
 
-    let mut q = vec![1.0 / (total_grid as f64); total_grid];
-    let mut cur_marg: Vec<f64> = Vec::new();
-    let mut scales: Vec<f64> = Vec::new();
-
+    // A zero marginal forces every incident joint cell to zero. Start
+    // uniformly on the remaining support so that a zero in a later
+    // constraint cannot absorb rare mass in an earlier projection.
+    let mut q = vec![1.0_f64; total_grid];
+    for plan in &plans {
+        for (prob, &b) in q.iter_mut().zip(&plan.state_to_bin) {
+            if plan.target_probs[b] == 0.0 {
+                *prob = 0.0;
+            }
+        }
+    }
+    let count = q.iter().sum::<f64>();
+    for prob in &mut q {
+        *prob /= count;
+    }
+    let mut next = vec![0.0; total_grid];
+    let mut work = vec![0.0; 2 * plans.iter().map(|plan| plan.n_bins).max().unwrap_or(0)];
+    let mut logs = None;
     let mut observed = None;
     for sweep in 1..=max_iters {
         for plan in &plans {
-            cur_marg.clear();
-            cur_marg.resize(plan.n_bins, 0.0);
-            for (si, &prob) in q.iter().enumerate() {
-                cur_marg[plan.state_to_bin[si]] += prob;
-            }
-            scales.clear();
-            scales.resize(plan.n_bins, 0.0);
-            for b in 0..plan.n_bins {
-                if cur_marg[b] > 0.0 {
-                    scales[b] = plan.target_probs[b] / cur_marg[b];
-                } else {
-                    scales[b] = 0.0;
-                }
-            }
-            let mut sum_q = 0.0;
-            for (si, prob) in q.iter_mut().enumerate() {
-                *prob *= scales[plan.state_to_bin[si]];
-                sum_q += *prob;
-            }
-            if sum_q > 0.0 {
-                let inv = 1.0 / sum_q;
-                for prob in &mut q {
-                    *prob *= inv;
-                }
+            if logs.is_none() && plan.project(&q, &mut next, &mut work) {
+                std::mem::swap(&mut q, &mut next);
+            } else {
+                let log_q =
+                    logs.get_or_insert_with(|| q.iter().map(|v| v.ln()).collect::<Vec<_>>());
+                plan.project_log(log_q, &mut q, &mut work);
             }
         }
-        if sweep >= 16 && sweep % 4 == 0 {
+        if logs.is_none() && sweep >= 16 && sweep % 4 == 0 {
             let p = observed.get_or_insert_with(|| {
                 grid_states
                     .iter()
@@ -926,14 +1337,7 @@ pub fn constrained_maximum_entropy_distributions(
         }
         // A small change between iterates does not certify feasibility,
         // particularly on the boundary of the simplex.
-        let feasible = plans.iter().all(|plan| {
-            cur_marg.clear();
-            cur_marg.extend_from_slice(&plan.target_probs);
-            for (si, &prob) in q.iter().enumerate() {
-                cur_marg[plan.state_to_bin[si]] -= prob;
-            }
-            cur_marg.iter().map(|r| r.abs()).sum::<f64>() <= tol
-        });
+        let feasible = plans.iter().all(|plan| plan.satisfied(&q, &mut work, tol));
         if feasible {
             return Ok(DiscreteDist::from_pairs(
                 grid_states.into_iter().zip(q).collect(),
@@ -952,23 +1356,103 @@ pub fn connected_information(
         return Err("maximum_order must be between 1 and the number of variables.".into());
     }
     check_maxent_law(dist)?;
-    // The projected distributions share all univariate marginals, hence
-    // H(Q_{k-1}) - H(Q_k) = TC(Q_k) - TC(Q_{k-1}). The endpoints are
-    // the product (TC = 0) and the original law, neither needs a grid.
-    let mut previous = 0.0;
+    if max_ord == 1 {
+        return Ok(Vec::new());
+    }
+    let marginals = univariate_marginals(dist);
+    // A constant coordinate cannot add an interaction. Removing it also
+    // avoids enumerating many copies of the same marginal constraint.
+    let active: Vec<_> = marginals
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| (m.values().filter(|&&w| w > 0.0).count() > 1).then_some(i))
+        .collect();
+    if active.len() < 2 {
+        return Ok(vec![0.0; max_ord - 1]);
+    }
+    if active.len() < dist.n_vars {
+        let law = get_marginal_distribution(&active, dist);
+        let mut profile = connected_information(&law, Some(max_ord.min(active.len())))?;
+        profile.resize(max_ord - 1, 0.0);
+        return Ok(profile);
+    }
+    match product_relation(dist, &marginals) {
+        Relation::Independent => return Ok(vec![0.0; max_ord - 1]),
+        Relation::Weak => return precise::connected(dist, max_ord),
+        Relation::General => {}
+    }
+    // D(P || Q_k) is the information remaining above order k. Unlike
+    // TC(Q_k), its first variation vanishes at the constrained optimum.
+    // Measuring a small residual directly avoids subtracting two large
+    // total correlations with slightly different fitted marginals.
+    let mut remaining = mean_total_correlation(dist);
+    let mut previous: Option<DiscreteDist> = None;
     let mut profile = Vec::with_capacity(max_ord - 1);
     for order in 2..=max_ord {
-        let tc = if order == dist.n_vars {
-            mean_total_correlation(dist)
+        if order == dist.n_vars || remaining == 0.0 {
+            profile.push(remaining);
+            remaining = 0.0;
+            continue;
+        }
+        let q = constrained_maximum_entropy_distributions(dist, None, Some(order), 10_000, 1e-10)?;
+        let residual = kullback_leibler_divergence(dist, &q)?.1;
+        if residual > 0.99 * remaining {
+            // Conversely, if the gain itself is small, compute the
+            // adjacent projection divergence. A gain cannot exceed the
+            // remaining TC, even when two fits agree within solver error.
+            let gain = match &previous {
+                None => mean_total_correlation(&q),
+                Some(prior) => kullback_leibler_divergence(&q, prior)?.1,
+            };
+            let gain = gain.min(remaining);
+            profile.push(gain);
+            remaining -= gain;
         } else {
-            let q =
-                constrained_maximum_entropy_distributions(dist, None, Some(order), 10_000, 1e-10)?;
-            mean_total_correlation(&q)
-        };
-        profile.push(tc - previous);
-        previous = tc;
+            profile.push(remaining - residual);
+            remaining = residual;
+        }
+        previous = Some(q);
     }
     Ok(profile)
+}
+
+/// The histogram supplies estimates of the *shares* at each order.
+/// For partial profiles the denominator still includes all orders.
+pub(crate) fn calibrated_profile(
+    n: usize,
+    samples: usize,
+    max_order: usize,
+    n_bins: Option<usize>,
+    native: f64,
+    quantize: impl Fn(usize) -> ndarray::Array2<i64>,
+) -> Result<Vec<f64>, String> {
+    if n == 2 {
+        // A single order is just the original (possibly signed) estimate.
+        return Ok(vec![native]);
+    }
+    if native == 0.0 {
+        return Ok(vec![0.0; max_order - 1]);
+    }
+    if !native.is_finite() || native < 0.0 {
+        return Err("Cannot calibrate connected information to a negative or nonfinite total correlation estimate".into());
+    }
+    let mut bins = n_bins.unwrap_or_else(|| {
+        ((samples as f64 / 25.0).powf(1.0 / n as f64).floor() as usize).clamp(3, 8)
+    });
+    loop {
+        let q = construct_joint_distribution(&quantize(bins).view());
+        let total = mean_total_correlation(&q);
+        // Keep the IPF residual small compared to the normalizing mass.
+        // Independence on one quantile grid need not survive refinement.
+        if total * LOG_2 > 1e-9 {
+            let profile = connected_information(&q, Some(max_order))?;
+            return Ok(profile.into_iter().map(|x| (x / total) * native).collect());
+        }
+        if n_bins.is_some() || bins == 8 {
+            return Err("Binned total correlation is too small to calibrate connected information. Try a different n_bins".into());
+        }
+        bins = (2 * bins).min(8);
+    }
 }
 
 // =========================================================================
@@ -981,11 +1465,11 @@ pub fn local_precompute_sources(
 ) -> FxHashMap<State, FxHashMap<Vec<usize>, f64>> {
     let all_idxs: Vec<usize> = (0..dist.n_vars).collect();
     let subsets = powerset_nonempty(&all_idxs);
-    let marginals: Vec<(Vec<usize>, DiscreteDist)> = subsets
+    let marginals: Vec<_> = subsets
         .into_iter()
         .map(|s| {
             let m = get_marginal_distribution(&s, dist);
-            (s, m)
+            (s, shannon_entropy(&m).0)
         })
         .collect();
 
@@ -993,8 +1477,7 @@ pub fn local_precompute_sources(
     for s in &dist.states {
         let mut entry = FxHashMap::default();
         for (src, marg) in &marginals {
-            let p = marg.get(&reduce_state(s, src)).unwrap_or(0.0);
-            let h = if p > 0.0 { -p.log2() } else { 0.0 };
+            let h = marg.get(&reduce_state(s, src)).copied().unwrap_or(0.0);
             entry.insert(src.clone(), h);
         }
         out.insert(s.clone(), entry);
@@ -1026,20 +1509,25 @@ pub fn hsx_discrete_redundancy(atom: &Atom, state: &[i64], dist: &DiscreteDist) 
     if dist.get(state).unwrap_or(0.0) == 0.0 {
         return 0.0;
     }
-    -union_probability(atom, state, dist).log2()
+    let (p, tail) = union_masses(atom, state, dist);
+    conditional_surprisal(p, 1.0, tail)
 }
 
-fn union_probability(atom: &Atom, state: &[i64], dist: &DiscreteDist) -> f64 {
-    let mut union_prob = 0.0;
+fn matches_event(atom: &[Vec<usize>], state: &[i64], other: &[i64]) -> bool {
+    atom.iter()
+        .any(|src| src.iter().all(|&i| other[i] == state[i]))
+}
+
+fn union_masses(atom: &Atom, state: &[i64], dist: &DiscreteDist) -> (f64, f64) {
+    let (mut union_prob, mut tail) = (CompensatedSum::default(), CompensatedSum::default());
     for (s, &p) in dist.states.iter().zip(dist.probs.iter()) {
-        let matches_any = atom
-            .iter()
-            .any(|src| src.iter().all(|&idx| s[idx] == state[idx]));
-        if matches_any {
+        if matches_event(atom, state, s) {
             union_prob += p;
+        } else {
+            tail += p;
         }
     }
-    union_prob
+    (union_prob.total(), tail.total())
 }
 pub fn mmi_discrete_redundancy_pid(
     atom: &Atom,
@@ -1113,6 +1601,10 @@ impl Events {
             None => vec![sorted_union(target, &[])],
             Some(group) => project(group, target),
         };
+        Self::from_groups(left, right)
+    }
+
+    fn from_groups(left: Atom, right: Atom) -> Self {
         let mut joint = Vec::with_capacity(left.len() * right.len());
         for a in &left {
             for b in &right {
@@ -1122,58 +1614,230 @@ impl Events {
         Self { left, right, joint }
     }
 
-    fn score_from_surprisals(&self, h: impl Fn(&Atom) -> f64) -> f64 {
-        h(&self.left) + h(&self.right) - h(&self.joint)
+    fn score_ipm(&self, state: &[i64], dist: &DiscreteDist) -> f64 {
+        event_marginals(std::slice::from_ref(self), dist, "ipm")
+            .unwrap()
+            .score(self, state)
     }
 
-    fn score(&self, mass: impl Fn(&Atom) -> f64) -> f64 {
-        let (p, x, y) = (mass(&self.joint), mass(&self.left), mass(&self.right));
-        if x * y < f64::MIN_POSITIVE {
-            p.log2() - x.log2() - y.log2()
+    fn score_from_surprisals(
+        &self,
+        state: &[i64],
+        sources: &FxHashMap<State, FxHashMap<Vec<usize>, f64>>,
+        dist: &DiscreteDist,
+    ) -> f64 {
+        if dist.get(state).unwrap_or(0.0) == 0.0 {
+            return 0.0;
+        }
+        let h = |g| hmin_discrete_redundancy(g, state, sources, dist);
+        let (x, y, z) = (h(&self.left), h(&self.right), h(&self.joint));
+        let v = compensated_sum([x, y, -z]);
+        // Rounding each precomputed surprisal can mask a small log ratio.
+        if v.abs() <= 1e-5 * z {
+            self.score_ipm(state, dist)
         } else {
-            kl_cell(p, x * y).0 / LOG_2
+            v
+        }
+    }
+
+    fn score_isx(&self, state: &[i64], dist: &DiscreteDist) -> f64 {
+        // The intersection of the two unions defines a 2 by 2 table.
+        // Its determinant is P(XY) P(total) - P(X) P(Y), without a
+        // subtraction of nearly equal probabilities when X or Y is common.
+        let mut cells = [EventMass::default(); 4];
+        for (s, &w) in dist.states.iter().zip(&dist.probs) {
+            let u = usize::from(matches_event(&self.left, state, s));
+            let v = usize::from(matches_event(&self.right, state, s));
+            cells[2 * u + v] += w;
+        }
+        let [neither, only_y, only_x, both] = cells;
+        let p = both.total() * compensated_sum(cells.map(EventMass::total));
+        let x = both.total() + only_x.total();
+        let y = both.total() + only_y.total();
+        let q = x * y;
+        if p < f64::MIN_POSITIVE || q < f64::MIN_POSITIVE {
+            return both.total().log2() - x.log2() - y.log2();
+        }
+        let delta = event_determinant(both, neither, only_x, only_y);
+        kl_cell_with_delta(p, q, delta).0 / LOG_2
+    }
+}
+
+#[cfg(feature = "python")]
+pub(crate) fn information_redundancy(
+    left: Atom,
+    right: Atom,
+    state: &[i64],
+    dist: &DiscreteDist,
+    isx: bool,
+) -> f64 {
+    if dist.get(state).unwrap_or(0.0) == 0.0 {
+        return 0.0;
+    }
+    let event = Events::from_groups(left, right);
+    if isx {
+        event.score_isx(state, dist)
+    } else {
+        event.score_ipm(state, dist)
+    }
+}
+
+// A very small probability can break a tie between two common
+// marginals. If a rounded bulk sum has already filled the error term,
+// even compensated addition alone can lose such a cell. Keep a second
+// sum for masses below the precision of the normalized law.
+#[derive(Clone, Copy, Default)]
+struct EventMass {
+    bulk: CompensatedSum,
+    tail: CompensatedSum,
+}
+
+impl std::ops::AddAssign<f64> for EventMass {
+    fn add_assign(&mut self, p: f64) {
+        if p <= f64::EPSILON {
+            self.tail += p;
+        } else {
+            self.bulk += p;
         }
     }
 }
 
-// Taking the minimum of surprisals corresponds to taking the largest
-// matching probability. Keep these masses in probability space until
-// the log ratio, and only compute the marginals used by the lattice.
-fn event_marginals(
-    events: &[Events],
-    dist: &DiscreteDist,
-    kind: &str,
-) -> Option<FxHashMap<Vec<usize>, DiscreteDist>> {
+impl EventMass {
+    fn total(self) -> f64 {
+        let mut sum = self.bulk;
+        sum += self.tail;
+        sum.total()
+    }
+
+    fn difference(self, other: Self) -> f64 {
+        self.bulk.difference(other.bulk) + self.tail.difference(other.tail)
+    }
+
+    fn tail_product(self, other: Self) -> CompensatedSum {
+        let mut sum = self.bulk.times(other.tail);
+        sum += self.tail.times(other.bulk);
+        sum += self.tail.times(other.tail);
+        sum
+    }
+
+    fn sum(dist: &DiscreteDist) -> Self {
+        let mut total = Self::default();
+        for &p in &dist.probs {
+            total += p;
+        }
+        total
+    }
+}
+
+fn event_determinant(a: EventMass, b: EventMass, c: EventMass, d: EventMass) -> f64 {
+    let mut delta = a.bulk.times(b.bulk).difference(c.bulk.times(d.bulk));
+    if [a, b, c, d].iter().any(|m| m.tail.total() > 0.0) {
+        delta += a.tail_product(b).difference(c.tail_product(d));
+    }
+    delta
+}
+
+fn selected_information(xy: EventMass, x: EventMass, y: EventMass, total: EventMass) -> f64 {
+    let p = xy.total() * total.total();
+    let q = x.total() * y.total();
+    if p < f64::MIN_POSITIVE || q < f64::MIN_POSITIVE {
+        return xy.total().log2() + total.total().log2() - x.total().log2() - y.total().log2();
+    }
+    let delta = event_determinant(xy, total, x, y);
+    kl_cell_with_delta(p, q, delta).0 / LOG_2
+}
+
+struct IpmMarginals {
+    events: FxHashMap<Vec<usize>, FxHashMap<State, EventMass>>,
+    pairs: FxHashMap<(Vec<usize>, Vec<usize>), FxHashMap<(State, State), f64>>,
+    total: EventMass,
+}
+
+impl IpmMarginals {
+    fn score(&self, event: &Events, state: &[i64]) -> f64 {
+        let mass = |g: &Vec<usize>| self.events[g][&reduce_state(state, g)];
+        let best = |groups: &Atom| {
+            groups
+                .iter()
+                .enumerate()
+                .map(|(i, g)| (i, mass(g)))
+                .max_by(|a, b| a.1.difference(b.1).total_cmp(&0.0))
+                .unwrap()
+        };
+        let x = best(&event.left).1;
+        let y = best(&event.right).1;
+        let (k, xy) = best(&event.joint);
+        if x.total() <= 0.999 && y.total() <= 0.999 {
+            return selected_information(xy, x, y, self.total);
+        }
+        // A constant constituent wins its side and the joint at once.
+        if event
+            .left
+            .iter()
+            .chain(&event.right)
+            .any(|g| self.events[g].len() == 1)
+        {
+            return 0.0;
+        }
+        // For the winning joint event (A,B), I_pm = i(A;B) minus
+        // the two marginal surprisal gaps. Cache the pair scores, so
+        // a common label never requires a full table scan per state.
+        let a = &event.left[k / event.right.len()];
+        let b = &event.right[k % event.right.len()];
+        let i =
+            self.pairs[&(a.clone(), b.clone())][&(reduce_state(state, a), reduce_state(state, b))];
+        let gap = |p: EventMass, q: EventMass| {
+            kl_cell_with_delta(p.total(), q.total(), p.difference(q)).0 / LOG_2
+        };
+        compensated_sum([i, gap(mass(a), x), gap(mass(b), y)])
+    }
+}
+
+fn event_marginals(events: &[Events], dist: &DiscreteDist, kind: &str) -> Option<IpmMarginals> {
     if kind != "ipm" {
         return None;
     }
-    let mut result = FxHashMap::default();
+    let mut laws = FxHashMap::default();
+    let mut pairs = FxHashMap::default();
+    let mut dominant = FxHashSet::default();
     for event in events {
         for group in event.left.iter().chain(&event.right).chain(&event.joint) {
-            result
-                .entry(group.clone())
-                .or_insert_with(|| get_marginal_distribution(group, dist));
+            laws.entry(group.clone()).or_insert_with(|| {
+                let masses = marginal_parts::<EventMass>(group, dist);
+                if masses.values().any(|v| v.total() > 0.999) {
+                    dominant.insert(group.clone());
+                }
+                masses
+            });
+        }
+        let sides = || event.left.iter().chain(&event.right);
+        if sides().any(|g| dominant.contains(g)) && sides().all(|g| laws[g].len() > 1) {
+            for a in &event.left {
+                for b in &event.right {
+                    pairs
+                        .entry((a.clone(), b.clone()))
+                        .or_insert_with(|| mutual_information(a, b, dist).0);
+                }
+            }
         }
     }
-    Some(result)
+    Some(IpmMarginals {
+        events: laws,
+        pairs,
+        total: EventMass::sum(dist),
+    })
 }
 
 fn event_scores(
     events: &[Events],
     state: &[i64],
     dist: &DiscreteDist,
-    marginals: Option<&FxHashMap<Vec<usize>, DiscreteDist>>,
+    marginals: Option<&IpmMarginals>,
 ) -> Vec<f64> {
-    let mass = |atom: &Atom| {
-        if let Some(cache) = marginals {
-            atom.iter()
-                .map(|group| cache[group].get(&reduce_state(state, group)).unwrap())
-                .fold(0.0, f64::max)
-        } else {
-            union_probability(atom, state, dist)
-        }
-    };
-    events.iter().map(|event| event.score(mass)).collect()
+    match marginals {
+        Some(cache) => events.iter().map(|e| cache.score(e, state)).collect(),
+        None => events.iter().map(|e| e.score_isx(state, dist)).collect(),
+    }
 }
 
 pub fn ipm_discrete_redundancy_pid(
@@ -1184,8 +1848,7 @@ pub fn ipm_discrete_redundancy_pid(
     sources: &FxHashMap<State, FxHashMap<Vec<usize>, f64>>,
     dist: &DiscreteDist,
 ) -> f64 {
-    Events::new(atom, None, inputs, target)
-        .score_from_surprisals(|g| hmin_discrete_redundancy(g, state, sources, dist))
+    Events::new(atom, None, inputs, target).score_from_surprisals(state, sources, dist)
 }
 
 pub fn ipm_discrete_redundancy_phiid(
@@ -1196,8 +1859,7 @@ pub fn ipm_discrete_redundancy_phiid(
     sources: &FxHashMap<State, FxHashMap<Vec<usize>, f64>>,
     dist: &DiscreteDist,
 ) -> f64 {
-    Events::new(&atom.0, Some(&atom.1), inputs, target)
-        .score_from_surprisals(|g| hmin_discrete_redundancy(g, state, sources, dist))
+    Events::new(&atom.0, Some(&atom.1), inputs, target).score_from_surprisals(state, sources, dist)
 }
 
 pub fn isx_discrete_redundancy_pid(
@@ -1211,7 +1873,7 @@ pub fn isx_discrete_redundancy_pid(
     if dist.get(state).unwrap_or(0.0) == 0.0 {
         return 0.0;
     }
-    Events::new(atom, None, inputs, target).score(|g| union_probability(g, state, dist))
+    Events::new(atom, None, inputs, target).score_isx(state, dist)
 }
 
 pub fn isx_discrete_redundancy_phiid(
@@ -1224,78 +1886,180 @@ pub fn isx_discrete_redundancy_phiid(
     if dist.get(state).unwrap_or(0.0) == 0.0 {
         return 0.0;
     }
-    Events::new(&atom.0, Some(&atom.1), inputs, target).score(|g| union_probability(g, state, dist))
+    Events::new(&atom.0, Some(&atom.1), inputs, target).score_isx(state, dist)
 }
+
+pub type DiscreteEntropyResult = (FxHashMap<State, Vec<(Atom, f64)>>, Vec<(Atom, f64)>);
 
 pub fn partial_entropy_decomposition(
     dist: &DiscreteDist,
     redundancy_function: &str,
-) -> Result<(FxHashMap<State, Vec<(Atom, f64)>>, Vec<(Atom, f64)>), String> {
-    let n = dist.n_vars;
-    if !(2..=4).contains(&n) {
-        return Err(
-            "Currently, nthwise only supports PEDs on 2, 3, and 4-dimensional distributions."
-                .into(),
-        );
-    }
-    if redundancy_function != "hsx" && redundancy_function != "hmin" {
-        return Err(
-            "The available redundancy functions are Varley's h_sx and Finn and Lizier's h_min."
-                .into(),
-        );
-    }
+) -> Result<DiscreteEntropyResult, String> {
+    entropy_atoms(dist, None, redundancy_function)
+}
 
-    let lattice = build_single_lattice(n)?;
-    let sources = if redundancy_function == "hmin" {
-        Some(local_precompute_sources(dist))
-    } else {
-        None
-    };
+struct EntropyEvents<'a> {
+    dist: &'a DiscreteDist,
+    total: EventMass,
+    marginals: FxHashMap<Vec<usize>, FxHashMap<State, EventMass>>,
+}
 
-    let n_nodes = lattice.atoms.len();
-    let mut avg_vals = vec![0.0; n_nodes];
-    let mut ptw: FxHashMap<State, Vec<(Atom, f64)>> = FxHashMap::default();
-
-    for (state, &prob) in dist.states.iter().zip(dist.probs.iter()) {
-        if prob == 0.0 {
-            continue;
-        }
-        let total: Vec<f64> = lattice
-            .atoms
-            .iter()
-            .map(|atom| {
-                if redundancy_function == "hsx" {
-                    hsx_discrete_redundancy(atom, state, dist)
-                } else {
-                    hmin_discrete_redundancy(atom, state, sources.as_ref().unwrap(), dist)
-                }
+impl<'a> EntropyEvents<'a> {
+    fn new(dist: &'a DiscreteDist) -> Self {
+        let keys = powerset_nonempty(&(0..dist.n_vars).collect::<Vec<_>>());
+        let marginals = keys
+            .into_iter()
+            .map(|k| {
+                let masses = marginal_parts(&k, dist);
+                (k, masses)
             })
             .collect();
-        let pi = mobius_inversion_scalar(&lattice, &total);
-        for i in 0..n_nodes {
-            avg_vals[i] += prob * pi[i];
+        Self {
+            dist,
+            total: EventMass::sum(dist),
+            marginals,
         }
-        let pairs: Vec<(Atom, f64)> = lattice
+    }
+
+    fn probability(&self, atom: &Atom, state: &State, union: bool) -> EventMass {
+        if union && atom.len() > 1 {
+            let mut out = EventMass::default();
+            for (s, &p) in self.dist.states.iter().zip(&self.dist.probs) {
+                if matches_event(atom, state, s) {
+                    out += p;
+                }
+            }
+            out
+        } else {
+            atom.iter()
+                .map(|a| self.marginals[a][&reduce_state(state, a)])
+                .max_by(|a, b| a.difference(*b).total_cmp(&0.0))
+                .unwrap()
+        }
+    }
+}
+
+// log((a / n) / (b / m)). Keep both the linear part and the first
+// nonlinear correction, since the linear terms can cancel on averaging.
+fn event_contrast(a: EventMass, n: EventMass, b: EventMass, m: EventMass) -> CompensatedSum {
+    let mut q = b.bulk.times(n.bulk);
+    let mut delta = a.bulk.times(m.bulk);
+    delta += -q;
+    if [a, n, b, m].iter().any(|v| v.tail.total() != 0.0) {
+        let mut extra = a.tail_product(m);
+        let tail = b.tail_product(n);
+        extra += -tail;
+        delta += extra;
+        q += tail;
+    }
+    if q.total().is_normal() && delta.total().abs() <= 1e-3 * q.total() {
+        let mut ratio = delta.quotient(q);
+        let x = ratio.total();
+        ratio += x * x * (-0.5 + x * (1. / 3. + x * (-0.25 + x * (0.2 - x / 6.))));
+        ratio
+    } else {
+        CompensatedSum::from(kl_cell_with_delta(a.total() * m.total(), q.total(), delta.total()).0)
+    }
+}
+
+fn entropy_atoms(
+    posterior: &DiscreteDist,
+    prior: Option<&DiscreteDist>,
+    redundancy_function: &str,
+) -> Result<DiscreteEntropyResult, String> {
+    if !(2..=4).contains(&posterior.n_vars) {
+        return Err("PED and GID require 2, 3 or 4 variables.".into());
+    }
+    let union =
+        match redundancy_function {
+            "hsx" => true,
+            "hmin" => false,
+            _ => return Err(
+                "The available redundancy functions are Varley's h_sx and Finn and Lizier's h_min."
+                    .into(),
+            ),
+        };
+    let lattice = build_single_lattice(posterior.n_vars)?;
+    // Before the first subtraction on a pair of nodes, the two
+    // cumulative PED values are log probabilities. A rare cell can
+    // distinguish the events even when the rounded entropies tie.
+    let mut unmodified = vec![true; lattice.atoms.len()];
+    let edges: Vec<_> = crate::lattices::inverse_edges(&lattice)
+        .into_iter()
+        .map(|(i, j)| {
+            let direct = prior.is_none() && unmodified[i] && unmodified[j];
+            unmodified[i] = false;
+            (i, j, direct)
+        })
+        .collect();
+    let mut unit = EventMass::default();
+    unit += 1.0;
+    let p = EntropyEvents::new(posterior);
+    let q = prior.map(EntropyEvents::new);
+    let mut avg = vec![CompensatedSum::default(); lattice.atoms.len()];
+    let mut ptw = FxHashMap::default();
+    // PED can evaluate base-two logs directly, giving integer bits
+    // for dyadic powers. GID keeps its log1p expansion in nats until
+    // the last conversion so the signed first-order terms can cancel.
+    let bits = |values: Vec<CompensatedSum>| {
+        let in_bits = if q.is_some() {
+            CompensatedSum::bits
+        } else {
+            CompensatedSum::total
+        };
+        lattice
             .atoms
             .iter()
             .cloned()
-            .zip(pi.into_iter())
-            .collect();
-        ptw.insert(state.clone(), pairs);
+            .zip(values.into_iter().map(in_bits))
+            .collect()
+    };
+    let mut masses = vec![EventMass::default(); lattice.atoms.len()];
+    for (state, &prob) in posterior.states.iter().zip(&posterior.probs) {
+        if prob == 0.0 {
+            continue;
+        }
+        let mut scores = Vec::with_capacity(lattice.atoms.len());
+        for (atom, mass) in lattice.atoms.iter().zip(&mut masses) {
+            let a = p.probability(atom, state, union);
+            *mass = a;
+            let value = if let Some(q) = &q {
+                let b = q.probability(atom, state, union);
+                event_contrast(a, p.total, b, q.total)
+            } else {
+                let v = a.total();
+                if v > 0.5 {
+                    CompensatedSum::from(
+                        -(-p.total.difference(a) / p.total.total()).ln_1p() / LOG_2,
+                    )
+                } else {
+                    CompensatedSum::from(-v.log2())
+                }
+            };
+            scores.push(value);
+        }
+        for &(i, j, direct) in &edges {
+            let below = scores[j];
+            if direct && (scores[i].total() - below.total()).abs() < 1e-3 {
+                scores[i] =
+                    CompensatedSum::from(event_contrast(masses[j], unit, masses[i], unit).bits());
+            } else {
+                scores[i] += -below;
+            }
+        }
+        for (mean, &v) in avg.iter_mut().zip(&scores) {
+            *mean += v.times(CompensatedSum::from(prob));
+        }
+        ptw.insert(state.clone(), bits(scores));
     }
-
-    let avg: Vec<(Atom, f64)> = lattice
-        .atoms
-        .into_iter()
-        .zip(avg_vals.into_iter())
-        .collect();
-    Ok((ptw, avg))
+    Ok((ptw, bits(avg)))
 }
 
-pub type DiscretePidResult = (
-    Option<FxHashMap<(State, State), Vec<(Atom, f64)>>>,
-    Vec<(Atom, f64)>,
+type InformationAtoms<A> = (
+    Option<FxHashMap<(State, State), Vec<(A, f64)>>>,
+    Vec<(A, f64)>,
 );
+pub type DiscretePidResult = InformationAtoms<Atom>;
 
 fn imin_discrete_redundancy_pid(
     atom: &Atom,
@@ -1364,12 +2128,134 @@ fn imin_discrete_redundancy_pid(
     total
 }
 
+// The inputs and targets define the event space. Summing out unused
+// coordinates first also prevents multiple full states overwriting the
+// same local score with different roundoff in their probability tails.
+fn pid_law<'a>(
+    inputs: &[usize],
+    target: &[usize],
+    dist: &'a DiscreteDist,
+) -> std::borrow::Cow<'a, DiscreteDist> {
+    let ids = inputs.iter().chain(target).copied();
+    if ids.clone().eq(0..dist.n_vars) {
+        std::borrow::Cow::Borrowed(dist)
+    } else {
+        std::borrow::Cow::Owned(get_marginal_distribution(&ids.collect::<Vec<_>>(), dist))
+    }
+}
+
+// Check the determinant of two probability rows within the uncertainty
+// of rounding each cell to its nearest binary64 value. This matters for
+// empirical probabilities such as 1/192. A fixed absolute epsilon would
+// erase information carried by genuinely rare events.
+fn product_within_roundoff(x: f64, y: f64, a: f64, b: f64, projected: bool) -> bool {
+    let (p, q) = (x * y, a * b);
+    if !p.is_normal() || !q.is_normal() {
+        return crate::core_math::same_product(x, y, a, b);
+    }
+    if (p - q).abs() > 4.0 * f64::EPSILON * p.max(q) {
+        return false;
+    }
+    let det = (p - q) + (x.mul_add(y, -p) - a.mul_add(b, -q));
+    // All four masses are strictly positive.
+    let ulp = |v: f64| f64::from_bits(v.to_bits() + 1) - v;
+    // If a table entry sums several supplied probabilities, each
+    // summand already carries up to half an ulp of input rounding.
+    // The errors have the same absolute bound as their positive sum
+    // times eps/2. Propagate that bound through both products.
+    let input_error = if projected {
+        f64::EPSILON * (p + q)
+    } else {
+        0.0
+    };
+    det.abs() <= 0.5 * (ulp(x) * y + ulp(y) * x + ulp(a) * b + ulp(b) * a) + input_error
+}
+
+// For a product law every source event is independent of every target
+// event. Test rank one on the observed table before computing logarithms.
+#[derive(PartialEq)]
+enum Relation {
+    Independent,
+    Weak,
+    General,
+}
+
+fn block_relation(dist: &DiscreteDist, split: usize, original: &DiscreteDist) -> Relation {
+    use Relation::*;
+    let mut independent = true;
+    let Some(i) = dist.probs.iter().position(|&p| p > 0.0) else {
+        return General;
+    };
+    let (x0, y0) = dist.states[i].split_at(split);
+    let (mut rows, mut cols, mut cells) = (0usize, 0usize, 0usize);
+    let mut buffer = dist.states[i].clone();
+    for (state, &p) in dist.states.iter().zip(&dist.probs) {
+        if p == 0.0 {
+            continue;
+        }
+        let (x, y) = state.split_at(split);
+        cells += 1;
+        rows += usize::from(y == y0);
+        cols += usize::from(x == x0);
+        if x == x0 || y == y0 {
+            continue;
+        }
+        buffer[..split].copy_from_slice(x);
+        buffer[split..].copy_from_slice(y0);
+        let a = dist.get(&buffer).unwrap_or(0.0);
+        buffer[..split].copy_from_slice(x0);
+        buffer[split..].copy_from_slice(y);
+        let b = dist.get(&buffer).unwrap_or(0.0);
+        if !product_within_roundoff(p, dist.probs[i], a, b, dist.len() < original.len()) {
+            independent = false;
+            let (u, v) = (p * dist.probs[i], a * b);
+            if !u.is_normal() || !v.is_normal() || (u - v).abs() > 1e-4 * u.max(v) {
+                return General;
+            }
+        }
+    }
+    if rows.checked_mul(cols) != Some(cells) {
+        return General;
+    }
+    // A positive extra cell can disappear when two states coalesce. A
+    // rank-one test on just the rounded projection would miss its effect.
+    let hidden =
+        dist.len() < original.len() && original.probs.iter().any(|&p| p > 0.0 && p <= f64::EPSILON);
+    if rows == 1 || cols == 1 || (independent && !hidden) {
+        Independent
+    } else {
+        Weak
+    }
+}
+
+fn independent_atoms<A: Clone>(
+    atoms: Vec<A>,
+    dist: &DiscreteDist,
+    split: usize,
+    local: bool,
+) -> InformationAtoms<A> {
+    let zero: Vec<_> = atoms.into_iter().map(|atom| (atom, 0.0)).collect();
+    let pointwise = local.then(|| {
+        dist.states
+            .iter()
+            .zip(&dist.probs)
+            .filter(|&(_, &p)| p > 0.0)
+            .map(|(s, _)| ((s[..split].to_vec(), s[split..].to_vec()), zero.clone()))
+            .collect()
+    });
+    (pointwise, zero)
+}
+
 pub fn partial_information_decomposition(
     inputs: &[usize],
     target: &[usize],
     dist: &DiscreteDist,
     redundancy_function: &str,
 ) -> Result<DiscretePidResult, String> {
+    crate::core_math::check_indices(dist.n_vars, &[inputs, target])?;
+    if target.is_empty() {
+        return Err("PID requires at least one target variable".into());
+    }
     if !matches!(redundancy_function, "mmi" | "imin" | "ipm" | "isx") {
         return Err(
             "The available redundancy functions are 'mmi', 'imin', 'ipm', and 'isx'.".into(),
@@ -1382,6 +2268,37 @@ pub fn partial_information_decomposition(
 
     let lattice = build_single_lattice(num_inputs)?;
     let n_nodes = lattice.atoms.len();
+    let law = pid_law(inputs, target, dist);
+    let ids: Vec<_> = (0..law.n_vars).collect();
+    let relation = block_relation(&law, num_inputs, dist);
+    if relation == Relation::Independent {
+        return Ok(independent_atoms(
+            lattice.atoms,
+            &law,
+            num_inputs,
+            matches!(redundancy_function, "ipm" | "isx"),
+        ));
+    }
+    let events = || {
+        let (inputs, target) = ids.split_at(num_inputs);
+        lattice
+            .atoms
+            .iter()
+            .map(|a| Events::new(a, None, inputs, target))
+            .collect::<Vec<_>>()
+    };
+    if relation == Relation::Weak {
+        return Ok(precise::decomposition(
+            dist,
+            inputs,
+            target,
+            &lattice,
+            &events(),
+            redundancy_function,
+        ));
+    }
+    let dist = law.as_ref();
+    let (inputs, target) = ids.split_at(num_inputs);
 
     if redundancy_function == "mmi" || redundancy_function == "imin" {
         let total: Vec<f64> = lattice
@@ -1400,13 +2317,10 @@ pub fn partial_information_decomposition(
         return Ok((None, avg));
     }
 
-    let events: Vec<_> = lattice
-        .atoms
-        .iter()
-        .map(|a| Events::new(a, None, inputs, target))
-        .collect();
+    let events = events();
+    let inverse = crate::lattices::inverse_edges(&lattice);
     let marginals = event_marginals(&events, dist, redundancy_function);
-    let mut avg_vals = vec![0.0; n_nodes];
+    let mut avg_vals = vec![CompensatedSum::default(); n_nodes];
     let mut ptw: FxHashMap<(State, State), Vec<(Atom, f64)>> = FxHashMap::default();
 
     for (state, &prob) in dist.states.iter().zip(dist.probs.iter()) {
@@ -1414,7 +2328,7 @@ pub fn partial_information_decomposition(
             continue;
         }
         let total = event_scores(&events, state, dist, marginals.as_ref());
-        let pi = mobius_inversion_scalar(&lattice, &total);
+        let pi = crate::lattices::invert_covers(&inverse, &total);
         let state_inputs = reduce_state(state, inputs);
         let state_targets = reduce_state(state, target);
         for i in 0..n_nodes {
@@ -1424,14 +2338,15 @@ pub fn partial_information_decomposition(
         ptw.insert((state_inputs, state_targets), pairs);
     }
 
-    let avg = lattice.atoms.into_iter().zip(avg_vals).collect();
+    let avg = lattice
+        .atoms
+        .into_iter()
+        .zip(avg_vals.into_iter().map(CompensatedSum::total))
+        .collect();
     Ok((Some(ptw), avg))
 }
 
-pub type DiscretePhiIdResult = (
-    Option<FxHashMap<(State, State), Vec<(ProductAtom, f64)>>>,
-    Vec<(ProductAtom, f64)>,
-);
+pub type DiscretePhiIdResult = InformationAtoms<ProductAtom>;
 
 pub fn integrated_information_decomposition(
     inputs: &[usize],
@@ -1439,6 +2354,7 @@ pub fn integrated_information_decomposition(
     dist: &DiscreteDist,
     redundancy_function: &str,
 ) -> Result<DiscretePhiIdResult, String> {
+    crate::core_math::check_indices(dist.n_vars, &[inputs, target])?;
     if !matches!(redundancy_function, "mmi" | "ipm" | "isx") {
         return Err(
             "The available redundancy functions are 'mmi', 'ipm', and 'isx'.".into(),
@@ -1457,6 +2373,37 @@ pub fn integrated_information_decomposition(
     let l2 = build_single_lattice(num_target)?;
     let lattice = build_product_lattice(&l1, &l2);
     let n_nodes = lattice.atoms.len();
+    let law = pid_law(inputs, target, dist);
+    let ids: Vec<_> = (0..law.n_vars).collect();
+    let relation = block_relation(&law, num_inputs, dist);
+    if relation == Relation::Independent {
+        return Ok(independent_atoms(
+            lattice.atoms,
+            &law,
+            num_inputs,
+            matches!(redundancy_function, "ipm" | "isx"),
+        ));
+    }
+    let events = || {
+        let (inputs, target) = ids.split_at(num_inputs);
+        lattice
+            .atoms
+            .iter()
+            .map(|(a, b)| Events::new(a, Some(b), inputs, target))
+            .collect::<Vec<_>>()
+    };
+    if relation == Relation::Weak {
+        return Ok(precise::decomposition(
+            dist,
+            inputs,
+            target,
+            &lattice,
+            &events(),
+            redundancy_function,
+        ));
+    }
+    let dist = law.as_ref();
+    let (inputs, target) = ids.split_at(num_inputs);
 
     if redundancy_function == "mmi" {
         let total: Vec<f64> = lattice
@@ -1469,14 +2416,11 @@ pub fn integrated_information_decomposition(
         return Ok((None, avg));
     }
 
-    let events: Vec<_> = lattice
-        .atoms
-        .iter()
-        .map(|(a, b)| Events::new(a, Some(b), inputs, target))
-        .collect();
+    let events = events();
+    let inverse = crate::lattices::inverse_edges(&lattice);
     let marginals = event_marginals(&events, dist, redundancy_function);
 
-    let mut avg_vals = vec![0.0; n_nodes];
+    let mut avg_vals = vec![CompensatedSum::default(); n_nodes];
     let mut ptw: FxHashMap<(State, State), Vec<(ProductAtom, f64)>> = FxHashMap::default();
 
     for (state, &prob) in dist.states.iter().zip(dist.probs.iter()) {
@@ -1484,7 +2428,7 @@ pub fn integrated_information_decomposition(
             continue;
         }
         let total = event_scores(&events, state, dist, marginals.as_ref());
-        let pi = mobius_inversion_scalar(&lattice, &total);
+        let pi = crate::lattices::invert_covers(&inverse, &total);
         let state_inputs = reduce_state(state, inputs);
         let state_targets = reduce_state(state, target);
         for i in 0..n_nodes {
@@ -1494,7 +2438,11 @@ pub fn integrated_information_decomposition(
         ptw.insert((state_inputs, state_targets), pairs);
     }
 
-    let avg = lattice.atoms.into_iter().zip(avg_vals).collect();
+    let avg = lattice
+        .atoms
+        .into_iter()
+        .zip(avg_vals.into_iter().map(CompensatedSum::total))
+        .collect();
     Ok((Some(ptw), avg))
 }
 
@@ -1502,52 +2450,82 @@ pub fn generalized_information_decomposition(
     posterior: &DiscreteDist,
     prior: &DiscreteDist,
     redundancy_function: &str,
-) -> Result<(FxHashMap<State, Vec<(Atom, f64)>>, Vec<(Atom, f64)>), String> {
+) -> Result<DiscreteEntropyResult, String> {
     check_support(posterior, prior)?;
-    let rf = redundancy_function.to_lowercase();
-    let (ptw_prior, avg_prior) = partial_entropy_decomposition(prior, &rf)?;
-    let (ptw_post, _) = partial_entropy_decomposition(posterior, &rf)?;
-
-    let atoms: Vec<Atom> = avg_prior.iter().map(|(a, _)| a.clone()).collect();
-    let n_nodes = atoms.len();
-    let mut avg_vals = vec![0.0; n_nodes];
-    let mut ptw: FxHashMap<State, Vec<(Atom, f64)>> = FxHashMap::default();
-
-    for (state, &prob) in posterior.states.iter().zip(posterior.probs.iter()) {
-        if prob == 0.0 {
-            continue;
-        }
-        let pr = &ptw_prior[state];
-        let po = &ptw_post[state];
-        let mut diffs = Vec::with_capacity(n_nodes);
-        for i in 0..n_nodes {
-            let d = pr[i].1 - po[i].1;
-            avg_vals[i] += prob * d;
-            diffs.push((atoms[i].clone(), d));
-        }
-        ptw.insert(state.clone(), diffs);
-    }
-    let avg = atoms.into_iter().zip(avg_vals).collect();
-    Ok((ptw, avg))
+    entropy_atoms(posterior, Some(prior), &redundancy_function.to_lowercase())
 }
 
 pub fn representational_complexity(avg: &[(Atom, f64)], use_max: bool) -> f64 {
-    let mut rc = 0.0;
-    let mut total = 0.0;
+    let scale = avg.iter().map(|(_, v)| v.abs()).fold(0.0, f64::max);
+    if scale == 0.0 || avg.iter().any(|(_, v)| !v.is_finite()) {
+        return f64::NAN;
+    }
+    let mut rc = CompensatedSum::default();
+    let mut total = CompensatedSum::default();
+    let mut magnitude = CompensatedSum::default();
     for (atom, val) in avg {
         let comp = if use_max {
             atom.iter().map(|s| s.len()).max().unwrap_or(0)
         } else {
             atom.iter().map(|s| s.len()).min().unwrap_or(0)
         };
-        rc += val * (comp as f64);
-        total += val;
+        let weight = val / scale;
+        rc += weight * (comp as f64);
+        total += weight;
+        magnitude += weight.abs();
     }
-    if total == 0.0 || !total.is_finite() {
+    let total = total.total();
+    if total.abs() <= 16.0 * f64::EPSILON * magnitude.total() {
         f64::NAN
     } else {
-        rc / total
+        rc.total() / total
     }
+}
+
+/// Treat each source and the target as one variable on the dependency
+/// lattice, even if a group contains multiple coordinates.
+fn grouped_law(dist: &DiscreteDist, groups: [&[usize]; 3]) -> DiscreteDist {
+    let mut labels: [FxHashMap<State, i64>; 3] = Default::default();
+    let mut masses: FxHashMap<State, CompensatedSum> = FxHashMap::default();
+    for (state, &p) in dist.states.iter().zip(&dist.probs) {
+        if p <= 0.0 {
+            continue;
+        }
+        let key = labels
+            .iter_mut()
+            .zip(groups)
+            .map(|(table, group)| {
+                let code = table.len() as i64;
+                *table.entry(reduce_state(state, group)).or_insert(code)
+            })
+            .collect();
+        *masses.entry(key).or_default() += p;
+    }
+    DiscreteDist::from_map(masses.into_iter().map(|(k, v)| (k, v.total())).collect())
+}
+
+/// Estimate the loss of joint MI at the pairwise maximum-entropy edge
+/// using the fraction lost in the binned, three-variable distribution.
+pub(crate) fn binned_dependency_loss(
+    rows: &ArrayView2<i64>,
+    n0: usize,
+    n1: usize,
+    native: f64,
+) -> Result<f64, String> {
+    if native <= 0.0 {
+        return Ok(0.0);
+    }
+    let ids: Vec<_> = (0..rows.nrows()).collect();
+    let (a, rest) = ids.split_at(n0);
+    let (b, y) = rest.split_at(n1);
+    let law = grouped_law(&construct_joint_distribution(rows), [a, b, y]);
+    let joint = mutual_information(&[0, 1], &[2], &law).1;
+    if joint <= 1e-9 {
+        return Ok(0.0);
+    }
+    let q = constrained_maximum_entropy_distributions(&law, None, Some(2), 10_000, 1e-10)?;
+    let pair = mutual_information(&[0, 1], &[2], &q).1;
+    Ok(((joint - pair) / joint).clamp(0.0, 1.0) * native)
 }
 
 /// Exact I_dep Partial Information Decomposition for discrete distributions
@@ -1558,39 +2536,18 @@ pub fn idep_partial_information_decomposition(
     target: &[usize],
     dist: &DiscreteDist,
 ) -> Result<IDepResult, String> {
-    // Collapse (input_0, input_1, target) into 3 macro-variables (0, 1, 2)
-    let mut map0: FxHashMap<State, i64> = FxHashMap::default();
-    let mut map1: FxHashMap<State, i64> = FxHashMap::default();
-    let mut mapt: FxHashMap<State, i64> = FxHashMap::default();
-
-    let mut macro_map: FxHashMap<State, f64> = FxHashMap::default();
-    for (s, &p) in dist.states.iter().zip(dist.probs.iter()) {
-        if p <= 0.0 {
-            continue;
-        }
-        let s0 = reduce_state(s, input_0);
-        let n0 = map0.len() as i64;
-        let id0 = *map0.entry(s0).or_insert(n0);
-
-        let s1 = reduce_state(s, input_1);
-        let n1 = map1.len() as i64;
-        let id1 = *map1.entry(s1).or_insert(n1);
-
-        let st = reduce_state(s, target);
-        let nt = mapt.len() as i64;
-        let idt = *mapt.entry(st).or_insert(nt);
-
-        *macro_map.entry(vec![id0, id1, idt]).or_insert(0.0) += p;
+    crate::core_math::check_indices(dist.n_vars, &[input_0, input_1, target])?;
+    if input_0.is_empty() || input_1.is_empty() || target.is_empty() {
+        return Err("I_dep requires nonempty input and target groups".into());
     }
-    let p3 = DiscreteDist::from_map(macro_map);
-
-    let mi_x0_y = mutual_information(&[0], &[2], &p3).1;
-    let mi_x1_y = mutual_information(&[1], &[2], &p3).1;
-    let mi_x01_y = mutual_information(&[0, 1], &[2], &p3).1;
-
-    // Edge b: I(X0; Y)
-    let edge_b = mi_x0_y;
-
+    let p3 = grouped_law(dist, [input_0, input_1, target]);
+    match block_relation(&p3, 2, dist) {
+        Relation::Independent => return IDepResult::from_dependency_edges(0., 0., 0., 0., 0.),
+        Relation::Weak => return precise::idep(dist, input_0, input_1, target),
+        Relation::General => {}
+    }
+    let mi_x0_y = mutual_information(input_0, target, dist).1;
+    let mi_x1_y = mutual_information(input_1, target, dist).1;
     // Edge i: Q_{0Y, 1Y}(a, b, c) = P(a, c) * P(b, c) / P(c)
     let p_0y = get_marginal_distribution(&[0, 2], &p3);
     let p_1y = get_marginal_distribution(&[1, 2], &p3);
@@ -1625,26 +2582,11 @@ pub fn idep_partial_information_decomposition(
         }
     }
     let q_0y_1y = DiscreteDist::from_pairs(q_0y_1y_pairs);
-    let mi_q_0y_1y = mutual_information(&[0, 1], &[2], &q_0y_1y).1;
-    let edge_i = mi_q_0y_1y - mi_x1_y;
-
-    // Edge k: Q_pair = MaxEnt preserving all pairwise marginals (order = 2)
-    let q_pair =
-        constrained_maximum_entropy_distributions(&p3, None, Some(2), 50_000, 1e-12)?;
-    let mi_q_pair = mutual_information(&[0, 1], &[2], &q_pair).1;
-    let edge_k = mi_q_pair - mi_x1_y;
-
-    let unq0 = edge_b.min(edge_i).min(edge_k);
-    let red = mi_x0_y - unq0;
-    let unq1 = mi_x1_y - red;
-    let syn = mi_x01_y - mi_x1_y - unq0;
-
-    Ok(IDepResult {
-        unq0,
-        unq1,
-        red,
-        syn,
-    })
+    let shared = mutual_information(&[0], &[1], &q_0y_1y).1;
+    let (weak, other) = if mi_x0_y <= mi_x1_y { (0, 1) } else { (1, 0) };
+    let q_pair = constrained_maximum_entropy_distributions(&p3, None, Some(2), 50_000, 1e-12)?;
+    let cmi = |d: &DiscreteDist| conditional_mutual_information(&[weak], &[2], &[other], d).1;
+    IDepResult::from_dependency_edges(mi_x0_y, mi_x1_y, shared, cmi(&q_pair), cmi(&p3))
 }
 
 // =========================================================================
@@ -1675,8 +2617,14 @@ fn alpha_scores(
         return Err("The optional definitions are 'min', 'max', or 'avg'.".into());
     }
     let n = dist.n_vars;
+    if num_samples.is_none() {
+        crate::core_math::check_subset_size(n, Some(alpha))?;
+    }
     if !(1..=n).contains(&alpha) || num_samples == Some(0) {
         return Err("Require 1 <= alpha <= n_vars and a positive sample count.".into());
+    }
+    if alpha == n && product.is_none() {
+        return Ok(shannon_entropy(dist).0);
     }
     let init_val = match definition {
         "min" => f64::INFINITY,
@@ -1691,22 +2639,7 @@ fn alpha_scores(
         .map(|(s, _)| (s.clone(), init_val))
         .collect();
 
-    let all_idxs: Vec<usize> = (0..n).collect();
-    let sources: Vec<Vec<usize>> = match num_samples {
-        None => combinations(&all_idxs, alpha),
-        Some(ns) => {
-            let mut rng = ChaCha8Rng::seed_from_u64(seed);
-            let mut seen: FxHashSet<Vec<usize>> = FxHashSet::default();
-            for _ in 0..ns {
-                let mut pool = all_idxs.clone();
-                pool.shuffle(&mut rng);
-                let mut sub = pool[..alpha].to_vec();
-                sub.sort_unstable();
-                seen.insert(sub);
-            }
-            seen.into_iter().collect()
-        }
-    };
+    let sources = alpha_subsets(n, alpha, num_samples, seed);
     let num_sources = sources.len();
     let update = |entry: &mut f64, h: f64| match definition {
         "min" => *entry = entry.min(h),
@@ -1719,10 +2652,7 @@ fn alpha_scores(
             // Independence makes the conditional surprisal a sum over
             // just the selected variables. Their product can underflow.
             for (state, entry) in &mut alpha_syns {
-                let h = source
-                    .iter()
-                    .map(|&i| -marginals[i][&state[i]].log2())
-                    .sum();
+                let h = source.iter().map(|&i| marginals[i][&state[i]]).sum();
                 update(entry, h);
             }
             continue;
@@ -1731,10 +2661,22 @@ fn alpha_scores(
             .filter(|i| source.binary_search(i).is_err())
             .collect();
         let margin = get_marginal_distribution(&complement, dist);
-        for (s, &p) in dist.states.iter().zip(&dist.probs) {
+        let mut tails = vec![0.0; margin.len()];
+        let groups: Vec<_> = dist
+            .states
+            .iter()
+            .zip(&dist.probs)
+            .map(|(s, &p)| {
+                let i = margin.index[&reduce_state(s, &complement)];
+                if !use_complement(p, margin.probs[i]) {
+                    tails[i] += p;
+                }
+                i
+            })
+            .collect();
+        for ((s, &p), i) in dist.states.iter().zip(&dist.probs).zip(groups) {
             if let Some(entry) = alpha_syns.get_mut(s) {
-                let mass = margin.get(&reduce_state(s, &complement)).unwrap();
-                update(entry, -(p / mass).log2());
+                update(entry, conditional_surprisal(p, margin.probs[i], tails[i]));
             }
         }
     }
@@ -1750,6 +2692,19 @@ pub fn partial_entropy_spectra(
     entropy_orders(dist, num_samples, definition, seed, None)
 }
 
+fn check_spectra(n: usize, num_samples: Option<usize>, definition: &str) -> Result<(), String> {
+    if !matches!(definition, "min" | "max" | "avg") || num_samples == Some(0) {
+        return Err("Choose min, max or avg and a positive sample count".into());
+    }
+    if n == 0 {
+        return Err("Entropy spectra require at least one variable".into());
+    }
+    if num_samples.is_none() {
+        crate::core_math::check_subset_size(n, None)?;
+    }
+    Ok(())
+}
+
 fn entropy_orders(
     dist: &DiscreteDist,
     num_samples: Option<usize>,
@@ -1758,6 +2713,7 @@ fn entropy_orders(
     product: Option<&[FxHashMap<i64, f64>]>,
 ) -> Result<FxHashMap<State, Vec<f64>>, String> {
     let n = dist.n_vars;
+    check_spectra(n, num_samples, definition)?;
     let mut spectra: FxHashMap<State, Vec<f64>> = dist
         .states
         .iter()
@@ -1807,6 +2763,21 @@ pub fn partial_kullback_leibler_spectra(
     seed: u64,
 ) -> Result<FxHashMap<State, Vec<f64>>, String> {
     check_support(posterior, prior)?;
+    check_spectra(posterior.n_vars, num_samples, definition)?;
+    if posterior
+        .states
+        .iter()
+        .zip(&posterior.probs)
+        .all(|(s, &p)| p == 0.0 || (p - prior.get(s).unwrap_or_default()).abs() <= 1e-4 * p)
+    {
+        return Ok(precise::local_spectra(
+            posterior,
+            Some(prior),
+            num_samples,
+            definition,
+            seed,
+        ));
+    }
     let prior_spec = partial_entropy_spectra(prior, num_samples, definition, seed)?;
     let post_spec = partial_entropy_spectra(posterior, num_samples, definition, seed)?;
     Ok(spectrum_difference(&prior_spec, post_spec))
@@ -1818,7 +2789,38 @@ pub fn partial_total_correlation_spectra(
     definition: &str,
     seed: u64,
 ) -> Result<FxHashMap<State, Vec<f64>>, String> {
-    let marginals = univariate_marginals(dist);
+    let mut marginals = univariate_marginals(dist);
+    check_spectra(dist.n_vars, num_samples, definition)?;
+    match product_relation(dist, &marginals) {
+        Relation::Independent => {
+            return Ok(dist
+                .states
+                .iter()
+                .zip(&dist.probs)
+                .filter(|&(_, &w)| w > 0.0)
+                .map(|(s, _)| (s.clone(), vec![0.0; dist.n_vars]))
+                .collect());
+        }
+        Relation::Weak => {
+            return Ok(precise::local_spectra(
+                dist,
+                None,
+                num_samples,
+                definition,
+                seed,
+            ));
+        }
+        Relation::General => {}
+    }
+    for m in &mut marginals {
+        let tail = m
+            .values()
+            .filter(|&&p| !use_complement(p, 1.0))
+            .sum::<f64>();
+        for p in m.values_mut() {
+            *p = conditional_surprisal(*p, 1.0, tail);
+        }
+    }
     let post = partial_entropy_spectra(dist, num_samples, definition, seed)?;
     let prior = entropy_orders(dist, num_samples, definition, seed, Some(&marginals))?;
     Ok(spectrum_difference(&prior, post))
@@ -1832,37 +2834,116 @@ pub fn partial_information_spectra(
     definition: &str,
     seed: u64,
 ) -> Result<Vec<f64>, String> {
+    crate::core_math::check_indices(dist.n_vars, &[inputs, target])?;
+    if !matches!(definition, "min" | "max" | "avg") || num_samples == Some(0) {
+        return Err("Choose min, max or avg and a positive sample count".into());
+    }
     let n = inputs.len();
-    let marg_inputs = get_marginal_distribution(inputs, dist);
-    let marg_targets = get_marginal_distribution(target, dist);
-    let input_spectra = partial_entropy_spectra(&marg_inputs, num_samples, definition, seed)?;
-
-    let mut avg = vec![0.0; n];
-    for (t_key, &p_y) in marg_targets.states.iter().zip(marg_targets.probs.iter()) {
-        if p_y <= 0.0 {
-            continue;
-        }
-        let mut cond_map: FxHashMap<State, f64> = FxHashMap::default();
-        for (s, &p) in dist.states.iter().zip(dist.probs.iter()) {
-            if reduce_state(s, target) == *t_key && p > 0.0 {
-                *cond_map.entry(reduce_state(s, inputs)).or_insert(0.0) += p / p_y;
+    if num_samples.is_none() {
+        crate::core_math::check_subset_size(n, None)?;
+    }
+    if n == 0 || target.is_empty() {
+        return Err("Information spectra require nonempty input and target groups".into());
+    }
+    // Cumulative order a is I(X;Y) - R_a. For each complement C of
+    // size n-a, H(x_A|x_C) = -log p(x) + log p(x_C). Thus min/max
+    // choose the corresponding extremum of the complement *mass*.
+    // Conditional on Y choose afresh, using p(x_C,y) / p(y). Working
+    // with ratios avoids subtracting two nearly equal entropy spectra.
+    let mut previous = mutual_information(inputs, target, dist).1;
+    if previous < 1e-10 {
+        let law = pid_law(inputs, target, dist);
+        match block_relation(&law, n, dist) {
+            Relation::Independent => return Ok(vec![0.0; n]),
+            Relation::Weak => {
+                return Ok(precise::spectra(
+                    dist,
+                    inputs,
+                    target,
+                    num_samples,
+                    definition,
+                    seed,
+                ));
             }
-        }
-        let cond_dist = DiscreteDist::from_map(cond_map);
-        let cond_spectra = partial_entropy_spectra(&cond_dist, num_samples, definition, seed)?;
-        let mut ptw = vec![0.0; n];
-        for (in_key, c_spec) in &cond_spectra {
-            let in_spec = &input_spectra[in_key];
-            let p_cond = cond_dist.get(in_key).unwrap_or(0.0);
-            for i in 0..n {
-                ptw[i] += p_cond * (in_spec[i] - c_spec[i]);
-            }
-        }
-        for i in 0..n {
-            avg[i] += ptw[i] * p_y;
+            Relation::General => {}
         }
     }
-    Ok(avg)
+    let mut bins = Vec::with_capacity(n);
+    let py = marginal_parts::<EventMass>(target, dist);
+    let norm = EventMass::sum(dist);
+    for a in 1..n {
+        let sources = alpha_subsets(n, a, num_samples, seed.wrapping_add(a as u64));
+        let complements = sources.iter().map(|source| {
+            (0..n)
+                .filter(|i| source.binary_search(i).is_err())
+                .map(|i| inputs[i])
+                .collect::<Vec<_>>()
+        });
+        let remaining = if definition == "avg" {
+            // Linearity of expectation gives the mean complement MI.
+            complements
+                .map(|c| mutual_information(&c, target, dist).1)
+                .sum::<f64>()
+                / sources.len() as f64
+        } else {
+            let choose_min = definition == "min";
+            let mut init = EventMass::default();
+            if choose_min {
+                init += f64::INFINITY;
+            }
+            let choose = |prev: EventMass, new: EventMass| {
+                if (new.difference(prev) < 0.0) == choose_min {
+                    new
+                } else {
+                    prev
+                }
+            };
+            let mut best = vec![(init, init); dist.len()];
+            // If all selected complements give the same masses, R_a
+            // reduces to a single KL expectation (e.g. redundant copies).
+            let mut first = None;
+            let mut identical = true;
+            for complement in complements {
+                let mut both = complement.clone();
+                both.extend_from_slice(target);
+                let px = marginal_parts::<EventMass>(&complement, dist);
+                let pxy = marginal_parts::<EventMass>(&both, dist);
+                for (s, (u, v)) in dist.states.iter().zip(&mut best) {
+                    let key = reduce_state(s, &both);
+                    let x = px[&key[..complement.len()]];
+                    let xy = pxy[&key];
+                    if first.is_some() && (u.difference(x) != 0.0 || v.difference(xy) != 0.0) {
+                        identical = false;
+                    }
+                    *u = choose(*u, x);
+                    *v = choose(*v, xy);
+                }
+                first.get_or_insert(complement);
+            }
+            if identical {
+                let remaining = mutual_information(&first.unwrap(), target, dist).1;
+                bins.push(previous - remaining);
+                previous = remaining;
+                continue;
+            }
+            compensated_sum(
+                dist.states
+                    .iter()
+                    .zip(&dist.probs)
+                    .zip(best)
+                    .filter(|&((_, &p), _)| p > 0.0)
+                    .map(|((s, &p), (x, xy))| {
+                        let y = py[&reduce_state(s, target)];
+                        p * selected_information(xy, x, y, norm)
+                    }),
+            )
+        };
+        bins.push(previous - remaining);
+        previous = remaining;
+    }
+    // The full order has an empty complement, so R_n is exactly zero.
+    bins.push(previous);
+    Ok(bins)
 }
 
 // =========================================================================
@@ -1993,7 +3074,7 @@ pub fn lempel_ziv_delta_k(k: i64, data: &ArrayView2<i64>) -> f64 {
             - lempel_ziv_complexity(&encode_columns(data, &rem), false).0;
         sum_parts += tc_r;
     }
-    ((n as i64 - k) as f64) * tc_whole - sum_parts
+    (n as f64 - k as f64) * tc_whole - sum_parts
 }
 
 /// LZ78 rate for the new phrases in x after seeding the dictionary with y.
@@ -2121,17 +3202,21 @@ pub fn dirichlet_probabilities(
         }
     };
 
-    let alpha_sum: f64 = alpha_vec.iter().sum();
-    if !alpha_sum.is_finite() || alpha_vec.iter().any(|&a| a < 0.0) {
+    if alpha_vec.iter().any(|&a| !a.is_finite() || a < 0.0) {
         return Err("Dirichlet pseudocounts must be nonnegative and finite.".into());
     }
-    let denom = (n_samples as f64) + alpha_sum;
+    let mut scale = 1.0;
+    let mut denom = n_samples as f64 + alpha_vec.iter().sum::<f64>();
+    if !denom.is_finite() {
+        scale = alpha_vec.iter().copied().fold(0.0, f64::max);
+        denom = n_samples as f64 / scale + alpha_vec.iter().map(|a| a / scale).sum::<f64>();
+    }
     let pairs: Vec<(State, f64)> = states
         .into_iter()
         .zip(counts)
         .zip(alpha_vec)
         .filter_map(|((s, c), a)| {
-            let p = (c + a) / denom;
+            let p = ((c + a) / scale) / denom;
             if p > 0.0 {
                 Some((s, p))
             } else {
@@ -2196,6 +3281,30 @@ pub fn chao_shen_entropy(data: &ArrayView2<i64>) -> f64 {
     h
 }
 
+/// psi(x+d)-psi(x), for x >= 1 and d >= 0. Apply the recurrence to
+/// both arguments, then difference the asymptotic series term by term.
+/// A tiny d can be lost even before the two digammas are subtracted.
+fn digamma_increment(mut x: f64, d: f64) -> f64 {
+    if d == 0.0 {
+        return 0.0;
+    }
+    if d > 0.25 * x && x < 16.0 {
+        return digamma(x + d) - digamma(x);
+    }
+    let mut increment = 0.0;
+    while x < 16.0 {
+        increment += (d / x) / (x + d);
+        x += 1.0;
+    }
+    let log_ratio = (d / x).ln_1p();
+    let difference = |power: i32| -(-f64::from(power) * log_ratio).exp_m1() * x.recip().powi(power);
+    increment + log_ratio + 0.5 * difference(1) + difference(2) / 12.0 - difference(4) / 120.0
+        + difference(6) / 252.0
+        - difference(8) / 240.0
+        + difference(10) / 132.0
+        - 691.0 * difference(12) / 32760.0
+}
+
 pub fn dirichlet_entropy(
     data: &ArrayView2<i64>,
     alphabet: Option<&[State]>,
@@ -2211,14 +3320,19 @@ pub fn dirichlet_entropy(
     let n: f64 = counts.iter().sum();
     let a = alpha.unwrap_or(1.0 / k);
     let denom = n + k * a;
-    let sum_term: f64 = counts
+    // At overflow a symmetric prior dominates every sample count by
+    // hundreds of orders of magnitude. The uniform limit is exact in f64.
+    if denom.is_infinite() {
+        return k.ln();
+    }
+    counts
         .iter()
         .map(|&c| {
             let av = c + a;
-            (av / denom) * digamma(av + 1.0)
+            let rest = (n - c) + (k - 1.0) * a;
+            (av / denom) * digamma_increment(av + 1.0, rest)
         })
-        .sum();
-    digamma(denom + 1.0) - sum_term
+        .sum()
 }
 
 /// First-order MI bias in nats with observed support (Panzeri & Treves, Eq. 6).
@@ -2235,6 +3349,9 @@ pub fn panzeri_treves_mutual_information(
     let nx = idxs_x.len();
     let ny = idxs_y.len();
     let n_samples = data.ncols();
+    if n_samples == 0 || idxs_x.iter().chain(idxs_y).any(|&i| i >= data.nrows()) {
+        return f64::NAN;
+    }
     let mut joint_idxs = Vec::with_capacity(nx + ny);
     joint_idxs.extend_from_slice(idxs_x);
     joint_idxs.extend_from_slice(idxs_y);
@@ -2257,6 +3374,42 @@ pub fn panzeri_treves_mutual_information(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn complexity_resolves_signal_relative_to_signed_atoms() {
+        let rc =
+            |a, b| representational_complexity(&[(vec![vec![0]], a), (vec![vec![0, 1]], b)], false);
+        assert_eq!(rc(f64::MAX, f64::MAX), 1.5);
+        assert_eq!(rc(f64::from_bits(1), f64::from_bits(1)), 1.5);
+        assert!(rc(1., -1. + f64::EPSILON).is_nan());
+        assert!(rc(1., -1. + 1e-12).is_finite());
+    }
+
+    #[test]
+    fn binary_support_matches_pairwise_greedy_packing() {
+        for n in 1..=9 {
+            for seed in [0, 476, u64::MAX] {
+                let mut rng = ChaCha8Rng::seed_from_u64(seed);
+                let mut candidates: Vec<usize> = (0..1 << n).collect();
+                candidates.shuffle(&mut rng);
+                let mut support: Vec<usize> = Vec::new();
+                for x in candidates {
+                    if support.iter().all(|&y| (x ^ y).count_ones() >= 2) {
+                        support.push(x);
+                    }
+                }
+                let result = try_generate_closed_distribution(n, seed).unwrap();
+                let observed: Vec<_> = result
+                    .states
+                    .iter()
+                    .map(|s| s.iter().fold(0usize, |v, &b| (v << 1) | b as usize))
+                    .collect();
+                assert_eq!(observed, support);
+                assert!((result.probs.iter().sum::<f64>() - 1.0).abs() < 1e-14);
+            }
+        }
+        assert!(try_generate_closed_distribution(usize::BITS as usize, 0).is_err());
+    }
 
     fn xor_dist() -> DiscreteDist {
         DiscreteDist::from_pairs(vec![

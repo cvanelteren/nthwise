@@ -8,11 +8,15 @@
 //! - Gondek, D., & Hofmann, T. (2003). Conditional information bottleneck clustering.
 //! - Slonim, N., & Tishby, N. (1999). Agglomerative information bottleneck.
 
+use crate::core_math::{CompensatedSum, INV_LN_2, kl_cell};
 use crate::discrete::{self, DiscreteDist};
 use ndarray::{Array2, ArrayView2};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
+
+mod profiles;
+use profiles::{Dense, Profiles, Sparse};
 
 /// Result of compressing a multivariate discrete remainder $Z_{i \to k}$
 /// with the Agglomerative Conditional Information Bottleneck (ACIB).
@@ -146,39 +150,24 @@ pub fn cap_cardinality(vals: &[i64], max_card: usize) -> Vec<i64> {
     vals.iter().map(|v| remap[v]).collect()
 }
 
-/// Weighted Jensen-Shannon divergence (in bits) between two discrete distributions `p` and `q`
-/// with weights `w1, w2` summing to 1.
-#[inline]
-fn weighted_js_bits(p: &[f64], q: &[f64], w1: f64, w2: f64) -> f64 {
-    let mut js = 0.0;
-    for i in 0..p.len() {
-        let pi = p[i];
-        let qi = q[i];
-        let m = w1 * pi + w2 * qi;
-        if m > 0.0 {
-            if pi > 0.0 {
-                js += w1 * pi * (pi / m).log2();
-            }
-            if qi > 0.0 {
-                js += w2 * qi * (qi / m).log2();
-            }
-        }
+// Keep the same tie rules even if summing over the observed cells first
+// changes a distance by a few ulps. Compare relative to the costs so a
+// weak signal remains distinguishable from a genuine zero.
+fn compare_costs(a: f64, b: f64) -> std::cmp::Ordering {
+    if a.is_finite() && b.is_finite() && (a - b).abs() <= 64.0 * f64::EPSILON * a.abs().max(b.abs())
+    {
+        std::cmp::Ordering::Equal
+    } else {
+        a.total_cmp(&b)
     }
-    js.max(0.0)
 }
 
-/// KL divergence $D_{\text{KL}}(p \| q)$ in bits.
-#[inline]
-fn kl_bits(p: &[f64], log_p: &[f64], log_q: &[f64]) -> f64 {
-    let mut kl = 0.0;
-    for i in 0..p.len() {
-        let pi = p[i];
-        if pi > 0.0 {
-            // With zero smoothing a missing target gives infinite divergence.
-            kl += pi * (log_p[i] - log_q[i]);
-        }
+fn relative_change(reference: f64, estimate: f64) -> f64 {
+    if compare_costs(reference, estimate).is_eq() {
+        0.0
+    } else {
+        (reference - estimate).abs() / reference
     }
-    kl.max(0.0)
 }
 
 /// At zero smoothing a completely unobserved source row has no empirical
@@ -193,87 +182,51 @@ fn conditional_probability(count: u64, total: u64, n_y: usize, alpha: f64) -> f6
 
 /// Compute plug-in conditional mutual information $I(X; Y \mid C)$ and mutual information
 /// $I(C; Y)$ (both in bits) directly from a cluster count tensor of shape `(n_clusters, n_s, n_y)`.
-fn cmi_and_mi_from_counts(
-    counts: &[u64],
-    active: &[bool],
-    n_s: usize,
-    n_y: usize,
-    n_total: f64,
-) -> (f64, f64) {
+fn cmi_and_mi_from_counts(counts: &[u64], n_s: usize, n_y: usize, n_total: f64) -> (f64, f64) {
     let stride_c = n_s * n_y;
-    let n_c = active.len();
+    let n_c = counts.len() / stride_c;
 
     let mut ny_tot = vec![0u64; n_y];
-    let mut cmi = 0.0;
-    let mut h_y_given_c = 0.0;
-
+    let mut cy = vec![0u64; n_c * n_y];
     let mut ncs = vec![0u64; n_s];
-    let mut ncy = vec![0u64; n_y];
+    let mut cmi = CompensatedSum::default();
     for c in 0..n_c {
-        if !active[c] {
-            continue;
-        }
         let base = c * stride_c;
+        let ncy = &mut cy[c * n_y..(c + 1) * n_y];
         let mut nc = 0u64;
         ncs.fill(0);
-        ncy.fill(0);
-        for s in 0..n_s {
-            let row = base + s * n_y;
+        for (s, ns) in ncs.iter_mut().enumerate() {
             for y in 0..n_y {
-                let cnt = counts[row + y];
-                if cnt > 0 {
-                    nc += cnt;
-                    ncs[s] += cnt;
-                    ncy[y] += cnt;
-                    ny_tot[y] += cnt;
-                }
+                let cnt = counts[base + s * n_y + y];
+                nc += cnt;
+                *ns += cnt;
+                ncy[y] += cnt;
+                ny_tot[y] += cnt;
             }
         }
         if nc == 0 {
             continue;
         }
-        let nc_f = nc as f64;
-        let pc = nc_f / n_total;
-
-        // H(Y | C = c)
-        let mut hyc = 0.0;
-        for y in 0..n_y {
-            if ncy[y] > 0 {
-                let py = (ncy[y] as f64) / nc_f;
-                hyc -= py * py.log2();
+        // Compare observed counts to the independent table within each
+        // cluster. The shifted KL includes the zero cells and avoids
+        // subtracting nearly equal entropies when testing a merge.
+        for (s, &ns) in ncs.iter().enumerate().filter(|&(_, &ns)| ns != 0) {
+            for (y, &ny) in ncy.iter().enumerate().filter(|&(_, &ny)| ny != 0) {
+                let expected = ns as f64 * ny as f64 / nc as f64;
+                cmi += kl_cell(counts[base + s * n_y + y] as f64, expected).1;
             }
-        }
-        h_y_given_c += pc * hyc;
-
-        // I(S; Y | C = c) = sum_{s,y} p(s,y|c) log2( p(s,y|c) / (p(s|c) p(y|c)) )
-        let mut ic = 0.0;
-        for s in 0..n_s {
-            if ncs[s] == 0 {
-                continue;
-            }
-            let row = base + s * n_y;
-            let ps_c = (ncs[s] as f64) / nc_f;
-            for y in 0..n_y {
-                let cnt = counts[row + y];
-                if cnt > 0 {
-                    let psy_c = (cnt as f64) / nc_f;
-                    let py_c = (ncy[y] as f64) / nc_f;
-                    ic += psy_c * (psy_c / (ps_c * py_c)).log2();
-                }
-            }
-        }
-        cmi += pc * ic;
-    }
-
-    let mut h_y = 0.0;
-    for y in 0..n_y {
-        if ny_tot[y] > 0 {
-            let py = (ny_tot[y] as f64) / n_total;
-            h_y -= py * py.log2();
         }
     }
-    let mi_cy = (h_y - h_y_given_c).max(0.0);
-    (cmi.max(0.0), mi_cy)
+    let mut mi = CompensatedSum::default();
+    for row in cy.chunks_exact(n_y) {
+        let nc = row.iter().sum::<u64>();
+        for (&observed, &ny) in row.iter().zip(&ny_tot) {
+            let expected = nc as f64 * ny as f64 / n_total;
+            mi += kl_cell(observed as f64, expected).1;
+        }
+    }
+    let to_bits = INV_LN_2 / n_total;
+    (cmi.total() * to_bits, mi.total() * to_bits)
 }
 
 /// Agglomerative Conditional Information Bottleneck (ACIB) supervised discrete embedding
@@ -320,388 +273,234 @@ pub fn acib_embedding(
     }
     let (z_ids, n_z) = remap_joint_columns(remainder);
 
-    let stride = n_s * n_y;
-    let mut z_counts = vec![0u64; n_z * stride];
-    let mut z_ns = vec![0u64; n_z * n_s];
-    let mut z_tot = vec![0u64; n_z];
-
-    for t in 0..n_samples {
-        let z = z_ids[t];
-        let s = s_ids[t];
-        let y = y_ids[t];
-        z_counts[z * stride + s * n_y + y] += 1;
-        z_ns[z * n_s + s] += 1;
-        z_tot[z] += 1;
-    }
-
-    let n_total = n_samples as f64;
-    let all_z_active = vec![true; n_z];
-    let (cmi_full, mi_rem_full) = cmi_and_mi_from_counts(&z_counts, &all_z_active, n_s, n_y, n_total);
-
-    // If the remainder already has <= k_min unique joint states, return it directly.
-    if n_z <= k_min {
-        let embedding: Vec<i64> = z_ids.iter().map(|&z| z as i64).collect();
-        return Ok(AcibResult {
-            embedding,
-            k_realized: n_z,
-            n_unique_remainder: n_z,
-            cmi_full,
-            cmi_embedded: cmi_full,
-            relative_cmi_loss: 0.0,
-            mi_rem_full,
-            mi_rem_embedded: mi_rem_full,
-        });
-    }
-
-    // Precompute smoothed conditional target distributions q_z(y | s) and source weights w_z(s)
-    let mut q_z = vec![0.0f64; n_z * stride];
-    let mut w_z = vec![0.0f64; n_z * n_s];
-    for z in 0..n_z {
-        let zt = z_tot[z] as f64;
-        for s in 0..n_s {
-            let nzs = z_ns[z * n_s + s];
-            w_z[z * n_s + s] = nzs as f64 / zt;
-            let base = z * stride + s * n_y;
-            for y in 0..n_y {
-                q_z[base + y] = conditional_probability(z_counts[base + y], nzs, n_y, alpha);
-            }
-        }
-    }
-
-    // Conditional JS distance between two remainder states (for deterministic farthest-first seeding)
-    let state_cond_js = |z1: usize, z2: usize| -> f64 {
-        let mut d = 0.0;
-        for s in 0..n_s {
-            let w1 = w_z[z1 * n_s + s];
-            let w2 = w_z[z2 * n_s + s];
-            let ws = 0.5 * (w1 + w2);
-            if ws > 0.0 {
-                let p1 = &q_z[z1 * stride + s * n_y..z1 * stride + (s + 1) * n_y];
-                let p2 = &q_z[z2 * stride + s * n_y..z2 * stride + (s + 1) * n_y];
-                d += ws * weighted_js_bits(p1, p2, 0.5, 0.5);
-            }
-        }
-        d
+    let samples = (0..n_samples).map(|t| (z_ids[t], s_ids[t], y_ids[t]));
+    let dims = (n_z, n_s, n_y);
+    // Keep dense storage for small tables and bound its cost linearly in
+    // the sample size. Large alphabets must not allocate a cubic tensor
+    // before the embedding or the optional frequency cap can take effect.
+    let cells = n_z.saturating_mul(n_s).saturating_mul(n_y);
+    let params = Clustering {
+        k_min,
+        k_max,
+        max_iter,
+        loss_tol,
     };
+    if cells <= n_samples.saturating_mul(8).max(4096) {
+        Ok(params.run(Dense::new(dims, alpha, samples), &z_ids, n_z))
+    } else {
+        Ok(params.run(Sparse::new(dims, alpha, samples), &z_ids, n_z))
+    }
+}
 
-    // =========================================================================
-    // Phase 1: k-CIB initialization & conditional-KL refinement (if n_z > k_max)
-    // =========================================================================
-    let mut z_to_c: Vec<usize> = vec![0; n_z];
-    let k_curr = n_z.min(k_max);
+struct Clustering {
+    k_min: usize,
+    k_max: usize,
+    max_iter: usize,
+    loss_tol: f64,
+}
 
-    if n_z > k_max {
-        // Deterministic farthest-first seeding starting from the most frequent remainder state
-        let mut seeds = Vec::with_capacity(k_max);
-        let first_seed = (0..n_z)
-            .max_by(|&a, &b| z_tot[a].cmp(&z_tot[b]).then_with(|| b.cmp(&a)))
-            .unwrap_or(0);
-        seeds.push(first_seed);
-
-        let mut min_dist = vec![f64::INFINITY; n_z];
-        for z in 0..n_z {
-            min_dist[z] = state_cond_js(z, first_seed);
+impl Clustering {
+    fn run(&self, states: impl Profiles, z_ids: &[usize], n_z: usize) -> AcibResult {
+        let Self {
+            k_min,
+            k_max,
+            max_iter,
+            loss_tol,
+        } = *self;
+        let n_total = z_ids.len() as f64;
+        let (cmi_full, mi_rem_full) = states.information(n_total);
+        // If the remainder already has <= k_min unique joint states, return it directly.
+        if n_z <= k_min {
+            let embedding: Vec<i64> = z_ids.iter().map(|&z| z as i64).collect();
+            return AcibResult {
+                embedding,
+                k_realized: n_z,
+                n_unique_remainder: n_z,
+                cmi_full,
+                cmi_embedded: cmi_full,
+                relative_cmi_loss: 0.0,
+                mi_rem_full,
+                mi_rem_embedded: mi_rem_full,
+            };
         }
-        min_dist[first_seed] = -1.0;
 
-        for _ in 1..k_max {
-            let next_seed = (0..n_z)
+        // =========================================================================
+        // Phase 1: k-CIB initialization & conditional-KL refinement (if n_z > k_max)
+        // =========================================================================
+        let mut z_to_c: Vec<usize> = vec![0; n_z];
+        let k_curr = n_z.min(k_max);
+
+        if n_z > k_max {
+            // Deterministic farthest-first seeding starting from the most frequent remainder state
+            let mut seeds = Vec::with_capacity(k_max);
+            let first_seed = (0..n_z)
                 .max_by(|&a, &b| {
-                    min_dist[a]
-                        .partial_cmp(&min_dist[b])
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| z_tot[a].cmp(&z_tot[b]))
+                    states
+                        .total(a)
+                        .cmp(&states.total(b))
+                        .then_with(|| b.cmp(&a))
                 })
-                .unwrap();
-            seeds.push(next_seed);
-            min_dist[next_seed] = -1.0;
+                .unwrap_or(0);
+            seeds.push(first_seed);
+
+            let mut min_dist = vec![f64::INFINITY; n_z];
             for z in 0..n_z {
-                if min_dist[z] >= 0.0 {
-                    let d = state_cond_js(z, next_seed);
-                    if d < min_dist[z] {
-                        min_dist[z] = d;
-                    }
-                }
+                min_dist[z] = states.distance(z, first_seed, None);
             }
-        }
+            min_dist[first_seed] = -1.0;
 
-        // Each state is compared with every prototype on every iteration.
-        // Cache the logarithms while preserving the original per-cell
-        // subtraction, summation order and treatment of zero probabilities.
-        let log_q_z: Vec<_> = q_z.iter().map(|p| p.log2()).collect();
-        let mut log_q_c = Vec::with_capacity(k_curr * stride);
-        for &seed in &seeds {
-            log_q_c.extend_from_slice(&log_q_z[seed * stride..(seed + 1) * stride]);
-        }
-        let assignment_cost = |z: usize, log_c: &[f64], best: f64| {
-            let mut cost = 0.0;
-            for s in 0..n_s {
-                let w = w_z[z * n_s + s];
-                if w > 0.0 {
-                    let i = z * stride + s * n_y;
-                    let j = s * n_y;
-                    cost += w * kl_bits(
-                        &q_z[i..i + n_y],
-                        &log_q_z[i..i + n_y],
-                        &log_c[j..j + n_y],
-                    );
-                    // Each weighted KL term is nonnegative. Ties keep the incumbent.
-                    if cost >= best {
-                        break;
-                    }
-                }
-            }
-            cost
-        };
-
-        // Initial assignment
-        for (z, cluster) in z_to_c.iter_mut().enumerate() {
-            let mut best_c = 0;
-            let mut best_cost = f64::INFINITY;
-            for (c, log_c) in log_q_c.chunks_exact(stride).enumerate() {
-                let cost = assignment_cost(z, log_c, best_cost);
-                if cost < best_cost {
-                    best_cost = cost;
-                    best_c = c;
-                }
-            }
-            *cluster = best_c;
-        }
-
-        // A seed has zero distance to its own prototype. Keep that assignment
-        // on ties, otherwise even K distinct seeds can collapse to one label.
-        for (c, &seed_z) in seeds.iter().enumerate() {
-            z_to_c[seed_z] = c;
-        }
-
-        // Alternating conditional-KL assignment and prototype updates
-        let mut c_counts_tmp = vec![0u64; k_curr * stride];
-        let mut c_ns_tmp = vec![0u64; k_curr * n_s];
-        let mut members = vec![0usize; k_curr];
-
-        for _iter in 0..max_iter {
-            c_counts_tmp.fill(0);
-            c_ns_tmp.fill(0);
-            members.fill(0);
-
-            for z in 0..n_z {
-                let c = z_to_c[z];
-                members[c] += 1;
-                for idx in 0..stride {
-                    c_counts_tmp[c * stride + idx] += z_counts[z * stride + idx];
-                }
-                for s in 0..n_s {
-                    c_ns_tmp[c * n_s + s] += z_ns[z * n_s + s];
-                }
-            }
-
-            // Each cluster contains at least one joint remainder state.
-            for c in 0..k_curr {
-                for s in 0..n_s {
-                    let total = c_ns_tmp[c * n_s + s];
-                    let base = c * stride + s * n_y;
-                    for y in 0..n_y {
-                        log_q_c[base + y] =
-                            conditional_probability(c_counts_tmp[base + y], total, n_y, alpha).log2();
+            for _ in 1..k_max {
+                let next_seed = (0..n_z)
+                    .max_by(|&a, &b| {
+                        compare_costs(min_dist[a], min_dist[b])
+                            .then_with(|| states.total(a).cmp(&states.total(b)))
+                    })
+                    .unwrap();
+                seeds.push(next_seed);
+                min_dist[next_seed] = -1.0;
+                for z in 0..n_z {
+                    if min_dist[z] >= 0.0 {
+                        let d = states.distance(z, next_seed, None);
+                        if d < min_dist[z] {
+                            min_dist[z] = d;
+                        }
                     }
                 }
             }
 
-            // Reassign states to lowest conditional-KL cluster
-            let mut changed = false;
+            // Initial assignment
             for (z, cluster) in z_to_c.iter_mut().enumerate() {
-                let current = *cluster;
-                // Cardinality reduction belongs to the loss-checked merge phase.
-                if members[current] == 1 {
-                    continue;
+                *cluster = states.closest(z, &states, seeds.iter().copied().enumerate());
+            }
+
+            // A seed has zero distance to its own prototype. Keep that assignment
+            // on ties, otherwise even K distinct seeds can collapse to one label.
+            for (c, &seed_z) in seeds.iter().enumerate() {
+                z_to_c[seed_z] = c;
+            }
+
+            // Alternating conditional-KL assignment and prototype updates
+            let mut members = vec![0_usize; k_curr];
+            for _ in 0..max_iter {
+                members.fill(0);
+                for &label in &z_to_c {
+                    members[label] += 1;
                 }
-                let mut best_c = current;
-                let mut best_cost = f64::INFINITY;
-                for c in std::iter::once(current).chain((0..k_curr).filter(|&c| c != current)) {
-                    let log_c = &log_q_c[c * stride..(c + 1) * stride];
-                    let cost = assignment_cost(z, log_c, best_cost);
-                    if cost + 1e-14 < best_cost {
-                        best_cost = cost;
-                        best_c = c;
+                let prototypes = states.aggregate(&z_to_c, k_curr);
+                let mut changed = false;
+                for (z, cluster) in z_to_c.iter_mut().enumerate() {
+                    let current = *cluster;
+                    // Cardinality reduction belongs to the loss-checked merge phase.
+                    if members[current] == 1 {
+                        continue;
+                    }
+                    let order =
+                        std::iter::once(current).chain((0..k_curr).filter(|&c| c != current));
+                    let best_c = states.closest(z, &prototypes, order.map(|c| (c, c)));
+                    if best_c != current {
+                        members[current] -= 1;
+                        members[best_c] += 1;
+                        *cluster = best_c;
+                        changed = true;
                     }
                 }
-                if best_c != current {
-                    members[current] -= 1;
-                    members[best_c] += 1;
-                    *cluster = best_c;
-                    changed = true;
+                if !changed {
+                    break;
                 }
             }
-            if !changed {
+
+            // Canonical order by first joint state, independently of seed order.
+            let mut used_map: Vec<Option<usize>> = vec![None; k_curr];
+            let mut next_id = 0usize;
+            for z in 0..n_z {
+                let old = z_to_c[z];
+                let new_c = match used_map[old] {
+                    Some(id) => id,
+                    None => {
+                        let id = next_id;
+                        next_id += 1;
+                        used_map[old] = Some(id);
+                        id
+                    }
+                };
+                z_to_c[z] = new_c;
+            }
+            debug_assert_eq!(k_curr, next_id);
+        } else {
+            for z in 0..n_z {
+                z_to_c[z] = z;
+            }
+        }
+
+        // Build cluster contingency table for Phase 2
+        let mut clusters = if n_z == k_curr {
+            states
+        } else {
+            states.aggregate(&z_to_c, k_curr)
+        };
+        let (mut cmi_curr, mut mi_rem_curr) = clusters.information(n_total);
+        let mut n_active = k_curr;
+        while n_active > k_min {
+            let mut best_pair = (0, 1);
+            let mut best_cost = f64::INFINITY;
+            for a in 0..n_active {
+                for b in a + 1..n_active {
+                    let cost = clusters.distance(a, b, Some(n_total));
+                    if compare_costs(cost, best_cost).is_lt() {
+                        best_cost = cost;
+                        best_pair = (a, b);
+                    }
+                }
+            }
+            // Merge b into a, keeping all other labels in their previous order.
+            let (a, b) = best_pair;
+            let labels: Vec<_> = (0..n_active)
+                .map(|i| if i == b { a } else { i - usize::from(i > b) })
+                .collect();
+            let trial = clusters.aggregate(&labels, n_active - 1);
+            let (cmi_trial, mi_rem_trial) = trial.information(n_total);
+            let rel_loss = if cmi_full > 1e-12 {
+                relative_change(cmi_full, cmi_trial)
+            } else if mi_rem_full > 1e-12 {
+                // Local convention motivated by Appendix C when the B.1 denominator vanishes.
+                relative_change(mi_rem_full, mi_rem_trial)
+            } else {
+                0.0
+            };
+
+            if compare_costs(rel_loss, loss_tol).is_gt() {
                 break;
             }
-        }
-
-        // Canonical order by first joint state, independently of seed order.
-        let mut used_map: Vec<Option<usize>> = vec![None; k_curr];
-        let mut next_id = 0usize;
-        for z in 0..n_z {
-            let old = z_to_c[z];
-            let new_c = match used_map[old] {
-                Some(id) => id,
-                None => {
-                    let id = next_id;
-                    next_id += 1;
-                    used_map[old] = Some(id);
-                    id
-                }
-            };
-            z_to_c[z] = new_c;
-        }
-        debug_assert_eq!(k_curr, next_id);
-    } else {
-        for z in 0..n_z {
-            z_to_c[z] = z;
-        }
-    }
-
-    // Build cluster contingency table for Phase 2
-    let mut c_counts = vec![0u64; k_curr * stride];
-    let mut c_ns = vec![0u64; k_curr * n_s];
-    let mut c_active = vec![true; k_curr];
-    for z in 0..n_z {
-        let c = z_to_c[z];
-        for idx in 0..stride {
-            c_counts[c * stride + idx] += z_counts[z * stride + idx];
-        }
-        for s in 0..n_s {
-            c_ns[c * n_s + s] += z_ns[z * n_s + s];
-        }
-    }
-
-    let build_cluster_q = |c: usize, c_counts: &[u64], c_ns: &[u64]| -> Vec<f64> {
-        let mut q = vec![0.0f64; stride];
-        for s in 0..n_s {
-            let total = c_ns[c * n_s + s];
-            let base = c * stride + s * n_y;
-            for y in 0..n_y {
-                q[s * n_y + y] = conditional_probability(c_counts[base + y], total, n_y, alpha);
+            for label in &mut z_to_c {
+                *label = labels[*label];
             }
-        }
-        q
-    };
-
-    let mut q_clusters: Vec<Vec<f64>> = (0..k_curr)
-        .map(|c| build_cluster_q(c, &c_counts, &c_ns))
-        .collect();
-
-    // =========================================================================
-    // Phase 2: Greedy agglomerative merging preserving CMI within `loss_tol`
-    // =========================================================================
-    let (mut cmi_curr, mut mi_rem_curr) =
-        cmi_and_mi_from_counts(&c_counts, &c_active, n_s, n_y, n_total);
-    let mut n_active = k_curr;
-
-    while n_active > k_min {
-        // Identify pair (a, b) with smallest weighted conditional JS divergence merge loss
-        let active_ids: Vec<usize> = (0..k_curr).filter(|&c| c_active[c]).collect();
-        let mut best_pair = (active_ids[0], active_ids[1]);
-        let mut best_cost = f64::INFINITY;
-
-        for ia in 0..active_ids.len() {
-            let a = active_ids[ia];
-            for ib in (ia + 1)..active_ids.len() {
-                let b = active_ids[ib];
-                let mut cost = 0.0;
-                for s in 0..n_s {
-                    let na = c_ns[a * n_s + s] as f64;
-                    let nb = c_ns[b * n_s + s] as f64;
-                    let nab = na + nb;
-                    if nab > 0.0 {
-                        let w1 = na / nab;
-                        let w2 = nb / nab;
-                        let pa = &q_clusters[a][s * n_y..(s + 1) * n_y];
-                        let pb = &q_clusters[b][s * n_y..(s + 1) * n_y];
-                        cost += (nab / n_total) * weighted_js_bits(pa, pb, w1, w2);
-                    }
-                }
-                if cost < best_cost {
-                    best_cost = cost;
-                    best_pair = (a, b);
-                }
-            }
+            clusters = trial;
+            cmi_curr = cmi_trial;
+            mi_rem_curr = mi_rem_trial;
+            n_active -= 1;
         }
 
-        let (a, b) = best_pair;
-        // Tentatively merge b into a to check exact relative information loss
-        let mut trial_counts = c_counts.clone();
-        let mut trial_active = c_active.clone();
-        for idx in 0..stride {
-            trial_counts[a * stride + idx] += trial_counts[b * stride + idx];
-        }
-        trial_active[b] = false;
-
-        let (cmi_trial, mi_rem_trial) =
-            cmi_and_mi_from_counts(&trial_counts, &trial_active, n_s, n_y, n_total);
-
-        let rel_loss = if cmi_full > 1e-12 {
-            (cmi_full - cmi_trial).abs() / cmi_full
-        } else if mi_rem_full > 1e-12 {
-            // Local convention motivated by Appendix C when the B.1 denominator vanishes.
-            (mi_rem_full - mi_rem_trial).abs() / mi_rem_full
+        let embedding = z_ids.iter().map(|&z| z_to_c[z] as i64).collect();
+        let relative_cmi_loss = if cmi_full > 1e-12 {
+            relative_change(cmi_full, cmi_curr)
+        } else if cmi_curr > 1e-12 {
+            // Coarsening the conditioning set can introduce an association.
+            f64::INFINITY
         } else {
             0.0
         };
 
-        if rel_loss <= loss_tol {
-            // Accept merge
-            c_counts = trial_counts;
-            c_active = trial_active;
-            for s in 0..n_s {
-                c_ns[a * n_s + s] += c_ns[b * n_s + s];
-            }
-            q_clusters[a] = build_cluster_q(a, &c_counts, &c_ns);
-            for z in 0..n_z {
-                if z_to_c[z] == b {
-                    z_to_c[z] = a;
-                }
-            }
-            cmi_curr = cmi_trial;
-            mi_rem_curr = mi_rem_trial;
-            n_active -= 1;
-        } else {
-            break;
+        AcibResult {
+            embedding,
+            k_realized: n_active,
+            n_unique_remainder: n_z,
+            cmi_full,
+            cmi_embedded: cmi_curr,
+            relative_cmi_loss,
+            mi_rem_full,
+            mi_rem_embedded: mi_rem_curr,
         }
     }
-
-    // Relabel surviving active clusters cleanly to 0..n_active
-    let mut final_id: Vec<Option<i64>> = vec![None; k_curr];
-    let mut counter = 0i64;
-    for c in 0..k_curr {
-        if c_active[c] {
-            final_id[c] = Some(counter);
-            counter += 1;
-        }
-    }
-    let embedding: Vec<i64> = z_ids
-        .iter()
-        .map(|&z| final_id[z_to_c[z]].unwrap())
-        .collect();
-
-    let relative_cmi_loss = if cmi_full > 1e-12 {
-        (cmi_full - cmi_curr).abs() / cmi_full
-    } else if cmi_curr > 1e-12 {
-        // Coarsening the conditioning set can introduce an association.
-        f64::INFINITY
-    } else {
-        0.0
-    };
-
-    Ok(AcibResult {
-        embedding,
-        k_realized: n_active,
-        n_unique_remainder: n_z,
-        cmi_full,
-        cmi_embedded: cmi_curr,
-        relative_cmi_loss,
-        mi_rem_full,
-        mi_rem_embedded: mi_rem_curr,
-    })
 }
 
 /// Build an exact empirical `DiscreteDist` (in bits) over `(source, embedding, target)`.
@@ -796,25 +595,18 @@ fn two_source_pid_bits(
 
 /// Compute plug-in discrete mutual information $I(X; Y)$ (in bits) between two 1D slices.
 fn mi_1d_bits(x: &[i64], y: &[i64]) -> f64 {
-    let n = x.len() as f64;
-    let mut cx: FxHashMap<i64, u64> = FxHashMap::default();
-    let mut cy: FxHashMap<i64, u64> = FxHashMap::default();
-    let mut cxy: FxHashMap<(i64, i64), u64> = FxHashMap::default();
+    let mut cx: FxHashMap<i64, usize> = FxHashMap::default();
+    let mut cy: FxHashMap<i64, usize> = FxHashMap::default();
+    let mut cxy: FxHashMap<(i64, i64), usize> = FxHashMap::default();
     for i in 0..x.len() {
         *cx.entry(x[i]).or_insert(0) += 1;
         *cy.entry(y[i]).or_insert(0) += 1;
         *cxy.entry((x[i], y[i])).or_insert(0) += 1;
     }
-    let mut terms = Vec::with_capacity(cxy.len());
-    for ((xv, yv), c) in cxy {
-        let pxy = (c as f64) / n;
-        let px = (cx[&xv] as f64) / n;
-        let py = (cy[&yv] as f64) / n;
-        terms.push(pxy * (pxy / (px * py)).log2());
-    }
-    // Break exact ties by variable index independently of labels and hash seeds.
-    terms.sort_unstable_by(f64::total_cmp);
-    terms.iter().sum::<f64>().max(0.0)
+    crate::core_math::count_mi_bits(
+        x.len(),
+        cxy.into_iter().map(|((a, b), c)| (c, cx[&a], cy[&b])),
+    )
 }
 
 /// Compute Shannon entropy $H(X)$ in bits of a 1D discrete vector.
@@ -868,7 +660,9 @@ pub fn epid_pair(
         return Err("source_idx and target_idx must be distinct.".into());
     }
     if n_vars < 3 && remainder_idxs.is_none() {
-        return Err("ePID requires at least 3 variables (source, target, and >=1 remainder).".into());
+        return Err(
+            "ePID requires at least 3 variables (source, target, and >=1 remainder).".into(),
+        );
     }
 
     let source_vec: Vec<i64> = (0..n_samples).map(|t| data[[source_idx, t]]).collect();
@@ -876,10 +670,12 @@ pub fn epid_pair(
 
     let mut rem_idxs: Vec<usize> = match remainder_idxs {
         Some(r) => {
+            let mut selected = vec![false; n_vars];
             for &idx in r {
-                if idx >= n_vars || idx == source_idx || idx == target_idx {
-                    return Err("remainder_idxs must be valid variable indices distinct from source_idx and target_idx.".into());
+                if idx >= n_vars || idx == source_idx || idx == target_idx || selected[idx] {
+                    return Err("remainder_idxs must be distinct valid variable indices excluding source_idx and target_idx.".into());
                 }
+                selected[idx] = true;
             }
             r.to_vec()
         }
@@ -904,11 +700,18 @@ pub fn epid_pair(
                     (v, mi_1d_bits(&col, &target_vec))
                 })
                 .collect();
-            scored.sort_by(|a, b| {
-                b.1.partial_cmp(&a.1)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.0.cmp(&b.0))
-            });
+            scored.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+            // Resolve ties after sorting. Approximate equality is not a
+            // transitive comparator, so compare to the leader of each run.
+            let mut first = 0;
+            while first < scored.len() {
+                let mut end = first + 1;
+                while end < scored.len() && compare_costs(scored[first].1, scored[end].1).is_eq() {
+                    end += 1;
+                }
+                scored[first..end].sort_unstable_by_key(|v| v.0);
+                first = end;
+            }
             rem_idxs = scored.into_iter().take(cap).map(|(v, _)| v).collect();
             rem_idxs.sort_unstable();
         }
@@ -938,7 +741,11 @@ pub fn epid_pair(
             cap_cardinality(&acib.embedding, cap),
             cap_cardinality(&target_vec, cap),
         ),
-        None => (source_vec.clone(), acib.embedding.clone(), target_vec.clone()),
+        None => (
+            source_vec.clone(),
+            acib.embedding.clone(),
+            target_vec.clone(),
+        ),
     };
 
     let dist = empirical_3var_dist(&s_pid, &e_pid, &y_pid);
@@ -1118,15 +925,71 @@ mod tests {
     use rand_chacha::ChaCha8Rng;
 
     #[test]
+    fn dense_and_sparse_bottlenecks_agree() {
+        let mut rng = ChaCha8Rng::seed_from_u64(724);
+        for i in 0..96 {
+            let (nz, ns, ny) = (
+                rng.random_range(5..24),
+                rng.random_range(1..15),
+                rng.random_range(2..51),
+            );
+            let n = rng.random_range(30..220);
+            let alpha = [0.0, 0.01, 0.5, 2.0, 1e5, 1e-8][i % 6];
+            let data: Vec<_> = (0..n)
+                .map(|j| {
+                    (
+                        if j < nz { j } else { rng.random_range(0..nz) },
+                        rng.random_range(0..ns),
+                        rng.random_range(0..ny),
+                    )
+                })
+                .collect();
+            let z: Vec<_> = data.iter().map(|t| t.0).collect();
+            let dense = Dense::new((nz, ns, ny), alpha, data.iter().copied());
+            let sparse = Sparse::new((nz, ns, ny), alpha, data.iter().copied());
+            let close = |x: f64, y: f64| {
+                assert!(x == y || (x - y).abs() < 1e-12, "trial {i}: {x} vs {y}");
+            };
+            for a in 0..nz {
+                for b in 0..nz {
+                    for phase in [None, Some(n as f64)] {
+                        close(dense.distance(a, b, phase), sparse.distance(a, b, phase));
+                    }
+                    close(
+                        dense.assignment_cost(a, &dense, b, f64::INFINITY),
+                        sparse.assignment_cost(a, &sparse, b, f64::INFINITY),
+                    );
+                }
+            }
+            let policy = Clustering {
+                k_min: 2,
+                k_max: 6,
+                loss_tol: [0., 0.1, 1., 1.5][(i / 6) % 4],
+                max_iter: 5,
+            };
+            let a = policy.run(dense, &z, nz);
+            let b = policy.run(sparse, &z, nz);
+            close(a.cmi_full, b.cmi_full);
+            close(a.mi_rem_full, b.mi_rem_full);
+            assert_eq!(
+                a.embedding, b.embedding,
+                "inconsistent assignment on trial {i}"
+            );
+            close(a.cmi_embedded, b.cmi_embedded);
+            close(a.mi_rem_embedded, b.mi_rem_embedded);
+        }
+    }
+
+    #[test]
     fn cached_kl_preserves_zero_mass_and_missing_support() {
         let p = [0.25_f64, 0.0, 0.75];
         let q = [0.5_f64, 0.0, 0.5];
-        let d = kl_bits(&p, &p.map(f64::log2), &q.map(f64::log2));
+        let d = profiles::kl_bits(&p, &q, &p.map(f64::ln), &q.map(f64::ln));
         let expected = 0.75 * 1.5_f64.log2() - 0.25;
         assert!((d - expected).abs() < 1e-15);
         let missing = [1.0_f64, 0.0, 0.0];
         assert_eq!(
-            kl_bits(&p, &p.map(f64::log2), &missing.map(f64::log2)),
+            profiles::kl_bits(&p, &missing, &p.map(f64::ln), &missing.map(f64::ln)),
             f64::INFINITY
         );
     }
@@ -1154,13 +1017,30 @@ mod tests {
             data[[2, t]] = x0 ^ x1;
             data[[3, t]] = x1;
         }
-        let res = epid_pair(&data.view(), 0, 2, None, None, "mmi", 12, 2, 0.5, 0.05, 40, Some(5))
-            .unwrap();
+        let res = epid_pair(
+            &data.view(),
+            0,
+            2,
+            None,
+            None,
+            "mmi",
+            12,
+            2,
+            0.5,
+            0.05,
+            40,
+            Some(5),
+        )
+        .unwrap();
         assert_eq!(res.k_realized, 2);
         assert!(res.synergistic > 0.98, "syn={}", res.synergistic);
         assert!(res.redundant < 0.02, "red={}", res.redundant);
         assert!(res.unique_source < 0.02, "unq_s={}", res.unique_source);
-        assert!(res.unique_remainder < 0.02, "unq_e={}", res.unique_remainder);
+        assert!(
+            res.unique_remainder < 0.02,
+            "unq_e={}",
+            res.unique_remainder
+        );
         assert!(res.relative_cmi_loss < 1e-6);
     }
 
@@ -1176,8 +1056,21 @@ mod tests {
                 data[[v, t]] = b;
             }
         }
-        let res = epid_pair(&data.view(), 0, 3, None, None, "mmi", 12, 2, 0.5, 0.05, 40, Some(5))
-            .unwrap();
+        let res = epid_pair(
+            &data.view(),
+            0,
+            3,
+            None,
+            None,
+            "mmi",
+            12,
+            2,
+            0.5,
+            0.05,
+            40,
+            Some(5),
+        )
+        .unwrap();
         assert!(res.redundant > 0.98, "red={}", res.redundant);
         assert!(res.synergistic.abs() < 0.02);
         assert!(res.unique_source.abs() < 0.02);

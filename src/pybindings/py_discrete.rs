@@ -1,8 +1,11 @@
+use crate::core_math::check_indices;
 use crate::discrete::{self, DirichletPrior, DiscreteDist, State};
 use crate::pybindings::{atom_to_py, err_to_py, idep_to_py, product_atom_to_py};
 use numpy::PyReadonlyArray2;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
+
+type LocalInformation = (Vec<(State, f64)>, f64);
 
 fn dist_from_vecs(states: Vec<Vec<i64>>, probs: Vec<f64>) -> DiscreteDist {
     let pairs: Vec<(State, f64)> = states.into_iter().zip(probs).collect();
@@ -30,10 +33,11 @@ fn conditional_entropy(
     idxs_y: Vec<usize>,
     states: Vec<Vec<i64>>,
     probs: Vec<f64>,
-) -> (Vec<((Vec<i64>, Vec<i64>), f64)>, f64) {
+) -> PyResult<(Vec<((Vec<i64>, Vec<i64>), f64)>, f64)> {
     let dist = dist_from_vecs(states, probs);
+    check_indices(dist.n_vars, &[&idxs_x, &idxs_y]).map_err(err_to_py)?;
     let (ptw, avg) = discrete::conditional_entropy(&idxs_x, &idxs_y, &dist);
-    (ptw.into_iter().collect(), avg)
+    Ok((ptw.into_iter().collect(), avg))
 }
 
 #[pyfunction]
@@ -42,10 +46,11 @@ fn mutual_information(
     idxs_y: Vec<usize>,
     states: Vec<Vec<i64>>,
     probs: Vec<f64>,
-) -> (Vec<((Vec<i64>, Vec<i64>), f64)>, f64) {
+) -> PyResult<(Vec<((Vec<i64>, Vec<i64>), f64)>, f64)> {
     let dist = dist_from_vecs(states, probs);
+    check_indices(dist.n_vars, &[&idxs_x, &idxs_y]).map_err(err_to_py)?;
     let (ptw, avg) = discrete::mutual_information(&idxs_x, &idxs_y, &dist);
-    (ptw.into_iter().collect(), avg)
+    Ok((ptw.into_iter().collect(), avg))
 }
 
 #[pyfunction]
@@ -55,10 +60,11 @@ fn conditional_mutual_information(
     idxs_z: Vec<usize>,
     states: Vec<Vec<i64>>,
     probs: Vec<f64>,
-) -> (Vec<((Vec<i64>, Vec<i64>, Vec<i64>), f64)>, f64) {
+) -> PyResult<(Vec<((Vec<i64>, Vec<i64>, Vec<i64>), f64)>, f64)> {
     let dist = dist_from_vecs(states, probs);
+    check_indices(dist.n_vars, &[&idxs_x, &idxs_y, &idxs_z]).map_err(err_to_py)?;
     let (ptw, avg) = discrete::conditional_mutual_information(&idxs_x, &idxs_y, &idxs_z, &dist);
-    (ptw.into_iter().collect(), avg)
+    Ok((ptw.into_iter().collect(), avg))
 }
 
 #[pyfunction]
@@ -117,10 +123,11 @@ fn description_complexity(states: Vec<Vec<i64>>, probs: Vec<f64>) -> (Vec<(Vec<i
 }
 
 #[pyfunction]
-fn co_information(states: Vec<Vec<i64>>, probs: Vec<f64>) -> (Vec<(Vec<i64>, f64)>, f64) {
+fn co_information(states: Vec<Vec<i64>>, probs: Vec<f64>) -> PyResult<LocalInformation> {
     let dist = dist_from_vecs(states, probs);
+    crate::core_math::check_subset_size(dist.n_vars, None).map_err(err_to_py)?;
     let (ptw, avg) = discrete::co_information(&dist);
-    (ptw.into_iter().collect(), avg)
+    Ok((ptw.into_iter().collect(), avg))
 }
 
 #[pyfunction]
@@ -421,8 +428,10 @@ fn construct_joint_distribution(data: PyReadonlyArray2<i64>) -> (Vec<Vec<i64>>, 
 }
 
 #[pyfunction]
-fn generate_closed_distribution(n: usize, seed: u64) -> (Vec<Vec<i64>>, Vec<f64>) {
-    dist_to_py_pairs(discrete::generate_closed_distribution(n, seed))
+fn generate_closed_distribution(n: usize, seed: u64) -> PyResult<(Vec<Vec<i64>>, Vec<f64>)> {
+    discrete::try_generate_closed_distribution(n, seed)
+        .map(dist_to_py_pairs)
+        .map_err(err_to_py)
 }
 
 #[pyfunction]
@@ -430,9 +439,12 @@ fn get_marginal_distribution(
     idxs: Vec<usize>,
     states: Vec<Vec<i64>>,
     probs: Vec<f64>,
-) -> (Vec<Vec<i64>>, Vec<f64>) {
+) -> PyResult<(Vec<Vec<i64>>, Vec<f64>)> {
     let dist = dist_from_vecs(states, probs);
-    dist_to_py_pairs(discrete::get_marginal_distribution(&idxs, &dist))
+    check_indices(dist.n_vars, &[&idxs]).map_err(err_to_py)?;
+    Ok(dist_to_py_pairs(discrete::get_marginal_distribution(
+        &idxs, &dist,
+    )))
 }
 
 #[pyfunction]
@@ -489,8 +501,13 @@ fn panzeri_treves_mutual_information(
     idxs_x: Vec<usize>,
     idxs_y: Vec<usize>,
     data: PyReadonlyArray2<i64>,
-) -> f64 {
-    discrete::panzeri_treves_mutual_information(&idxs_x, &idxs_y, &data.as_array())
+) -> PyResult<f64> {
+    check_indices(data.as_array().nrows(), &[&idxs_x, &idxs_y]).map_err(err_to_py)?;
+    Ok(discrete::panzeri_treves_mutual_information(
+        &idxs_x,
+        &idxs_y,
+        &data.as_array(),
+    ))
 }
 
 #[pyfunction]
@@ -500,6 +517,7 @@ fn local_precompute_sources<'py>(
     probs: Vec<f64>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let dist = dist_from_vecs(states, probs);
+    crate::core_math::check_subset_size(dist.n_vars, None).map_err(err_to_py)?;
     let src = discrete::local_precompute_sources(&dist);
     let out = PyDict::new(py);
     for (s, inner_map) in src {
@@ -518,9 +536,35 @@ fn hsx_discrete_redundancy(
     state: Vec<i64>,
     states: Vec<Vec<i64>>,
     probs: Vec<f64>,
-) -> f64 {
+) -> PyResult<f64> {
     let dist = dist_from_vecs(states, probs);
-    discrete::hsx_discrete_redundancy(&atom, &state, &dist)
+    for group in &atom {
+        check_indices(dist.n_vars, &[group]).map_err(err_to_py)?;
+    }
+    Ok(discrete::hsx_discrete_redundancy(&atom, &state, &dist))
+}
+
+#[pyfunction]
+fn _information_redundancy(
+    left: Vec<Vec<usize>>,
+    right: Vec<Vec<usize>>,
+    state: Vec<i64>,
+    states: Vec<Vec<i64>>,
+    probs: Vec<f64>,
+    isx: bool,
+) -> PyResult<f64> {
+    let dist = dist_from_vecs(states, probs);
+    if left.is_empty() || right.is_empty() || left.iter().chain(&right).any(Vec::is_empty) {
+        return Err(err_to_py(
+            "Expected nonempty antichains of nonempty sources".to_owned(),
+        ));
+    }
+    for group in left.iter().chain(&right) {
+        check_indices(dist.n_vars, &[group]).map_err(err_to_py)?;
+    }
+    Ok(discrete::information_redundancy(
+        left, right, &state, &dist, isx,
+    ))
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -567,5 +611,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(panzeri_treves_mutual_information, m)?)?;
     m.add_function(wrap_pyfunction!(local_precompute_sources, m)?)?;
     m.add_function(wrap_pyfunction!(hsx_discrete_redundancy, m)?)?;
+    m.add_function(wrap_pyfunction!(_information_redundancy, m)?)?;
     Ok(())
 }

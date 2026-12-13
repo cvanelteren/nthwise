@@ -13,19 +13,23 @@ arXiv:2609.13203.
 
 from __future__ import annotations
 
+from operator import index
 from typing import Any, Mapping, Sequence
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
-from ..discrete.utils import encode_2d_array
+from .._typing import NDArray
+from ..discrete._codec import _encode_ordered_array, _symbol_array
 
 
 def _encode_1d_int(arr: Sequence[Any] | NDArray[Any]) -> NDArray[np.int64]:
-    a = np.asarray(arr).ravel()
-    if np.issubdtype(a.dtype, np.integer):
+    a = _symbol_array(arr).ravel()
+    if np.can_cast(a.dtype, np.int64, casting="safe"):
         return np.ascontiguousarray(a, dtype=np.int64)
-    _, inv = np.unique(a, return_inverse=True)
-    return np.ascontiguousarray(inv, dtype=np.int64)
+    if a.dtype.kind == "f":
+        a = np.asarray(arr, dtype=object).ravel()
+    encoded, _ = _encode_ordered_array(a[None, :])
+    return encoded[0]
 
 
 def acib_embedding(
@@ -84,10 +88,17 @@ def acib_embedding(
     """
     s = _encode_1d_int(source)
     y = _encode_1d_int(target)
-    rem_arr = np.atleast_2d(np.asarray(remainder))
-    rem_enc, _ = encode_2d_array(rem_arr)
+    rem_arr = np.atleast_2d(_symbol_array(remainder))
+    rem_enc, _ = _encode_ordered_array(rem_arr)
     return _core.epid.acib_embedding(
-        s, y, rem_enc, int(k_max), int(k_min), float(alpha), float(loss_tol), int(max_iter)
+        s,
+        y,
+        rem_enc,
+        index(k_max),
+        index(k_min),
+        float(alpha),
+        float(loss_tol),
+        index(max_iter),
     )
 
 
@@ -97,7 +108,7 @@ def cap_cardinality(
     """Cap discrete state cardinality on a 1D array of shape `(n_samples,)` by frequency.
 
     Keeps the `max_cardinality - 1` most frequent states and pools all rarer
-    states into one category.
+    states into one category. Ties are broken in ascending symbol order.
 
     Parameters
     ----------
@@ -113,7 +124,7 @@ def cap_cardinality(
         1D integer array of shape `(n_samples,)` with at most
         `max_cardinality` unique states.
     """
-    return _core.epid.cap_cardinality(_encode_1d_int(values), int(max_cardinality))
+    return _core.epid.cap_cardinality(_encode_1d_int(values), index(max_cardinality))
 
 
 def epid_pair(
@@ -187,22 +198,22 @@ def epid_pair(
         bits), `relative_cmi_loss` (`float`), `k_realized` (`int`), and
         `embedding` (`NDArray[np.int64]` of shape `(n_samples,)`).
     """
-    enc, _ = encode_2d_array(data)
-    rem_list = None if remainder_idxs is None else [int(i) for i in remainder_idxs]
-    max_rem = None if max_remainder_vars is None else int(max_remainder_vars)
-    max_card = None if max_cardinality is None else int(max_cardinality)
+    enc, _ = _encode_ordered_array(data)
+    rem_list = None if remainder_idxs is None else [index(i) for i in remainder_idxs]
+    max_rem = None if max_remainder_vars is None else index(max_remainder_vars)
+    max_card = None if max_cardinality is None else index(max_cardinality)
     return _core.epid.epid_pair(
         enc,
-        int(source_idx),
-        int(target_idx),
+        index(source_idx),
+        index(target_idx),
         rem_list,
         max_rem,
         redundancy,
-        int(k_max),
-        int(k_min),
+        index(k_max),
+        index(k_min),
         float(alpha),
         float(loss_tol),
-        int(max_iter),
+        index(max_iter),
         max_card,
     )
 
@@ -258,18 +269,18 @@ def epid_network(
         `share_unique_source`, `share_unique_remainder`, `share_synergistic`,
         `ncmi` (dimensionless `float64`), and `k_realized` (`int64`).
     """
-    enc, _ = encode_2d_array(data)
-    max_rem = None if max_remainder_vars is None else int(max_remainder_vars)
-    max_card = None if max_cardinality is None else int(max_cardinality)
+    enc, _ = _encode_ordered_array(data)
+    max_rem = None if max_remainder_vars is None else index(max_remainder_vars)
+    max_card = None if max_cardinality is None else index(max_cardinality)
     return _core.epid.epid_network(
         enc,
         max_rem,
         redundancy,
-        int(k_max),
-        int(k_min),
+        index(k_max),
+        index(k_min),
         float(alpha),
         float(loss_tol),
-        int(max_iter),
+        index(max_iter),
         max_card,
     )
 
@@ -298,7 +309,7 @@ def amalgamate_multivariate_pid(
         and `synergistic` in the same units as `pid_atoms`.
     """
     items = [([list(sub) for sub in atom], float(val)) for atom, val in pid_atoms.items()]
-    return _core.epid.amalgamate_multivariate_pid(items, int(focal_idx))
+    return _core.epid.amalgamate_multivariate_pid(items, index(focal_idx))
 
 
 __all__ = [

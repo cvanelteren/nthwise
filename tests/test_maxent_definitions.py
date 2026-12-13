@@ -103,3 +103,35 @@ def test_failed_iterative_fit_does_not_silently_return_the_last_iterate():
     p = dict(zip(product(range(3), repeat=3), rng.dirichlet(np.ones(27))))
     with pytest.raises(ValueError, match="tolerance"):
         fit(p, order=2, max_iters=1, tol=1e-12)
+
+
+@pytest.mark.parametrize("small", [1e-70, 1e-170, 1e-200, 1e-300, 2.0**-1074])
+def test_pair_marginals_force_even_very_rare_joint_cells(small):
+    # Y=Z and X=1 whenever either of them is 1. This fixes the joint
+    # table. The order of matching the three margins cannot change it.
+    from itertools import permutations
+
+    p = {(0, 0, 0): 0.25, (1, 0, 0): 0.25, (2, 0, 0): 0.5, (1, 1, 1): small}
+    for constraints in permutations(combinations(range(3), 2)):
+        q = fit(p, marginal_constraints=list(constraints))
+        for s, w in p.items():
+            assert q[s] == pytest.approx(w, rel=1e-12, abs=0)
+        assert all(w == 0 or s in p for s, w in q.items())
+    tc = discrete.total_correlation(p)[1]
+    assert np.isfinite(tc) and tc > 0
+    np.testing.assert_allclose(
+        discrete.connected_information(p), [tc, 0.0], atol=1e-12 * tc, rtol=1e-12
+    )
+
+
+def test_ipf_recovers_positive_mass_after_temporary_underflow():
+    # X is uniform and independent of (Y,Z). Before enforcing YZ, the
+    # product of the fitted XY and XZ factors is below f64 resolution.
+    e = 1e-200
+    p = {
+        (x, y, z): (e if y or z else 1.0) / 3
+        for x, y, z in product(range(3), range(2), range(2))
+    }
+    q = fit(p, order=2)
+    for s, w in p.items():
+        assert q[s] == pytest.approx(w, rel=1e-12, abs=0)

@@ -322,3 +322,55 @@ def test_continuous_cumulative_nodes_for_scrambled_groups(backend):
                         node, inputs, target, sources, single_target_flag=not double
                     )
                     assert_allclose(values[0], expected, atol=1e-12)
+
+
+@pytest.mark.parametrize("scale", [2.0**-30, 2.0**-55])
+@pytest.mark.parametrize("ids", [(0, 1), (1, 0)])
+def test_differential_decompositions_keep_the_smaller_joint_atom(scale, ids):
+    # For two independent coordinates h01 = h0 + h1, so the joint
+    # Möbius atom h01 - max(h0,h1) is min(h0,h1). The test points are
+    # far from the prior along x0. The marginal x1 supplies the minimum.
+    x = np.array([[1.0, -1.0, 1.0, -1.0], [1.0, 1.0, -1.0, -1.0]])
+    q = x * np.array([[scale], [2.0]])
+    d = np.empty((0, 4), dtype=int)
+    cov_q = np.diag([scale**2, 4.0])
+    opts = {"flow_kwargs": {"num_layers": 0}, "train_kwargs": {"num_epochs": 0}}
+    h = 0.5 * np.log(2 * np.pi * 4) + 0.125
+    delta = np.log(2) - 0.375
+    joint = ((0, 1),)
+    ped = [
+        gaussian.partial_entropy_decomposition(x, cov=cov_q, inputs=ids),
+        neural.partial_entropy_decomposition(q.T, inputs=ids, data_test=x.T, **opts),
+    ]
+    gid = [
+        gaussian.generalized_information_decomposition(ids, x, np.eye(2), cov_q),
+        neural.generalized_information_decomposition(ids, x.T, q.T, **opts),
+        mixed.generalized_information_decomposition(d, x, d, q, inputs=ids),
+    ]
+    for results, ref in [(ped, h), (gid, delta)]:
+        for local, avg in results:
+            assert_allclose(local[joint], ref, atol=1e-13, rtol=0)
+            assert_allclose(avg[joint], ref, atol=1e-13, rtol=0)
+    # A common extreme term must also cancel in the full contrast.
+    posterior = q.copy()
+    posterior[1] = x[1]
+    local, avg = neural.generalized_information_decomposition(
+        ids, posterior.T, q.T, data_eval=x.T, **opts
+    )
+    assert_allclose(sum(local.values()), delta, atol=1e-13, rtol=0)
+    assert_allclose(sum(avg.values()), delta, atol=1e-13, rtol=0)
+
+
+@pytest.mark.parametrize("vector", [False, True])
+def test_mobius_inversion_keeps_small_residuals(vector):
+    graph = load_lattice(2)
+    m = 2.0**60
+
+    def total(atom):
+        value = 1.0 if len(atom) == 2 else (2 * m if atom == ((0, 1),) else m)
+        return np.array([value, -value]) if vector else value
+
+    result = mobius_inversion(total, graph, {})
+    # The joint atom is 2m - m - m + 1, exactly one.
+    assert_allclose(result.nodes[((0, 1),)]["pi"], [1.0, -1.0] if vector else 1.0)
+    assert all(v["pi"] == 0 for _, v in graph.nodes(data=True))

@@ -140,3 +140,44 @@ def test_invalid_bin_counts_are_not_replaced_by_a_different_estimator():
             model.idep_partial_information_decomposition(
                 ((0,), (1,)), (2,), *args, n_bins=0, **kwargs
             )
+
+
+def test_refine_uninformative_quantiles_in_mixed_profile():
+    # The coarse grid records only K. At twice the resolution the
+    # continuous variable K + .75 * A also reveals A. B is independent.
+    t = np.arange(12)
+    d = np.array([t % 2, t // 2 % 2])
+    x = (t // 4 + 0.75 * d[0])[None, :]
+    total = 0.5 * np.log1p(0.75**2 / 4 / np.var(t // 4))
+    assert_allclose(mixed.connected_information(d, x), [total, 0], atol=1e-14)
+    with pytest.raises(ValueError, match="n_bins"):
+        mixed.connected_information(d, x, n_bins=3)
+
+
+def test_refine_uninformative_quantiles_in_knn_profile():
+    # Three independent labels with a common, continuous offset. Coarse
+    # quantiles recover only the three labels and miss all dependence.
+    t = np.arange(432)
+    labels = np.array([t % 3, t // 3 % 3, t // 9 % 3])
+    rng = np.random.default_rng(42)
+    x = labels + 0.9 * rng.random((1, len(t))) + 0.001 * rng.random(labels.shape)
+    total = knn.total_correlation(x, k=5)[1]
+    assert total > 2
+    profile = knn.connected_information(x)
+    assert_allclose(sum(profile), total, rtol=2e-15)
+    assert_allclose(knn.connected_information(x, maximum_order=2), profile[:1])
+    with pytest.raises(ValueError, match="n_bins"):
+        knn.connected_information(x, n_bins=3)
+
+
+def test_negative_native_estimate_is_not_a_positive_order_profile():
+    x = np.random.default_rng(3).normal(size=(3, 200))
+    assert knn.total_correlation(x, k=5)[1] < 0
+    with pytest.raises(ValueError, match="negative"):
+        knn.connected_information(x)
+
+
+def test_cannot_calibrate_flow_profile_from_one_synthetic_observation():
+    x, _ = data()
+    with pytest.raises(ValueError, match="n_bins"):
+        neural.connected_information((2, 0, 1), x.T, n_flow_samples=1, **FLOW)

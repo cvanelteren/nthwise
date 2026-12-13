@@ -2,16 +2,18 @@ module
 
 import all Information
 import all TemplateCounts
+import all IdealLattice
 import Lean
 
-/- Inspect every theorem from both compiled modules, including generated
+/- Inspect every theorem from the compiled modules, including generated
 lemmas. Print the named results and fail on any extra axiom. -/
 
 open Lean in
 run_cmd do
   let env ← getEnv
   let allowed := #[`propext, `Classical.choice, `Quot.sound]
-  for (modName, ns) in [(`Information, `Nthwise), (`TemplateCounts, `Nthwise.TemplateCounts)] do
+  for (modName, ns) in [(`Information, `Nthwise), (`TemplateCounts, `Nthwise.TemplateCounts),
+      (`IdealLattice, `Nthwise.IdealLattice)] do
     let some idx := env.getModuleIdx? modName | throwError "{modName} is missing"
     let mut count := 0
     for c in env.header.moduleData[idx.toNat]!.constants do

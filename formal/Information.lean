@@ -1,14 +1,18 @@
 module
 
 public import Mathlib.Analysis.SpecialFunctions.Log.Basic
+public import Mathlib.Analysis.Complex.Trigonometric
 public import Mathlib.Analysis.SpecialFunctions.Pow.Real
 public import Mathlib.Algebra.BigOperators.Group.Finset.Powerset
+public import Mathlib.Data.Finset.Lattice.Fold
 public import Mathlib.Analysis.SpecificLimits.Normed
 public import Mathlib.LinearAlgebra.Matrix.Determinant.Basic
+public import Mathlib.Data.Matrix.ColumnRowPartitioned
 import Mathlib.Analysis.Complex.ExponentialBounds
 import Mathlib.Tactic.NormNum
 import Mathlib.Tactic.Ring
 import Mathlib.Tactic.Linarith
+import Mathlib.Tactic.Abel
 
 /-!
 Identities used in nthwise. Natural logs are used throughout. Division by log 2
@@ -108,7 +112,30 @@ variable {ι : Type} [DecidableEq ι]
 /-- H is an arbitrary set function. This covers entropy, local surprisal and rates. -/
 def tc (H : Finset ι → ℝ) (s : Finset ι) := (∑ i ∈ s, H {i}) - H s
 
+/-- Growing the prefix by one variable adds its mutual information with
+the prefix. This also applies pointwise with surprisal in place of H. -/
+theorem tc_insert (H : Finset ι → ℝ) (s : Finset ι) {x : ι} (hx : x ∉ s) :
+    tc H (insert x s) = tc H s + (H s + H {x} - H (insert x s)) := by
+  unfold tc
+  rw [sum_insert hx]
+  ring
+
 def dtc (H : Finset ι → ℝ) (s : Finset ι) := H s - ∑ i ∈ s, (H s - H (s.erase i))
+
+/-- Removing the first variable contributes its MI with the suffix.
+The next step uses the conditional entropy given that first variable. -/
+theorem dtc_insert (H : Finset ι → ℝ) (s : Finset ι) {x : ι} (hx : x ∉ s) :
+    dtc H (insert x s) = H {x} + H s - H (insert x s) +
+      dtc (fun a => H (insert x a) - H {x}) s := by
+  have suffix : (∑ j ∈ s, (H (insert x s) - H ((insert x s).erase j))) =
+      ∑ j ∈ s, ((H (insert x s) - H {x}) - (H (insert x (s.erase j)) - H {x})) := by
+    refine sum_congr rfl fun j hj => ?_
+    have neq : x ≠ j := by rintro rfl; exact hx hj
+    rw [erase_insert_of_ne neq]
+    ring
+  unfold dtc
+  rw [sum_insert hx, erase_insert hx, suffix]
+  ring
 
 def delta (H : Finset ι → ℝ) (s : Finset ι) (k : ℝ) :=
   (s.card - k) * tc H s - ∑ i ∈ s, tc H (s.erase i)
@@ -134,6 +161,36 @@ theorem delta_specializations (H : Finset ι → ℝ) (s : Finset ι) :
   constructor
   · ring
   constructor <;> ring
+
+/-- Under diminishing conditional entropy, dual total correlation
+dominates the information one coordinate shares with the rest. The
+argument telescopes conditional entropies along any growing subset. -/
+theorem dtc_mi_lower_bound (H : Finset ι → ℝ) {s : Finset ι} {x : ι} (hx : x ∈ s)
+    (diminishing : ∀ i ∈ s, ∀ t ⊆ s.erase i,
+      H s - H (s.erase i) ≤ H (insert i t) - H t) :
+    H {x} + H (s.erase x) - H s ≤ dtc H s := by
+  have remaining : ∀ t ⊆ s.erase x,
+      (∑ i ∈ t, (H s - H (s.erase i))) ≤ H (insert x t) - H {x} := by
+    intro t
+    induction t using Finset.induction_on with
+    | empty => intro _; simp
+    | @insert j t hj ih =>
+      intro ht
+      obtain ⟨hne, hjs⟩ := mem_erase.mp (ht (mem_insert_self j t))
+      have small : t ⊆ s.erase x := fun k hk => ht (mem_insert_of_mem hk)
+      have prev := ih small
+      have cond : insert x t ⊆ s.erase j := by
+        intro k hk
+        rcases mem_insert.mp hk with rfl | mem
+        · exact mem_erase.mpr ⟨hne.symm, hx⟩
+        · exact mem_erase.mpr ⟨fun eq => hj (eq ▸ mem), (mem_erase.mp (small mem)).2⟩
+      rw [sum_insert hj, insert_comm x j]
+      linarith [diminishing j hjs _ cond]
+  have bound := remaining _ (Subset.refl (s.erase x))
+  rw [insert_erase hx] at bound
+  unfold dtc
+  rw [← sum_erase_add s (fun i => H s - H (s.erase i)) hx]
+  linarith
 
 /-- For two or more variables all singleton terms cancel. With H ∅ = 0 the
 empty set contributes zero to both sums. This gives the Gaussian evaluation
@@ -236,11 +293,121 @@ theorem two_source (a b joint r : ℝ) :
   · ring
   constructor <;> ring
 
+/-- The two relevant dependency edges are the conditional-product edge
+`a - shared` and the pairwise maximum-entropy edge `k`. Here `a` is the weaker
+source MI, `b` the stronger and `c` the observed CMI of the weaker source.
+The numerical clamps are inactive for exact probabilities. -/
+theorem idep_atoms {a b shared k c : ℝ} (hab : a ≤ b) (hs : 0 ≤ shared)
+    (hsa : shared ≤ a) (hk : 0 ≤ k) (hkc : k ≤ c) :
+    let cap := min k c
+    let r := min (max shared (a - cap)) a
+    let u := min (max (a - shared) 0) cap
+    let v := b - r
+    let s := c - u
+    u = min (a - shared) k ∧ 0 ≤ r ∧ 0 ≤ u ∧ 0 ≤ v ∧ 0 ≤ s ∧
+      r + u = a ∧ r + v = b ∧ r + u + v + s = b + c := by
+  dsimp
+  rw [min_eq_left hkc, max_eq_left (sub_nonneg.mpr hsa),
+    min_eq_left (max_le hsa (sub_le_self a hk))]
+  rcases le_total (a - shared) k with h | h
+  · rw [min_eq_left h, max_eq_left (show a - k ≤ shared by linarith)]
+    exact ⟨rfl, hs, by linarith, by linarith, by linarith, by ring, by ring, by ring⟩
+  · rw [min_eq_right h, max_eq_right (show shared ≤ a - k by linarith)]
+    exact ⟨rfl, by linarith, hk, by linarith, by linarith, by ring, by ring, by ring⟩
+
+/-- The source maximizing the complementary surprisal can change between
+laws. Score each log ratio with the gap to the old maximum. -/
+theorem max_contrast {A : Type} (s : Finset A) (hs : s.Nonempty) (a b : A → ℝ) :
+    s.sup' hs a - s.sup' hs b =
+      s.inf' hs (fun i => (a i - b i) + (s.sup' hs a - a i)) := by
+  apply le_antisymm
+  · refine (le_inf'_iff _ _).mpr (fun i hi => ?_)
+    linarith [le_sup' b hi]
+  obtain ⟨i, hi, h⟩ := exists_mem_eq_sup' hs b
+  refine (inf'_le _ hi).trans ?_
+  rw [h]
+  exact le_of_eq (by ring)
+
+/-- The dual formula applies to minimum surprisal and GID. -/
+theorem min_contrast {A : Type} (s : Finset A) (hs : s.Nonempty) (a b : A → ℝ) :
+    s.inf' hs a - s.inf' hs b =
+      s.sup' hs (fun i => (a i - b i) - (a i - s.inf' hs a)) := by
+  apply le_antisymm
+  · obtain ⟨i, hi, h⟩ := exists_mem_eq_inf' hs b
+    refine le_trans ?_ (le_sup' _ hi)
+    rw [h]
+    exact le_of_eq (by ring)
+  refine (sup'_le_iff _ _).mpr (fun i hi => ?_)
+  linarith [inf'_le b hi]
+
+/-- Local minimum-surprisal redundancy in a product lattice, written as
+local mutual information and two marginal gaps. The two minima can occur
+at a different source pair from the minimum of the joint surprisal. -/
+theorem ipm_contrast {A B : Type} (s : Finset A) (t : Finset B)
+    (hs : s.Nonempty) (ht : t.Nonempty) (a : A → ℝ) (b : B → ℝ) (joint : A → B → ℝ) :
+    s.inf' hs a + t.inf' ht b - s.inf' hs (fun i => t.inf' ht (joint i)) =
+      s.sup' hs (fun i => t.sup' ht (fun j =>
+        (a i + b j - joint i j) - (a i - s.inf' hs a) - (b j - t.inf' ht b))) := by
+  apply le_antisymm
+  · obtain ⟨i, hi, h⟩ := exists_mem_eq_inf' hs (fun i => t.inf' ht (joint i))
+    obtain ⟨j, hj, g⟩ := exists_mem_eq_inf' ht (joint i)
+    refine le_trans ?_ (le_sup' _ hi)
+    refine le_trans ?_ (le_sup' _ hj)
+    rw [h, g]
+    exact le_of_eq (by ring)
+  refine (sup'_le_iff _ _).mpr (fun i hi => (sup'_le_iff _ _).mpr (fun j hj => ?_))
+  have pair := (inf'_le (fun i => t.inf' ht (joint i)) hi).trans (inf'_le (joint i) hj)
+  linarith
+
+/-- The extrema in a local alpha entropy range over the actual drawn
+groups. The same identities hold for exhaustive and sampled orders. -/
+theorem complementary_extrema {A : Type} (s : Finset A) (hs : s.Nonempty)
+    (h : ℝ) (c : A → ℝ) :
+    s.inf' hs (fun i => h - c i) = h - s.sup' hs c ∧
+    s.sup' hs (fun i => h - c i) = h - s.inf' hs c := by
+  constructor
+  · apply le_antisymm
+    · obtain ⟨i, hi, e⟩ := exists_mem_eq_sup' hs c
+      rw [e]
+      exact inf'_le (fun j => h - c j) hi
+    · exact (le_inf'_iff _ _).mpr fun i hi => sub_le_sub_left (le_sup' c hi) h
+  · apply le_antisymm
+    · exact (sup'_le_iff _ _).mpr fun i hi => sub_le_sub_left (inf'_le c hi) h
+    · obtain ⟨i, hi, e⟩ := exists_mem_eq_inf' hs c
+      rw [e]
+      exact le_sup' (fun j => h - c j) hi
+
 end HigherOrder
 
 section Divergence
 
 variable {Ω : Type} [Fintype Ω]
+
+/-- For joint mass p and margins x and y, evaluate p - xy from the
+smaller complementary cells when either or both events are common. -/
+theorem complementary_residual (p x y : ℝ) :
+    p - x * y = (1 - x - y + p) - (1 - x) * (1 - y) ∧
+    p - x * y = (1 - x) * y - (y - p) ∧
+    p - x * y = (1 - y) * x - (x - p) := by
+  constructor
+  · ring
+  constructor <;> ring
+
+/-- A two-by-two event table, in arbitrary mass units. The four
+entries are both, only the first, only the second and neither. -/
+theorem event_determinant (p a b c : ℝ) :
+    p * (p + a + b + c) - (p + a) * (p + b) = p * c - a * b := by
+  ring
+
+/-- All four event weights may be expressed on one integer grid before
+taking the local log ratio. The common probability unit cancels. -/
+theorem event_log_ratio {p x y n : ℝ}
+    (hp : 0 < p) (hx : 0 < x) (hy : 0 < y) (hn : 0 < n) :
+    -log (x/n) - log (y/n) + log (p/n) = log ((p*n)/(x*y)) := by
+  rw [log_div hx.ne' hn.ne', log_div hy.ne' hn.ne', log_div hp.ne' hn.ne',
+      log_div (mul_pos hp hn).ne' (mul_pos hx hy).ne', log_mul hp.ne' hn.ne',
+      log_mul hx.ne' hy.ne']
+  ring
 
 /-- Contribution in nats after removing the zero-sum first-order term. -/
 def klCell (p q : ℝ) := p * log (p / q) - p + q
@@ -371,6 +538,42 @@ theorem kl_nonneg (p q : Ω → ℝ)
   rw [← shifted_kl p q np nq]
   exact sum_nonneg fun w _ => klCell_nonneg (hp w) (hq w) (hs w)
 
+/-- The state entropy cancels when comparing two ACIB prototypes.
+The hypothesis covers every positive-weight target cell. -/
+theorem assignment_order {S : Type} [Fintype S] (w : S → ℝ) (p q r : S → Ω → ℝ)
+    (support : ∀ s t, w s * p s t ≠ 0 → 0 < q s t ∧ 0 < r s t) :
+    (∑ s, w s * ∑ t, p s t * log (p s t / q s t)) ≤
+      (∑ s, w s * ∑ t, p s t * log (p s t / r s t)) ↔
+    (∑ s, ∑ t, -(w s * p s t) * log (q s t)) ≤
+      (∑ s, ∑ t, -(w s * p s t) * log (r s t)) := by
+  conv_lhs => rw [← sub_nonpos, ← sum_sub_distrib]
+  conv_rhs => rw [← sub_nonpos, ← sum_sub_distrib]
+  apply iff_of_eq
+  congr 1
+  apply sum_congr rfl
+  intro s _
+  rw [mul_sum, mul_sum, ← sum_sub_distrib, ← sum_sub_distrib]
+  apply sum_congr rfl
+  intro t _
+  by_cases h : w s * p s t = 0
+  · simp only [← mul_assoc, h, neg_zero, zero_mul]
+  obtain ⟨hq,hr⟩ := support s t h
+  have hp := right_ne_zero_of_mul h
+  rw [log_div hp hq.ne', log_div hp hr.ne']
+  ring
+
+/-- Two shifted KL cells yield the weighted Jensen–Shannon contribution
+exactly, even for an unobserved cell of one of the source profiles. -/
+theorem js_cell (p q u v : ℝ) (norm : u + v = 1) :
+    let m := u*p + v*q
+    u*klCell p m + v*klCell q m =
+      u*p*log (p/m) + v*q*log (q/m) := by
+  dsimp
+  unfold klCell
+  have hv : v = 1-u := by linarith
+  rw [hv]
+  ring
+
 end Divergence
 
 section Bounds
@@ -459,6 +662,25 @@ theorem conditionalProduct_total (np : ∑ w, p w = 1)
       · simp [h]
       exact mul_div_cancel_right₀ _ h
 
+/-- Each source keeps its observed joint distribution with the target in
+the conditional-product model used by the dependency decomposition. -/
+theorem conditionalProduct_margins (hp : ∀ w, 0 ≤ p w)
+    (x : Ω → X) (y : Ω → Y) (z : Ω → Z) (a : X) (b : Y) (c : Z) :
+    (∑ j, conditionalProduct p x y z ((a, j), c)) = mass p (pair x z) (a, c) ∧
+    (∑ i, conditionalProduct p x y z ((i, b), c)) = mass p (pair y z) (b, c) := by
+  simp only [conditionalProduct, div_eq_mul_inv]
+  rw [← sum_mul, ← mul_sum, marginal_second, ← sum_mul, ← sum_mul, marginal_second,
+    ← div_eq_mul_inv, ← div_eq_mul_inv]
+  by_cases h : mass p z c = 0
+  · have hx : mass p (pair x z) (a, c) ≤ mass p z c :=
+      mass_projection hp (pair x z) Prod.snd (a, c)
+    have hy : mass p (pair y z) (b, c) ≤ mass p z c :=
+      mass_projection hp (pair y z) Prod.snd (b, c)
+    rw [h, mul_zero, zero_mul, zero_div]
+    exact ⟨le_antisymm (mass_nonneg hp _ _) (hx.trans h.le),
+      le_antisymm (mass_nonneg hp _ _) (hy.trans h.le)⟩
+  exact ⟨mul_div_cancel_right₀ _ h, mul_div_cancel_left₀ _ h⟩
+
 /-- The numerator used by normalized CMI lies in [0,H(Y)]. -/
 theorem cmi_bounds (hp : ∀ w, 0 ≤ p w) (np : ∑ w, p w = 1)
     (x : Ω → X) (y : Ω → Y) (z : Ω → Z) :
@@ -516,6 +738,20 @@ theorem mi_chain (p : Ω → ℝ) (x : Ω → X) (y : Ω → Y) (z : Ω → Z) :
   rw [swap, rot]
   ring
 
+/-- In the difference between window MI and past MI, first add the
+present value of Y and then the present value of X. The two pasts can
+have different alphabets, and the argument allows deterministic labels. -/
+theorem window_mi {T : Type} [Fintype T] [DecidableEq T]
+    (p : Ω → ℝ) (x : Ω → X) (y : Ω → Y) (xp : Ω → Z) (yp : Ω → T) :
+    MI p (pair x xp) (pair y yp) - MI p xp yp =
+      CMI p x (pair y yp) xp + CMI p xp y yp := by
+  rw [← mi_chain p x (pair y yp) xp]
+  have rot := entropy_recode p (pair xp (pair y yp)) (pair (pair xp y) yp)
+    (by intro a b; simp [pair, and_assoc])
+  unfold MI CMI
+  rw [rot]
+  ring
+
 /-- Conditional independence only needs to be checked on the joint support. -/
 theorem cmi_zero (hp : ∀ w, 0 ≤ p w) (x : Ω → X) (y : Ω → Y) (z : Ω → Z)
     (indep : ∀ w, 0 < p w →
@@ -543,6 +779,32 @@ theorem data_processing (hp : ∀ w, 0 ≤ p w) (np : ∑ w, p w = 1)
   unfold CMI at markov
   rw [swap, rot] at markov
   linarith [(cmi_bounds hp np x y z).1]
+
+/-- The dependency edge can be evaluated without cancelling two large joint
+informations. In the model where the sources are independent given the
+target, it is the source MI with the target minus the MI between sources. -/
+theorem idep_conditional_edge (hp : ∀ w, 0 ≤ p w) (np : ∑ w, p w = 1)
+    (x : Ω → X) (y : Ω → Y) (z : Ω → Z) (indep : CMI p x z y = 0) :
+    CMI p x y z = MI p x y - MI p x z ∧ 0 ≤ MI p x z ∧ MI p x z ≤ MI p x y := by
+  have swap := entropy_recode p (pair z y) (pair y z)
+    (by intro a b; simp [pair, and_comm])
+  have rot := entropy_recode p (pair (pair x z) y) (pair (pair x y) z)
+    (by intro a b; simp [pair, and_left_comm, and_comm, and_assoc])
+  refine ⟨?_, (mi_bounds hp np x z).1, data_processing hp np x y z indep⟩
+  unfold MI CMI
+  unfold CMI at indep
+  rw [swap, rot] at indep
+  linarith
+
+/-- In the average spectrum, taking a mean commutes with subtracting the
+information in each complementary set. The complements need not be distinct. -/
+theorem pis_complement {ι : Type} [Fintype ι] (p : Ω → ℝ)
+    (x : ι → Ω → X) (y : Ω → Y) (z : ι → Ω → Z) (joint : ℝ)
+    (fixed : ∀ i, MI p (pair (x i) (z i)) y = joint) :
+    ∑ i, CMI p (x i) y (z i) =
+      Fintype.card ι * joint - ∑ i, MI p (z i) y := by
+  simp_rw [← mi_chain, fixed]
+  rw [sum_sub_distrib, sum_const, card_univ, nsmul_eq_mul]
 
 /-- Lost MI under deterministic coarsening is exactly a conditional MI. -/
 theorem grouping_loss (hp : ∀ w, 0 ≤ p w) (np : ∑ w, p w = 1)
@@ -621,6 +883,100 @@ theorem mixed_ratio (hp : ∀ w, 0 ≤ p w) (label : Ω → X)
   ring
 
 end Bounds
+
+section Mixtures
+
+/-- A projected entropy comprises the mass of its discrete label,
+the within-class continuous score, and the density change from
+marginalizing all labels that are absent from this projection. -/
+theorem projected_cmi {ι : Type} (xz yz z xyz : ι) (d f marginal : ι → ℝ)
+    (hf : ∀ i, 0 < f i) (hm : ∀ i, 0 < marginal i) :
+    let c := fun h : ι → ℝ => h xz + h yz - h z - h xyz
+    c (fun i => d i - log (marginal i)) =
+      c d + c (fun i => -log (f i)) + c (fun i => log (f i / marginal i)) := by
+  have ratio (i : ι) := log_div (hf i).ne' (hm i).ne'
+  dsimp
+  simp only [ratio]
+  ring
+
+/-- Separate the linear part of each log ratio. For a fitted Gaussian
+its expectation is available from the moments without cancellation. -/
+theorem mixture_remainder {ι : Type} [Fintype ι] (w r : ι → ℝ)
+    (total : ∑ i, w i = 1) :
+    let u := ∑ i, w i * (exp (r i) - 1)
+    (-log (∑ i, w i * exp (r i))) =
+      (∑ i, w i * (-r i)) - (∑ i, w i * (exp (r i) - 1 - r i)) + (u - log (1+u)) := by
+  intro u
+  have shift : (∑ i, w i * exp (r i)) = 1 + u := by
+    dsimp [u]
+    simp only [mul_sub, mul_one, sum_sub_distrib, total]
+    ring
+  have linear : (∑ i, w i * (-r i)) - (∑ i, w i * (exp (r i) - 1 - r i)) = -u := by
+    unfold u
+    rw [← sum_sub_distrib, ← sum_neg_distrib]
+    exact sum_congr rfl fun i _ => by ring
+  rw [shift, linear]
+  ring
+
+/-- When a factor is common to all the hidden states, summing over
+those states preserves conditional independence. -/
+theorem mixture_factor {ι : Type} [Fintype ι] (w joint given : ι → ℝ) {a : ℝ}
+    (ha : 0 < a) (hj : 0 < ∑ i, w i * joint i) (hg : 0 < ∑ i, w i * given i) :
+    log (((∑ i, a * (w i * joint i)) * ∑ i, w i * given i) /
+      ((∑ i, w i * joint i) * ∑ i, a * (w i * given i))) = 0 := by
+  rw [← mul_sum, ← mul_sum]
+  have pos := mul_pos hj (mul_pos ha hg)
+  rw [mul_assoc, mul_left_comm a, div_self pos.ne', log_one]
+
+/-- Conditional label surprisal computed from the competing mass,
+including the case of no competing label. -/
+theorem posterior_surprisal {a b : ℝ} (ha : 0 < a) (hb : 0 ≤ b) :
+    -log (a / (a + b)) = log (1 + b / a) := by
+  have pos := add_pos_of_pos_of_nonneg ha hb
+  rw [← div_self ha.ne', ← add_div, log_div ha.ne' pos.ne', log_div pos.ne' ha.ne']
+  ring
+
+/-- For two equally probable classes, half the log likelihood ratio
+gives the local information without taking a logarithm close to one. -/
+theorem binary_log_score {p q : ℝ} (hp : 0 < p) (hq : 0 < q) :
+    let u := (log p - log q) / 2
+    log (2 * p / (p + q)) = u - log (cosh u) := by
+  intro u
+  have pos := cosh_pos u
+  have e : exp u * exp u = p / q := by
+    rw [← exp_add, show u + u = log p - log q by unfold u; ring,
+        exp_sub, exp_log hp, exp_log hq]
+  have e' : exp u * exp u * q = p := (eq_div_iff hq.ne').mp e
+  have ratio : 2 * p / (p + q) = exp u / cosh u := by
+    rw [div_eq_div_iff (add_pos hp hq).ne' pos.ne', cosh_eq, exp_neg]
+    have hu := (exp_pos u).ne'
+    field_simp
+    linarith
+  rw [ratio, log_div (exp_pos u).ne' pos.ne', log_exp]
+
+/-- At fixed variance the equal mixture of two normals has a single
+hyperbolic cosine factor, with the common density constant omitted. -/
+theorem symmetric_normal (x h : ℝ) :
+    (exp (-(x - h)^2 / 2) + exp (-(x + h)^2 / 2)) / 2 =
+      exp (-(x^2 + h^2) / 2) * cosh (h*x) := by
+  rw [cosh_eq, ← mul_div_assoc, mul_add, ← exp_add, ← exp_add]
+  ring_nf
+
+/-- Pair the opposite shifts before taking their mean to retain the
+quadratic term in the projected Gaussian mixture check. -/
+theorem paired_log_cosh (x d : ℝ) :
+    log (cosh (x+d)) + log (cosh (x-d)) - 2*log (cosh x) =
+      log (1 + (sinh d / cosh x)^2) := by
+  have pair : cosh (x+d) * cosh (x-d) = cosh x ^ 2 + sinh d ^ 2 := by
+    rw [cosh_add, cosh_sub, ← sq_sub_sq, mul_pow, mul_pow, cosh_sq d, sinh_sq x]
+    ring
+  have ratio : (cosh x ^ 2 + sinh d ^ 2) / cosh x ^ 2 = 1 + (sinh d / cosh x)^2 := by
+    rw [add_div, div_self (pow_ne_zero 2 (cosh_pos x).ne'), div_pow]
+  rw [← log_mul (cosh_pos _).ne' (cosh_pos _).ne', pair, ← ratio,
+      log_div (by positivity) (pow_ne_zero 2 (cosh_pos x).ne'), log_pow]
+  norm_num
+
+end Mixtures
 
 /-- Entropy of an explicit table of masses, in nats. -/
 def H {Ω : Type} [Fintype Ω] (p : Ω → ℝ) := ∑ w, p w * (-log (p w))
@@ -728,6 +1084,40 @@ theorem entropy_reindex (p : Ω → ℝ) (e : Ω ≃ Ω) (preserve : ∀ w, p (e
   rw [same]
 
 omit [DecidableEq S] in
+/-- One step of the source-channel propagation. The common transition
+mass and the common part of the predicted row may both be removed
+before advancing the remaining conditional mass. -/
+theorem channel_step (h r k : S → ℝ) (base common : ℝ)
+    (total : ∑ i, (h i + r i) = 1) :
+    (∑ i, (h i + r i) * (base + k i)) =
+      (base + (∑ i, h i * k i) + common) + ((∑ i, r i * k i) - common) := by
+  simp only [mul_add, sum_add_distrib, ← sum_mul, add_mul]
+  simp only [sum_add_distrib] at total
+  rw [← add_mul, total, one_mul]
+  ring
+
+omit [Fintype S] in
+/-- In the presence of a bidirectional hub, checking only triangles
+through the hub suffices for detailed balance. Self-loops are optional. -/
+theorem hub_balance (P : Matrix S S ℝ) (r : S)
+    (incoming : ∀ i, i ≠ r → 0 < P i r)
+    (triangles : ∀ i j, i ≠ r → j ≠ r →
+      P r i * P i j * P j r = P r j * P j i * P i r) :
+    let w := fun i => if i = r then 1 else P r i / P i r
+    ∀ x y, w x * P x y = w y * P y x := by
+  intro w x y
+  by_cases hx : x = r
+  · subst x
+    by_cases hy : y = r
+    · rw [hy]
+    · simp [w, hy, (incoming y hy).ne']
+  by_cases hy : y = r
+  · subst y
+    simp [w, hx, (incoming x hx).ne']
+  simp only [w, ite_eq_right hx, ite_eq_right hy, div_mul_eq_mul_div]
+  exact (div_eq_div_iff (incoming x hx).ne' (incoming y hy).ne').mpr (triangles x y hx hy)
+
+omit [DecidableEq S] in
 /-- Detailed balance with a row-stochastic matrix makes the starting
 distribution stationary, including when some states have weight zero. -/
 theorem balance_stationary (π₀ : S → ℝ) (P : Matrix S S ℝ)
@@ -782,11 +1172,69 @@ theorem reversible_information (π₀ : S → ℝ) (P : Matrix S S ℝ)
   unfold MI
   rw [left, right, joint, add_comm]
 
+/-- Eliminating one nonabsorbing state preserves the stationarity equations
+on all surviving states. The exit rate is a sum of off-diagonal entries. -/
+theorem eliminate_state {ι : Type} [Fintype ι] (πv incoming outgoing : ι → ℝ)
+    (P : ι → ι → ℝ) (w : ℝ) (exit_pos : 0 < ∑ j, outgoing j)
+    (balance : w * ∑ j, outgoing j = ∑ i, πv i * incoming i) (j : ι) :
+    ∑ i, πv i * (P i j + incoming i * (outgoing j / ∑ t, outgoing t)) =
+      (∑ i, πv i * P i j) + w * outgoing j := by
+  simp_rw [mul_add, ← mul_assoc]
+  rw [sum_add_distrib, ← sum_mul, ← balance, mul_assoc, mul_div_cancel₀ _ exit_pos.ne']
+
+/-- In the reverse step, the new state and its class are normalized
+together. This avoids forming the possibly very large ratio of incoming
+mass to exit rate. -/
+theorem insert_state {ι : Type} [Fintype ι] (πv incoming : ι → ℝ)
+    (normal : ∑ i, πv i = 1) {rate : ℝ} (pos : 0 < rate)
+    (nonneg : 0 ≤ ∑ i, πv i * incoming i) :
+    let m := ∑ i, πv i * incoming i
+    let out := fun i => πv i * (rate / (rate + m))
+    let w := m / (rate + m)
+    (∑ i, out i) + w = 1 ∧ w * rate = ∑ i, out i * incoming i := by
+  intro m out w
+  have h : 0 < rate + m := add_pos_of_pos_of_nonneg pos nonneg
+  dsimp only [out, w]
+  constructor
+  · rw [← sum_mul, normal, one_mul, ← add_div, div_self h.ne']
+  · simp_rw [mul_right_comm (πv _) (rate / (rate + m))]
+    rw [← sum_mul, div_mul_eq_mul_div, mul_div_assoc']
+
 end Temporal
 
 section MaximumEntropy
 
 variable {Ω : Type} [Fintype Ω]
+
+/-- One step of iterative proportional fitting sets every supported
+fibre to its prescribed mass. -/
+theorem ipf_margin {A : Type} [DecidableEq A] (q : Ω → ℝ)
+    (x : Ω → A) (target : A → ℝ) (a : A) (h : 0 < mass q x a) :
+    mass (fun w => q w * (target (x w) / mass q x (x w))) x a = target a := by
+  calc
+    _ = mass q x a * (target a / mass q x a) := by
+      unfold mass
+      rw [sum_mul]
+      refine sum_congr rfl fun w hw => ?_
+      dsimp only
+      rw [(mem_filter.mp hw).2]
+    _ = target a := by rw [mul_comm, div_mul_cancel₀ _ h.ne']
+
+/-- Two laws satisfying a marginal constraint agree on the added log
+moment after a positive rescaling of each fibre of that marginal. -/
+theorem ipf_log_moment {A : Type} [Fintype A] [DecidableEq A]
+    (p r q : Ω → ℝ) (x : Ω → A) (factor : A → ℝ)
+    (hq : ∀ w, 0 < q w) (hf : ∀ a, 0 < factor a)
+    (margin : mass p x = mass r x)
+    (same : ∑ w, p w * log (q w) = ∑ w, r w * log (q w)) :
+    ∑ w, p w * log (q w * factor (x w)) =
+      ∑ w, r w * log (q w * factor (x w)) := by
+  have split (w : Ω) : log (q w * factor (x w)) =
+      log (q w) + log (factor (x w)) := log_mul (hq w).ne' (hf (x w)).ne'
+  simp only [split, mul_add, sum_add_distrib, same]
+  have add := regroup p x (fun a => log (factor a))
+  rw [margin, regroup] at add
+  exact congrArg (_ + ·) add.symm
 
 /-- Cross-entropy against the model is unchanged when its log-density is a
 linear combination of features constrained to have the same expectation.
@@ -818,6 +1266,26 @@ theorem maxent_gap (p q : Ω → ℝ)
     · simp [← h]
     rw [log_div h.ne' (hs w h).ne', mul_sub]
   exact ⟨gap, sub_nonneg.mp (gap.symm ▸ kl_nonneg p q hp hq hs np nq)⟩
+
+/-- For nested maximum-entropy fits q and r, the gain from r to q
+equals the decrease in the remaining divergence from the observations.
+It is itself a nonnegative divergence. The moment assumptions follow
+from the prescribed marginals and the log-linear form of each fit. -/
+theorem connected_divergences (p q r : Ω → ℝ)
+    (hp : ∀ w, 0 ≤ p w) (hq : ∀ w, 0 ≤ q w) (hr : ∀ w, 0 ≤ r w)
+    (pq : ∀ w, 0 < p w → 0 < q w) (qr : ∀ w, 0 < q w → 0 < r w)
+    (np : ∑ w, p w = 1) (nq : ∑ w, q w = 1) (nr : ∑ w, r w = 1)
+    (a : ∑ w, p w * log (q w) = ∑ w, q w * log (q w))
+    (b : ∑ w, p w * log (r w) = ∑ w, r w * log (r w))
+    (c : ∑ w, q w * log (r w) = ∑ w, r w * log (r w)) :
+    (∑ w, p w * log (p w / r w)) - (∑ w, p w * log (p w / q w)) =
+      ∑ w, q w * log (q w / r w) ∧
+      0 ≤ ∑ w, q w * log (q w / r w) := by
+  have pr : ∀ w, 0 < p w → 0 < r w := fun w h => qr w (pq w h)
+  rw [← (maxent_gap p r hp hr pr np nr b).1,
+      ← (maxent_gap p q hp hq pq np nq a).1,
+      ← (maxent_gap q r hq hr qr nq nr c).1]
+  exact ⟨by ring, sub_nonneg.mpr (maxent_gap q r hq hr qr nq nr c).2⟩
 
 end MaximumEntropy
 
@@ -975,6 +1443,33 @@ theorem radius_events {ι : Type} (points : Finset ι) (d : ι → ℝ) (r : ℝ
     points.filter (fun i => c * d i ≤ c * r) = points.filter (fun i => d i ≤ r) := by
   simp [mul_lt_mul_iff_right₀ hc, mul_le_mul_iff_right₀ hc]
 
+/-- A sufficient error bound for the fast Euclidean count. If the two
+squared values have relative errors at most 3u, a gap beyond 8u times
+the squared threshold decides both strict and inclusive tests. The
+implementation evaluates the original norm inside that band. -/
+theorem squared_radius_filter {u s t x r : ℝ} (hu : 0 ≤ u) (small : 12*u ≤ 1)
+    (hx : 0 ≤ x) (hr : 0 ≤ r) (hs : |s-x^2| ≤ 3*u*x^2)
+    (ht : |t-r^2| ≤ 3*u*r^2) (apart : 8*u*t < |s-t|) :
+    (s < t ↔ x < r) ∧ (s < t ↔ x ≤ r) := by
+  obtain ⟨ls, us⟩ := abs_le.mp hs
+  obtain ⟨lt, ut⟩ := abs_le.mp ht
+  have lower : 3*r^2 ≤ 4*t := by
+    linarith [mul_le_mul_of_nonneg_right small (sq_nonneg r)]
+  have margin : 6*u*r^2 ≤ 8*u*t := by
+    linarith [mul_le_mul_of_nonneg_left lower hu]
+  have inside (h : s < t) : x < r := by
+    by_contra! hxr
+    rw [abs_of_neg (sub_neg.mpr h)] at apart
+    have order : r^2 ≤ x^2 := by nlinarith
+    linarith [mul_le_mul_of_nonneg_left order (show 0 ≤ 1 - 3*u by linarith)]
+  have outside (h : t ≤ s) : r < x := by
+    by_contra! hxr
+    rw [abs_of_nonneg (sub_nonneg.mpr h)] at apart
+    have order : x^2 ≤ r^2 := by nlinarith
+    linarith [mul_le_mul_of_nonneg_left order (show 0 ≤ 1 + 3*u by linarith)]
+  have closed (h : x ≤ r) : s < t := lt_of_not_ge fun st => h.not_gt (outside st)
+  exact ⟨⟨inside, fun h => closed h.le⟩, ⟨fun h => (inside h).le, closed⟩⟩
+
 /-- At fixed dimension, sample size, neighbor order and ball volume,
 a change of length units shifts each local entropy score by d log c. -/
 theorem knn_entropy_scale (a : ℝ) (d : ℕ) {c r : ℝ} (hc : 0 < c) (hr : 0 < r) :
@@ -1053,6 +1548,313 @@ theorem periodic_quadrature {ι : Type} [Fintype ι] (v : ι → ℝ) (next : ι
 
 end Corrections
 
+section FittedGaussian
+
+/-- A componentwise error bound for the variance of a linear combination.
+Adding an independent coordinate with zero coefficient adds no uncertainty. -/
+theorem gaussian_variance_error {ι : Type} [Fintype ι]
+    (e : ι → ι → ℝ) (s b : ι → ℝ) (u : ℝ)
+    (bound : ∀ i j, |e i j| ≤ u * s i * s j) :
+    |∑ i, ∑ j, b i * e i j * b j| ≤ u * (∑ i, |b i| * s i)^2 := by
+  calc
+    _ ≤ ∑ i, |∑ j, b i * e i j * b j| := abs_sum_le_sum_abs _ _
+    _ ≤ ∑ i, ∑ j, u * (|b i| * s i) * (|b j| * s j) := by
+      refine sum_le_sum fun i _ => (abs_sum_le_sum_abs _ _).trans ?_
+      refine sum_le_sum fun j _ => ?_
+      rw [abs_mul, abs_mul]
+      calc
+        _ ≤ |b i| * (u * s i * s j) * |b j| :=
+          mul_le_mul_of_nonneg_right
+            (mul_le_mul_of_nonneg_left (bound i j) (abs_nonneg _)) (abs_nonneg _)
+        _ = _ := by ring
+    _ = _ := by
+      simp only [← mul_sum, ← sum_mul]
+      ring
+
+/-- The quadratic form of an inverse column is the corresponding
+diagonal entry of the inverse. -/
+theorem gaussian_precision_variance {ι : Type} [Fintype ι] [DecidableEq ι]
+    (c : ι → ι → ℝ) (b : ι → ℝ) (k : ι)
+    (column : ∀ i, ∑ j, c i j * b j = if i = k then 1 else 0) :
+    (∑ i, ∑ j, b i * c i j * b j) = b k := by
+  simp only [mul_assoc, ← mul_sum, column]
+  simp
+
+/-- For a column of the precision matrix, strictly clearing the
+rounding bound certifies positive variance for the tested direction. -/
+theorem gaussian_variance_positive {ι : Type} [Fintype ι] [DecidableEq ι]
+    (c e : ι → ι → ℝ) (s b : ι → ℝ) (u : ℝ) (k : ι)
+    (column : ∀ i, ∑ j, c i j * b j = if i = k then 1 else 0)
+    (bound : ∀ i j, |e i j| ≤ u * s i * s j)
+    (resolved : u * (∑ i, |b i| * s i)^2 < b k) :
+    0 < ∑ i, ∑ j, b i * (c i j + e i j) * b j := by
+  have h := abs_lt.mp ((gaussian_variance_error e s b u bound).trans_lt resolved)
+  simp only [mul_add, add_mul, sum_add_distrib, gaussian_precision_variance c b k column]
+  linarith [h.1]
+
+open scoped Matrix in
+/-- If A embeds a basis into the support and L factors the covariance
+in that basis, the ratio of squared volumes is independent of L. Thus
+conditioning in the basis preserves the embedding's volume correction. -/
+theorem gaussian_support_volume {m n : Type} [Fintype m] [Fintype n] [DecidableEq n]
+    (A : Matrix m n ℝ) (L : Matrix n n ℝ) (hL : L.det ≠ 0) :
+    ((A * L)ᵀ * (A * L)).det / (L * Lᵀ).det = (Aᵀ * A).det := by
+  have gram : (A * L)ᵀ * (A * L) = Lᵀ * (Aᵀ * A) * L := by
+    rw [Matrix.transpose_mul]
+    simp only [Matrix.mul_assoc]
+  rw [gram, Matrix.det_mul, Matrix.det_mul, Matrix.det_mul, Matrix.det_transpose]
+  field_simp
+
+open scoped Matrix in
+/-- B contains centered, normalized observations in a retained basis.
+R is a change to innovations of determinant ±1. The squared volume
+can be computed from cross moments with those innovations alone. -/
+theorem gaussian_cross_volume {m n T : Type}
+    [Fintype m] [Fintype n] [Fintype T] [DecidableEq n]
+    (A : Matrix m n ℝ) (B : Matrix n T ℝ) (R : Matrix n n ℝ)
+    (hB : (B * Bᵀ).det ≠ 0) (hR : R.det ^ 2 = 1) :
+    let Q := (A * B) * (R * B)ᵀ
+    (Qᵀ * Q).det / (B * Bᵀ).det ^ 2 = (Aᵀ * A).det := by
+  intro Q
+  let L := (B * Bᵀ) * Rᵀ
+  have cross : Q = A * L := by
+    simp only [Q, L, Matrix.transpose_mul, Matrix.mul_assoc]
+  have volume : (L * Lᵀ).det = (B * Bᵀ).det ^ 2 := by
+    rw [Matrix.det_mul, Matrix.det_transpose, ← sq]
+    simp only [L, Matrix.det_mul, Matrix.det_transpose, mul_pow, hR, mul_one]
+  have nz : L.det ≠ 0 := by
+    rw [Matrix.det_mul, Matrix.det_transpose] at volume
+    exact left_ne_zero_of_mul (volume ▸ pow_ne_zero 2 hB)
+  rw [cross, ← volume]
+  exact gaussian_support_volume A L nz
+
+open scoped Matrix in
+/-- The Gaussian information ratio is unchanged if a marginal and its
+conditional law are both expressed in the same invertible coordinates. -/
+theorem gaussian_coordinate_ratio {n : Type} [Fintype n] [DecidableEq n]
+    (A C K : Matrix n n ℝ) (hA : A.det ≠ 0) :
+    (A * C * Aᵀ).det / (A * K * Aᵀ).det = C.det / K.det := by
+  simp only [Matrix.det_mul, Matrix.det_transpose]
+  rw [mul_div_mul_right _ _ hA, mul_div_mul_left _ _ hA]
+
+/-- In the fast check for an unresolved measurement, one pair of
+observations can rule out a small centered sum of squares. An arbitrary
+offset cancels in the difference. -/
+theorem measurement_distance_filter {T : Type} [Fintype T]
+    (d : T → ℝ) (offset : ℝ) (i j : T) :
+    (d i - d j)^2 ≤ 2 * ∑ t, (d t - offset)^2 := by
+  classical
+  by_cases h : i = j
+  · simp only [h, sub_self, zero_pow (by decide : 2 ≠ 0)]
+    exact mul_nonneg (by norm_num) (sum_nonneg fun _ _ => sq_nonneg _)
+  have pair : ∑ t ∈ ({i, j} : Finset T), (d t - offset)^2 ≤
+      ∑ t, (d t - offset)^2 :=
+    sum_le_sum_of_subset_of_nonneg (subset_univ _) fun t _ _ => sq_nonneg _
+  rw [sum_pair h] at pair
+  nlinarith [sq_nonneg (d i + d j - 2 * offset)]
+
+/-- Removing the projection on a centered row gives an orthogonal
+innovation and an additive decomposition of the sum of squares. -/
+theorem gaussian_residual {T : Type} [Fintype T] (x p : T → ℝ)
+    (hp : (∑ i, p i ^ 2) ≠ 0) :
+    let b := (∑ i, p i * x i) / ∑ i, p i ^ 2
+    (∑ i, p i * (x i - b * p i)) = 0 ∧
+    (∑ i, x i ^ 2) = b ^ 2 * (∑ i, p i ^ 2) + ∑ i, (x i - b * p i) ^ 2 := by
+  intro b
+  have orth : (∑ i, p i * (x i - b * p i)) = 0 := by
+    simp only [mul_sub, sum_sub_distrib]
+    rw [show (∑ i, p i * (b * p i)) = b * ∑ i, p i ^ 2 by
+      rw [mul_sum]
+      exact sum_congr rfl fun i _ => by ring]
+    exact sub_eq_zero.mpr (div_mul_cancel₀ _ hp).symm
+  refine ⟨orth, ?_⟩
+  conv_rhs => rw [← add_zero (_ + _), ← mul_zero (2 * b), ← orth]
+  simp only [mul_sum, ← sum_add_distrib]
+  exact sum_congr rfl fun i _ => by ring
+
+/-- Among all multiples of the same centered channel, the regression
+slope uniquely minimizes the reconstruction error. The excess loss
+is explicit, even for arbitrarily close competing slopes. -/
+theorem gaussian_projection_loss {T : Type} [Fintype T] (x p : T → ℝ)
+    (hp : 0 < ∑ i, p i ^ 2) (c : ℝ) :
+    let b := (∑ i, p i * x i) / ∑ i, p i ^ 2
+    let loss := fun a : ℝ => ∑ i, (x i - a * p i) ^ 2
+    loss c = loss b + (c - b)^2 * (∑ i, p i^2) ∧
+      (c ≠ b → loss b < loss c) := by
+  intro b loss
+  have orth : (∑ i, p i * (x i - b * p i)) = 0 :=
+    (gaussian_residual x p hp.ne').1
+  have gap : loss c = loss b + (c - b)^2 * (∑ i, p i^2) := by
+    conv_rhs => rw [← add_zero (_ + _), ← mul_zero (2 * (b - c)), ← orth]
+    simp only [loss, mul_sum, ← sum_add_distrib]
+    exact sum_congr rfl fun i _ => by ring
+  refine ⟨gap, fun h => ?_⟩
+  rw [gap]
+  exact lt_add_of_pos_right _ (mul_pos (sq_pos_of_ne_zero (sub_ne_zero.mpr h)) hp)
+
+/-- If distinct fits tie on squared error, their pointwise mean has
+no larger error. This also applies when more than two fits tie. -/
+theorem gaussian_projection_average {T S : Type} [Fintype T] [Fintype S] [Nonempty S]
+    (x : T → ℝ) (fit : S → T → ℝ) (L : ℝ)
+    (htie : ∀ j, ∑ i, (x i - fit j i) ^ 2 = L) :
+    let m := fun i => (∑ j, fit j i) / Fintype.card S
+    ∑ i, (x i - m i) ^ 2 ≤ L := by
+  intro m
+  have hn : (0 : ℝ) < Fintype.card S := Nat.cast_pos.mpr Fintype.card_pos
+  have center : ∀ i, ∑ j, (fit j i - m i) = 0 := by
+    intro i
+    rw [sum_sub_distrib, sum_const, card_univ, nsmul_eq_mul]
+    exact sub_eq_zero.mpr (mul_div_cancel₀ _ hn.ne').symm
+  have bound : ∀ i, ∑ _j : S, (x i - m i)^2 ≤ ∑ j, (x i - fit j i)^2 := by
+    intro i
+    calc
+      _ = ∑ j, ((x i - m i)^2 - 2 * (x i - m i) * (fit j i - m i)) := by
+        rw [sum_sub_distrib, ← mul_sum, center, mul_zero, sub_zero]
+      _ ≤ _ := sum_le_sum fun j _ => by nlinarith [sq_nonneg (fit j i - m i)]
+  have total := sum_le_sum (s := (univ : Finset T)) fun i _ => bound i
+  rw [sum_comm, sum_comm (f := fun i j => (x i - fit j i)^2)] at total
+  simp only [htie, sum_const, card_univ, nsmul_eq_mul] at total
+  exact le_of_mul_le_mul_left total hn
+
+open scoped Matrix in
+/-- A projection and its residual preserve each within-source Gram block. -/
+theorem gaussian_projection_gram {m n : Type} [Fintype n]
+    (A : Matrix m n ℝ) (P : Matrix n n ℝ) (hs : Pᵀ = P) (hp : P * P = P) :
+    (A * P) * (A * P)ᵀ + (A - A * P) * (A - A * P)ᵀ = A * Aᵀ := by
+  rw [Matrix.transpose_sub, Matrix.sub_mul, Matrix.mul_sub, Matrix.mul_sub,
+    Matrix.transpose_mul, hs]
+  simp only [← Matrix.mul_assoc, Matrix.mul_assoc A P P, hp]
+  abel
+
+open scoped Matrix in
+/-- In the conditional product, the two residuals occupy disjoint columns.
+Each source keeps its Gram matrix and only the target projections
+contribute to the cross block. -/
+theorem gaussian_product_blocks {m k n : Type} [Fintype n]
+    (A : Matrix m n ℝ) (B : Matrix k n ℝ) (P : Matrix n n ℝ)
+    (hs : Pᵀ = P) (hp : P * P = P) :
+    let U := Matrix.fromCols (A * P) (Matrix.fromCols (A - A * P) (0 : Matrix m n ℝ))
+    let V := Matrix.fromCols (B * P) (Matrix.fromCols (0 : Matrix k n ℝ) (B - B * P))
+    U * Uᵀ = A * Aᵀ ∧ V * Vᵀ = B * Bᵀ ∧ U * Vᵀ = A * P * Bᵀ := by
+  intro U V
+  simp only [U, V, Matrix.transpose_fromCols, Matrix.fromCols_mul_fromRows,
+    Matrix.transpose_zero, Matrix.mul_zero, Matrix.zero_mul, add_zero, zero_add]
+  refine ⟨gaussian_projection_gram A P hs hp, gaussian_projection_gram B P hs hp, ?_⟩
+  rw [Matrix.transpose_mul, hs, ← Matrix.mul_assoc, Matrix.mul_assoc A P P, hp]
+
+/-- Integer-grid cross products can be centered before any rounding
+or division. This preserves a zero covariance of the observed sample. -/
+theorem centered_product {T : Type} [Fintype T] (x y : T → ℝ) (a b : ℝ)
+    (hx : ∑ i, x i = Fintype.card T * a) (hy : ∑ i, y i = Fintype.card T * b) :
+    Fintype.card T * ∑ i, (x i - a)*(y i - b) =
+      Fintype.card T * (∑ i, x i*y i) - (∑ i, x i)*(∑ i, y i) := by
+  simp only [sub_mul, mul_sub, sum_sub_distrib, ← sum_mul, ← mul_sum, sum_const,
+    card_univ, nsmul_eq_mul, hx, hy]
+  ring
+
+variable {Ω ι : Type} [Fintype Ω] [Fintype ι] [DecidableEq ι]
+
+/-- In standardized posterior coordinates, each row of the whitening
+map for the other fit has a directly computable mean squared norm.
+Only the measured first and second moments of the data are required. -/
+theorem gaussian_second_moment (p : Ω → ℝ) (z : ι → Ω → ℝ)
+    (total : ∑ w, p w = 1) (center : ∀ i, ∑ w, p w * z i w = 0)
+    (white : ∀ i j, ∑ w, p w * z i w * z j w = if i = j then 1 else 0)
+    (b : ι → ℝ) (d : ℝ) :
+    (∑ w, p w * (d + ∑ i, b i * z i w)^2) = d^2 + ∑ i, (b i)^2 := by
+  let f := fun w => d + ∑ i, b i * z i w
+  have linear (q : Ω → ℝ) :
+      (∑ w, q w * f w) = (∑ w, q w) * d + ∑ i, b i * ∑ w, q w * z i w := by
+    simp only [f, mul_add, sum_add_distrib, mul_sum, sum_mul]
+    congr 1
+    rw [sum_comm]
+    exact sum_congr rfl fun i _ => sum_congr rfl fun w _ => by ring
+  have mean : (∑ w, p w * f w) = d := by
+    simp [linear, total, center]
+  have cross (i : ι) : (∑ w, p w * f w * z i w) = b i := by
+    calc
+      _ = ∑ w, (p w * z i w) * f w := sum_congr rfl fun w _ => by ring
+      _ = b i := by
+        rw [linear (fun w => p w * z i w)]
+        simp [white, center]
+  calc
+    _ = ∑ w, (p w * f w) * f w := sum_congr rfl fun w _ => by dsimp [f]; ring
+    _ = _ := by
+      rw [linear (fun w => p w * f w)]
+      simp only [mean, cross, sq]
+
+/-- The mean log-density ratio on the fitted posterior observations
+equals the analytic Gaussian KL expression. Here B and d are the
+linear map and offset from posterior to prior standardized coordinates.
+The same calculation applies within each discrete class of a mixture. -/
+theorem gaussian_fitted_kl (p : Ω → ℝ) (z : ι → Ω → ℝ)
+    (total : ∑ w, p w = 1) (center : ∀ i, ∑ w, p w * z i w = 0)
+    (white : ∀ i j, ∑ w, p w * z i w * z j w = if i = j then 1 else 0)
+    (B : ι → ι → ℝ) (d : ι → ℝ) (logRatio : ℝ) :
+    let y := fun i w => d i + ∑ j, B i j * z j w
+    (∑ w, p w * (logRatio + (∑ i, ((y i w)^2 - (z i w)^2)) / 2)) =
+      logRatio + (∑ i, ((d i)^2 + (∑ j, (B i j)^2) - 1)) / 2 := by
+  intro y
+  have square (i : ι) : ∑ w, p w * (z i w)^2 = 1 := by
+    simp only [sq, ← mul_assoc, white, ↓reduceIte]
+  simp only [mul_add, sum_add_distrib, ← sum_mul, total, one_mul, div_eq_mul_inv,
+    ← mul_assoc, mul_sum]
+  rw [sum_comm]
+  congr 2
+  refine sum_congr rfl fun i _ => ?_
+  simp only [mul_sub, sum_sub_distrib, square, y, gaussian_second_moment p z total center white]
+
+/-- A Gaussian score is a quadratic plus a log volume. Forming the
+quotient before taking logs keeps the same difference in exact arithmetic. -/
+theorem gaussian_score_gap {u v : ℝ} (hu : 0 < u) (hv : 0 < v) (a b : ℝ) :
+    (a + log u)/2 - (b + log v)/2 = (a-b + log (u/v))/2 := by
+  rw [log_div hu.ne' hv.ne']
+  ring
+
+end FittedGaussian
+
+/-- Given a unit-norm row of the transform from joint to marginal
+standardized innovations, the small off-diagonal energy specifies both
+the log determinant contribution and the change in the diagonal. -/
+theorem gaussian_innovation {d r₂ : ℝ} (hd : 0 < d) (norm : d^2 + r₂ = 1)
+    (z off : ℝ) :
+    let change := off - r₂ / (d + 1) * z
+    (-log d) = -log (1 - r₂) / 2 ∧
+    ((d*z + off)^2 - z^2) / 2 = change * (z + change/2) := by
+  have diag : r₂ / (d+1) = 1-d := by
+    apply (div_eq_iff (by linarith : d + 1 ≠ 0)).mpr
+    linarith
+  dsimp only
+  constructor
+  · rw [show 1 - r₂ = d^2 by linarith, Real.log_pow]
+    norm_num
+    ring
+  · rw [diag]
+    ring
+
+/-- For a scalar target and an independent conditional completion,
+factoring out the weaker source's unexplained variance avoids
+subtracting a product of two near-unit explained fractions from one. -/
+theorem gaussian_completion {a : ℝ} (ha : 0 ≤ a) (b : ℝ) :
+    let u := exp (-2*a)
+    let v := exp (-2*b)
+    (-log (1 - (1-u)*(1-v))) / 2 =
+      a - log (1 + (1-u)*exp (2*(a-b))) / 2 := by
+  intro u v
+  have hu : 0 < u := exp_pos _
+  have le : u ≤ 1 := Real.exp_le_one_iff.mpr (by linarith)
+  have pos : 0 < 1 + (1-u)*exp (2*(a-b)) :=
+    add_pos_of_pos_of_nonneg zero_lt_one (mul_nonneg (sub_nonneg.mpr le) (exp_pos _).le)
+  have product : v = u * exp (2*(a-b)) := by
+    dsimp [v,u]
+    rw [← Real.exp_add]
+    congr 1
+    ring
+  rw [product, show 1 - (1-u)*(1-u*exp (2*(a-b))) =
+      u * (1+(1-u)*exp (2*(a-b))) by ring, Real.log_mul hu.ne' pos.ne',
+      show log u = -2*a from Real.log_exp _]
+  ring
+
 /-- In Kay and Ince, Example 4, both source-target correlations have
 absolute value 7/10. The common Gaussian MI in bits rounds to 0.4857.
 The error certificate uses the log series at 1.02 and bounds on log 2. -/
@@ -1071,6 +1873,36 @@ theorem kay_ince_mmi :
   constructor <;> linarith [(abs_le.mp series).1, (abs_le.mp series).2,
     Real.log_two_gt_d9, Real.log_two_lt_d9]
 
+/-- Rationalizing the Hellinger difference preserves every squared term,
+including cells on the boundary of the probability simplex. -/
+theorem hellinger_cell {x y : ℝ} (hx : 0 ≤ x) (hy : 0 ≤ y) :
+    (x - y) / (√x + √y) = √x - √y := by
+  by_cases eq : x = y
+  · simp [eq]
+  have nonzero : √x + √y ≠ 0 := by
+    intro zero
+    have left : √x = 0 := by linarith [sqrt_nonneg x, sqrt_nonneg y]
+    have right : √y = 0 := by linarith
+    exact eq (by rw [← sq_sqrt hx, ← sq_sqrt hy, left, right])
+  apply (div_eq_iff nonzero).mpr
+  rw [mul_comm (√x - √y), ← sq_sub_sq, sq_sqrt hx, sq_sqrt hy]
+
+/-- Fitting on normalized time and undoing the scale preserves the decay
+curve and multiplies the transient area by both unit scales. -/
+theorem decay_scale (a b t : ℝ) {c scale : ℝ} (hc : 0 < c) (hs : 0 < scale)
+    (amplitude : ℝ) :
+    amplitude * (a + b * exp (-c * (t / scale))) =
+      amplitude * a + amplitude * b * exp (-(c / scale) * t) ∧
+    amplitude * b / (c / scale) = amplitude * scale * (b / c) := by
+  have rate : 0 < c / scale := div_pos hc hs
+  constructor
+  · rw [mul_add, mul_assoc amplitude b]
+    have h : -c * (t / scale) = -(c / scale) * t := by ring
+    rw [h]
+  · apply (div_eq_iff rate.ne').mpr
+    rw [mul_assoc, div_mul_div_comm, mul_comm c scale, mul_div_mul_right _ _ hc.ne',
+      mul_assoc, mul_div_cancel₀ _ hs.ne']
+
 /-- The finite geometric sum includes the final lag, also for a single point. -/
 theorem finite_impact (b c : ℝ) (hc : 0 < c) (last : ℕ) :
     (∑ t ∈ range (last + 1), b * exp (-c * t)) =
@@ -1086,6 +1918,31 @@ theorem impact_sum (b c : ℝ) (hc : 0 < c) :
   have h := hasSum_geometric_of_lt_one (exp_pos (-c)).le
     (exp_lt_one_iff.mpr (neg_lt_zero.mpr hc))
   simpa only [div_eq_mul_inv, ← exp_nat_mul, mul_comm (-c)] using h.mul_left b
+
+/-- The two-mode decay has a second-order recurrence on uniform grids.
+Differences remove the constant floor without changing either root. -/
+theorem decay_recurrence (w b d r s : ℝ) (k : ℕ) :
+    let f := fun j : ℕ => b * r ^ j + d * s ^ j
+    f (k+2) = (r+s) * f (k+1) - r*s * f k ∧
+    (w + f k) - (w + f (k+1)) = b*(1-r)*r^k + d*(1-s)*s^k := by
+  dsimp
+  simp only [pow_succ]
+  constructor <;> ring
+
+/-- The determinant and gap formulas avoid subtracting the squares
+of two nearly equal root estimates in the two-mode candidate. -/
+theorem decay_roots (b d r s : ℝ) :
+    let u := b + d
+    let v := b*r + d*s
+    let w := b*r^2 + d*s^2
+    let z := b*r^3 + d*s^3
+    u*w - v^2 = b*d*(r-s)^2 ∧
+    u*z - v*w = (r+s)*(u*w - v^2) ∧
+    u^2*(r-s)^2 = ((r+s)*u - 2*v)^2 + 4*(u*w - v^2) := by
+  dsimp
+  constructor
+  · ring
+  constructor <;> ring
 
 end
 end Nthwise

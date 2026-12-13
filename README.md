@@ -152,70 +152,29 @@ Local builds take the package version from `Cargo.toml`. When publishing a tagge
 
 ## References and citation
 
-If you publish results computed with nthwise, please cite the version you used and the original papers describing the measures.
+If you publish results computed with nthwise, please cite the version you used and the [original papers for the measures](MEASURE_AUDIT.md).
 
 Zenodo has reserved the DOI below for 0.3.1. It will resolve once the archive is public.
 
-> van Elteren, Casper (2026). *nthwise: High-Speed Multivariate Information Theory in Rust and Python* (version 0.3.1). Zenodo. `10.5281/zenodo.25145877`
+```bibtex
+@software{nthwise-0.3.1,
+  author = {van Elteren, Casper},
+  title = {{nthwise: High-Speed Multivariate Information Theory in Rust and Python}},
+  version = {0.3.1},
+  year = {2026},
+  publisher = {Zenodo},
+  doi = {10.5281/zenodo.25145877},
+  url = {https://doi.org/10.5281/zenodo.25145877}
+}
+```
 
-The [citation file](CITATION.cff) contains the metadata. Starting with 0.3.1, the Python helper returns a citation for the installed version and works offline.
+From 0.3.1 onward, `nthwise.cite()` returns the [software citation](CITATION.cff) for your installed version offline.
 
 ```python
 import nthwise
 
 print(nthwise.cite())        # BibTeX
 print(nthwise.cite("text"))  # Plain text
-```
-
-The [project paper](paper/paper.md) describes the library and its original benchmarks.
-
-`nthwise` implements methods from the papers below and follows API patterns from [`syntropy`](https://github.com/thosvarley/syntropy) and [`dit`](https://github.com/dit/dit).
-
-```bibtex
-@article{vanelteren2022dynamic,
-  author = {van Elteren, Casper and Quax, Rick and Sloot, Peter M. A.},
-  title = {Dynamic importance of network nodes is poorly predicted by static structural features},
-  journal = {Physica A: Statistical Mechanics and its Applications},
-  volume = {593},
-  pages = {126889},
-  year = {2022},
-  doi = {10.1016/j.physa.2022.126889},
-}
-
-@article{vanelteren2024cascades,
-  author = {van Elteren, Casper and Quax, Rick and Sloot, Peter M. A.},
-  title = {Cascades Towards Noise-Induced Transitions on Networks Revealed Using Information Flows},
-  journal = {Entropy},
-  volume = {26},
-  number = {12},
-  pages = {1050},
-  year = {2024},
-  doi = {10.3390/e26121050},
-}
-
-@article{hourican2026epid,
-  author = {Hourican, Cillian and Dignum, Eric and Quax, Rick and Roy, Debraj},
-  title = {Scalable partial information decomposition for symptom networks via supervised embeddings},
-  journal = {arXiv preprint arXiv:2609.13203},
-  year = {2026},
-}
-
-@article{james2018dit,
-  author = {James, Ryan G. and Ellison, Christopher J. and Crutchfield, James P.},
-  title = {dit: a Python package for discrete information theory},
-  journal = {Journal of Open Source Software},
-  volume = {3},
-  number = {25},
-  pages = {738},
-  year = {2018},
-  doi = {10.21105/joss.00738},
-}
-
-@software{varley_syntropy,
-  author = {Varley, Thomas F.},
-  title = {Syntropy: Multivariate Information Theory for Python},
-  url = {https://github.com/thosvarley/syntropy},
-}
 ```
 
 ## License

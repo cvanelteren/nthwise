@@ -35,6 +35,8 @@ jobs:
         env:
           ASTRO_TELEMETRY_DISABLED: "1"
         run: npm --prefix docs run build
+      - name: Test the built benchmark views in Chrome
+        run: npm --prefix docs run test:benchmarks
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

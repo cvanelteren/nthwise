@@ -495,6 +495,16 @@ h2 {
   width: 100%;
   min-height: 280px;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .d3-stage .speed-bar.entering {
+    transform-box: fill-box;
+    animation: grow-speed-bar 280ms ease-out;
+  }
+}
+@keyframes grow-speed-bar {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
 .d3-stage .task-label {
   white-space: nowrap;
   line-height: 24px;

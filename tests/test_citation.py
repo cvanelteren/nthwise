@@ -16,6 +16,7 @@ def test_archived_citation(monkeypatch, capsys):
     author = record["creators"][0]
     bib = nthwise.cite()
     assert bib == nthwise.cite("bibtex")
+    assert f"```bibtex\n{bib}\n```" in (ROOT / "README.md").read_text()
     assert bib.startswith("@software{nthwise-0.3.1,\n")
     assert f"author = {{{author['name']}}}" in bib
     assert f"title = {{{{{record['title']}}}}}" in bib
@@ -39,7 +40,6 @@ def test_citation_metadata():
     assert f"license: {record['license']}" in cff
     assert f"doi: {DOI}" in cff
     assert 'version: "0.3.1"' in cff
-    assert DOI in (ROOT / "README.md").read_text()
 
 
 @pytest.mark.parametrize("format", ["bibtex", "text"])

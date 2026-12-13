@@ -1,6 +1,6 @@
 name = "nthwise"
 version = "0.1.0"
-defaultTargets = ["Information", "TemplateCounts"]
+defaultTargets = ["Information", "TemplateCounts", "IdealLattice"]
 leanOptions = { warningAsError = true }
 
 [[require]]
@@ -13,3 +13,6 @@ name = "Information"
 
 [[lean_lib]]
 name = "TemplateCounts"
+
+[[lean_lib]]
+name = "IdealLattice"

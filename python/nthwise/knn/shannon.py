@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from .utils import _f64_2d
 
 
@@ -42,11 +43,11 @@ def differential_entropy(
     """
     return _core.knn.differential_entropy(
         _f64_2d(data),
-        int(k),
+        k,
         list(idxs) if idxs is not None else None,
         float(p),
         float(noise_level),
-        int(seed),
+        seed,
     )
 
 
@@ -81,7 +82,7 @@ def conditional_entropy(
         Mean conditional differential entropy in nats across all samples.
     """
     return _core.knn.conditional_entropy(
-        list(idxs_x), list(idxs_y), int(k), _f64_2d(data), float(p)
+        list(idxs_x), list(idxs_y), k, _f64_2d(data), float(p)
     )
 
 
@@ -94,6 +95,10 @@ def mutual_information(
     p: float = np.inf,
 ) -> tuple[NDArray[np.floating], float]:
     """Estimate mutual information in nats on data of shape (d, n_samples) with KSG.
+
+    If the k-th joint neighbor is at distance zero, the continuous
+    density estimate is undefined and this function raises ``ValueError``.
+    Check repeated observations and the measurement resolution.
 
     Parameters
     ----------
@@ -119,7 +124,7 @@ def mutual_information(
         Mean mutual information between ``X`` and ``Y`` in nats.
     """
     return _core.knn.mutual_information(
-        list(idxs_x), list(idxs_y), int(k), _f64_2d(data), int(algorithm), float(p)
+        list(idxs_x), list(idxs_y), k, _f64_2d(data), algorithm, float(p)
     )
 
 
@@ -154,7 +159,7 @@ def mutual_information_1(
         Mean mutual information between ``X`` and ``Y`` in nats.
     """
     return _core.knn.mutual_information(
-        list(idxs_x), list(idxs_y), int(k), _f64_2d(data), 1, float(p)
+        list(idxs_x), list(idxs_y), k, _f64_2d(data), 1, float(p)
     )
 
 
@@ -189,7 +194,7 @@ def mutual_information_2(
         Mean mutual information between ``X`` and ``Y`` in nats.
     """
     return _core.knn.mutual_information(
-        list(idxs_x), list(idxs_y), int(k), _f64_2d(data), 2, float(p)
+        list(idxs_x), list(idxs_y), k, _f64_2d(data), 2, float(p)
     )
 
 
@@ -227,7 +232,7 @@ def conditional_mutual_information(
         Mean conditional mutual information in nats across all samples.
     """
     return _core.knn.conditional_mutual_information(
-        list(idxs_x), list(idxs_y), list(idxs_z), int(k), _f64_2d(data), float(p)
+        list(idxs_x), list(idxs_y), list(idxs_z), k, _f64_2d(data), float(p)
     )
 
 
@@ -261,7 +266,4 @@ def kullback_leibler_divergence(
     """
     p_arr = _f64_2d(posterior_data)
     q_arr = _f64_2d(prior_data)
-    assert p_arr.shape[0] == q_arr.shape[0], (
-        "The data must have the same number of dimensions."
-    )
-    return _core.knn.kullback_leibler_divergence(p_arr, q_arr, int(k), float(p))
+    return _core.knn.kullback_leibler_divergence(p_arr, q_arr, k, float(p))

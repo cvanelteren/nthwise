@@ -1,15 +1,22 @@
+pub(crate) mod empirical;
+mod measurements;
+mod quadratic;
+#[cfg(feature = "python")]
+pub(crate) use quadratic::extended_sources;
+
+use crate::core_math::CompensatedSum;
 use crate::core_math::{
-    binom, cholesky_lower, combinations, cov_matrix, invert_lower_triangular,
-    invert_matrix, multivariate_normal_logpdf, norm_ppf, powerset_nonempty, rankdata_average,
-    slogdet, submatrix, submatrix_rect, subrows,
-    LN_TWO_PI_E, TWO_PI,
+    LN_TWO_PI_E, TWO_PI, combinations, cov_matrix, covariance_cholesky, invert_matrix,
+    logpdf_in_units, norm_ppf, powerset_nonempty, rankdata_average, row_center, submatrix, subrows,
+    tse_subsets,
 };
 use crate::discrete::IDepResult;
 use crate::lattices::{
-    build_product_lattice, build_single_lattice, mobius_inversion_scalar, mobius_inversion_vec,
-    Atom, ProductAtom,
+    Atom, HminSource, Lattice, LocalAtoms, ProductAtom, atom_row, build_product_lattice,
+    build_single_lattice, hmin_atoms, mobius_inversion_scalar, ratio_ipm,
 };
-use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2};
+use crate::spectra::Scores;
+use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, CowArray, Ix2};
 use num_complex::Complex64;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
@@ -24,11 +31,32 @@ use rustfft::FftPlanner;
 
 pub fn covariance_to_correlation(cov: &ArrayView2<f64>) -> Array2<f64> {
     let n = cov.nrows();
-    let inv_std: Vec<f64> = (0..n).map(|i| 1.0 / cov[[i, i]].sqrt()).collect();
+    let std: Vec<_> = cov.diag().iter().map(|v| v.sqrt()).collect();
     let mut corr = Array2::<f64>::zeros((n, n));
     for i in 0..n {
         for j in 0..n {
-            corr[[i, j]] = cov[[i, j]] * inv_std[i] * inv_std[j];
+            let (a, b) = (std[i], std[j]);
+            corr[[i, j]] = if !(a > 0.0 && b > 0.0) {
+                f64::NAN
+            } else if cov[[i, i]] == cov[[j, j]] && cov[[i, i]] > 0.0 {
+                cov[[i, j]] / cov[[i, i]]
+            } else {
+                // For a valid covariance the first quotient is bounded by
+                // the other standard deviation. Divide by the smaller first.
+                let r = (cov[[i, j]] / a.min(b)) / a.max(b);
+                if (r.abs() - 1.0).abs() <= 4.0 * f64::EPSILON {
+                    // sqrt(x)*sqrt(y) can put an exact rank-one pair on
+                    // either side of one. Test xy=z² exactly.
+                    let z = cov[[i, j]].abs();
+                    if crate::core_math::same_product(cov[[i, i]], cov[[j, j]], z, z) {
+                        r.signum()
+                    } else {
+                        r
+                    }
+                } else {
+                    r
+                }
+            };
         }
     }
     corr
@@ -43,7 +71,11 @@ pub fn correlation_to_mutual_information(cov: &ArrayView2<f64>) -> Array2<f64> {
                 mi[[i, j]] = f64::NAN;
             } else {
                 let r = cov[[i, j]];
-                mi[[i, j]] = -(-r * r).ln_1p() / 2.0;
+                mi[[i, j]] = if r.abs() > 0.5 {
+                    -0.5 * (-r).mul_add(r, 1.0).ln()
+                } else {
+                    -0.5 * (-r * r).ln_1p()
+                };
             }
         }
     }
@@ -58,8 +90,11 @@ pub fn copula_transform(x: &ArrayView2<f64>) -> (Array2<f64>, Array2<f64>) {
         let row: Vec<f64> = (0..n_samples).map(|t| x[[i, t]]).collect();
         let ranks = rankdata_average(&row);
         for t in 0..n_samples {
-            let u = (ranks[t] - 0.5) / nf;
-            z[[i, t]] = norm_ppf(u);
+            // Opposite ranks have exactly opposite normal scores. Round
+            // their common lower-tail probability only once, even for ties.
+            let rank = ranks[t] - 0.5;
+            let lower = norm_ppf(rank.min(nf - rank) / nf);
+            z[[i, t]] = if rank > nf / 2.0 { -lower } else { lower };
         }
     }
     let cov_z = cov_matrix(&z.view(), 1.0);
@@ -69,7 +104,18 @@ pub fn copula_transform(x: &ArrayView2<f64>) -> (Array2<f64>, Array2<f64>) {
 
 pub fn resolve_cov(cov: Option<&ArrayView2<f64>>, data: &ArrayView2<f64>) -> Result<Array2<f64>, String> {
     match cov {
-        None => Ok(cov_matrix(data, 0.0)),
+        None => {
+            if data.ncols() == 0 || !data.iter().all(|v| v.is_finite()) {
+                return Err("Covariance requires a nonempty sample of finite observations".into());
+            }
+            let c = cov_matrix(data, 0.0);
+            for (row, &v) in data.rows().into_iter().zip(c.diag()) {
+                if !v.is_finite() || (v == 0.0 && row.iter().any(|&x| x != row[0])) {
+                    return Err("A sample variance cannot be represented in these units".into());
+                }
+            }
+            Ok(c)
+        }
         Some(c) => {
             if c.nrows() != data.nrows() || c.ncols() != data.nrows() {
                 return Err(
@@ -78,6 +124,141 @@ pub fn resolve_cov(cov: Option<&ArrayView2<f64>>, data: &ArrayView2<f64>) -> Res
             }
             Ok(c.to_owned())
         }
+    }
+}
+
+// A fitted law may have perfectly finite log densities even when its
+// covariance would overflow in the original units. Borrow ordinary data
+// and supplied covariances. Own only estimates or rescaled observations.
+struct LocalGaussian<'a> {
+    fitted: bool,
+    data: CowArray<'a, f64, Ix2>,
+    cov: CowArray<'a, f64, Ix2>,
+    units: Option<Vec<f64>>,
+}
+
+impl<'a> LocalGaussian<'a> {
+    fn new(data: &ArrayView2<'a, f64>, cov: Option<&ArrayView2<'a, f64>>) -> Result<Self, String> {
+        if data.ncols() == 0 {
+            return Err("Gaussian estimates need at least one observation".into());
+        }
+        if let Some(c) = cov {
+            if c.dim() != (data.nrows(), data.nrows()) {
+                return Err(
+                    "The data and given covariance matrix must have the same dimensionality".into(),
+                );
+            }
+            return Ok(Self {
+                fitted: false,
+                data: (*data).into(),
+                cov: (*c).into(),
+                units: None,
+            });
+        }
+        let units = crate::core_math::covariance_units(data);
+        let x: CowArray<'_, f64, Ix2> = match &units {
+            None => (*data).into(),
+            Some(u) => crate::core_math::in_units(data, u).into(),
+        };
+        let c = crate::core_math::scaled_cov_matrix(&x.view(), 0.0);
+        Ok(Self {
+            fitted: true,
+            data: x,
+            cov: c.into(),
+            units,
+        })
+    }
+
+    fn project(&self, ids: &[usize]) -> Result<Self, String> {
+        crate::core_math::check_indices(self.data.nrows(), &[ids])?;
+        Ok(Self {
+            fitted: self.fitted,
+            data: subrows(&self.data.view(), ids).into(),
+            cov: submatrix(&self.cov.view(), ids).into(),
+            units: self
+                .units
+                .as_ref()
+                .map(|u| ids.iter().map(|&i| u[i]).collect()),
+        })
+    }
+
+    fn log_units(&self, ids: &[usize]) -> f64 {
+        self.units
+            .as_ref()
+            .map_or(0.0, |u| ids.iter().map(|&i| u[i].ln()).sum())
+    }
+
+    fn conditional_surprisal(
+        &self,
+        selected: &[usize],
+        given: &[usize],
+    ) -> Result<Array2<f64>, String> {
+        conditional_scores(self, selected, given)
+    }
+
+    // PED/GID require a density on the full selected space.
+    fn surprisal_parts(&self, ids: &[usize]) -> Result<Scores, String> {
+        let c = submatrix(&self.cov.view(), ids);
+        if let Some(h) = self.precise_scores(ids, &[], &c)? {
+            return Ok(h);
+        }
+        let mut x = subrows(&self.data.view(), ids);
+        for mut row in x.rows_mut() {
+            let (origin, shift) = row_center(row.view());
+            row.mapv_inplace(|v| (v - origin) - shift);
+        }
+        let l = covariance_cholesky(&c.view())?;
+        let mut h = crate::core_math::cholesky_logpdf_parts(
+            &x.view(),
+            &vec![0.0; ids.len()],
+            &c.view(),
+            &l,
+        );
+        let shift = self.log_units(ids);
+        for v in &mut h {
+            *v = -*v;
+            *v += shift;
+        }
+        Ok(h)
+    }
+
+    fn surprisal(&self, ids: &[usize]) -> Result<Array2<f64>, String> {
+        let c = submatrix(&self.cov.view(), ids);
+        if let Some(h) = self.precise_scores(ids, &[], &c)? {
+            return Ok(crate::spectra::row(h));
+        }
+        let mut x = subrows(&self.data.view(), ids);
+        if x.iter().any(|v| !v.is_finite()) {
+            return Err("Gaussian observations must be finite".into());
+        }
+        for mut row in x.rows_mut() {
+            let (origin, shift) = row_center(row.view());
+            row.mapv_inplace(|v| (v - origin) - shift);
+        }
+        if !ids.is_empty() && c.iter().all(|&v| v == 0.0) {
+            return Ok(Array2::from_shape_fn((1, x.ncols()), |(_, t)| {
+                if x.column(t).iter().all(|&v| v == 0.0) {
+                    f64::NEG_INFINITY
+                } else {
+                    f64::INFINITY
+                }
+            }));
+        }
+        let units = self
+            .units
+            .as_ref()
+            .map(|u| ids.iter().map(|&i| u[i]).collect::<Vec<_>>());
+        let mut logp = logpdf_in_units(
+            &x.view(),
+            &vec![0.0; ids.len()],
+            &c.view(),
+            true,
+            units.as_deref(),
+        )?;
+        for v in &mut logp {
+            *v = -*v;
+        }
+        Array2::from_shape_vec((1, x.ncols()), logp).map_err(|e| e.to_string())
     }
 }
 
@@ -94,21 +275,17 @@ fn resolve_idxs(idxs: Option<&[usize]>, n: usize) -> Vec<usize> {
 
 // A finite log |det| alone can make an indefinite matrix look like a covariance.
 fn covariance_logdet(cov: &ArrayView2<f64>) -> f64 {
-    let n = cov.nrows();
     if !crate::core_math::finite_symmetric(cov) {
         return f64::NAN;
     }
-    if let Ok(l) = cholesky_lower(cov) {
+    if let Ok(l) = covariance_cholesky(cov) {
         return 2.0 * l.diag().iter().map(|d| d.ln()).sum::<f64>();
     }
-    if slogdet(cov).0 == 0.0 {
-        let (ev, _) = crate::core_math::jacobi_symmetric_eigen(cov);
-        let tol = f64::EPSILON * n as f64 * ev.iter().copied().fold(0.0, f64::max);
-        if ev.iter().all(|&x| x >= -tol) {
-            return f64::NEG_INFINITY;
-        }
+    if crate::core_math::covariance_rank(cov).is_ok() {
+        f64::NEG_INFINITY
+    } else {
+        f64::NAN
     }
-    f64::NAN
 }
 
 pub fn differential_entropy(cov: &ArrayView2<f64>, idxs: Option<&[usize]>) -> f64 {
@@ -127,54 +304,261 @@ pub fn local_differential_entropy(
     cov: Option<&ArrayView2<f64>>,
     idxs: Option<&[usize]>,
 ) -> Result<Array2<f64>, String> {
-    let idxs_ = resolve_idxs(idxs, data.nrows());
-    let cov_full = resolve_cov(cov, data)?;
-    if idxs_.iter().any(|&i| i >= data.nrows()) || data.ncols() == 0 {
-        return Err("Invalid index or empty Gaussian sample".into());
-    }
-    let sub_data = subrows(data, &idxs_);
-    let sub_cov = submatrix(&cov_full.view(), &idxs_);
-    let k = idxs_.len();
-    let n_samples = data.ncols();
-    if k == 1 && sub_cov[[0, 0]] == 0.0 {
-        let mean = sub_data.row(0).sum() / n_samples as f64;
-        return Ok(sub_data.mapv(|v| if v == mean { f64::NEG_INFINITY } else { f64::INFINITY }));
-    }
-
-    let mut mean = vec![0.0; k];
-    for i in 0..k {
-        let mut s = 0.0;
-        for t in 0..n_samples {
-            s += sub_data[[i, t]];
+    let ids = resolve_idxs(idxs, data.nrows());
+    crate::core_math::check_indices(data.nrows(), &[&ids])?;
+    if ids.len() == 1 && cov.is_none() && data.ncols() > 0 {
+        let row = data.row(ids[0]);
+        if row.iter().any(|v| !v.is_finite()) {
+            return Err("Gaussian observations must be finite".into());
         }
-        mean[i] = s / (n_samples as f64);
+        return Ok(local_differential_entropy_1d(&row).insert_axis(ndarray::Axis(0)));
     }
-
-    let logp = multivariate_normal_logpdf(&sub_data.view(), &mean, &sub_cov.view(), true)?;
-    let neg_logp: Vec<f64> = logp.into_iter().map(|v| -v).collect();
-    Array2::from_shape_vec((1, n_samples), neg_logp).map_err(|e| e.to_string())
+    LocalGaussian::new(data, cov)?.surprisal(&ids)
 }
 
 pub fn local_differential_entropy_1d(data: &ArrayView1<f64>) -> Array1<f64> {
     let n = data.len();
-    let mean = data.iter().sum::<f64>() / (n as f64);
-    let var = data.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / (n as f64);
-    let std = var.sqrt();
-    if std == 0.0 {
+    if data.iter().any(|v| !v.is_finite()) {
+        return Array1::from_elem(n, f64::NAN);
+    }
+    if let Some(units) = crate::core_math::covariance_units(&data.insert_axis(ndarray::Axis(0))) {
+        let scaled = data.mapv(|v| v / units[0]);
+        return local_differential_entropy_1d(&scaled.view()) + units[0].ln();
+    }
+    let (origin, shift) = row_center(*data);
+    let residual = |v: f64| (v - origin) - shift;
+    let scale = data.iter().map(|&v| residual(v).abs()).fold(0.0, f64::max);
+    if scale == 0.0 {
         return Array1::from_elem(n, f64::NEG_INFINITY);
     }
-    let const_term = 0.5 * TWO_PI.ln() + std.ln();
+    let std = (data
+        .iter()
+        .map(|&v| (residual(v) / scale).powi(2))
+        .sum::<f64>()
+        / n as f64)
+        .sqrt();
+    let const_term = 0.5 * TWO_PI.ln() + scale.ln() + std.ln();
     Array1::from_iter(data.iter().map(|&v| {
-        let z = (v - mean) / std;
+        let z = (residual(v) / scale) / std;
         const_term + 0.5 * z * z
     }))
 }
 
+// Given a valid singular Gaussian law, retain a basis within each
+// variable block. A row in the span of the conditioning variables and
+// earlier retained rows is already known under that conditioning.
+fn independent_coordinates(cov: &ArrayView2<f64>, given: &[usize], block: &[usize]) -> Vec<usize> {
+    let ids = [given, block].concat();
+    let c = submatrix(cov, &ids);
+    if covariance_cholesky(&c.view()).is_ok() {
+        return block.to_vec();
+    }
+    let Ok(support) = crate::core_math::Support::with_prefix(&c.view(), given.len()) else {
+        return block.to_vec();
+    };
+    support
+        .basis()
+        .iter()
+        .skip(given.len())
+        .map(|&i| ids[i])
+        .collect()
+}
+
+fn reduced_coordinates(
+    cov: &ArrayView2<f64>,
+    x: &[usize],
+    y: &[usize],
+    z: &[usize],
+) -> [Vec<usize>; 3] {
+    let given = independent_coordinates(cov, &[], z);
+    [
+        independent_coordinates(cov, &given, x),
+        independent_coordinates(cov, &given, y),
+        given,
+    ]
+}
+
+fn check_observed_support(
+    data: &ArrayView2<f64>,
+    cov: &ArrayView2<f64>,
+    indices: &[usize],
+) -> Result<(), String> {
+    let c = submatrix(cov, indices);
+    let mut x = subrows(data, indices);
+    if !crate::core_math::finite_symmetric(&c.view()) || x.iter().any(|v| !v.is_finite()) {
+        return Err(
+            "Gaussian support requires finite observations and a symmetric covariance".into(),
+        );
+    }
+    for mut row in x.rows_mut() {
+        let (origin, shift) = row_center(row.view());
+        row.mapv_inplace(|v| (v - origin) - shift);
+    }
+    let support = crate::core_math::Support::new(&c.view())?;
+    if support
+        .half_distances(&x.view(), &vec![0.0; indices.len()])
+        .iter()
+        .any(Option::is_none)
+    {
+        return Err("Sample outside the support of the Gaussian law".into());
+    }
+    Ok(())
+}
+
+// Coordinates are ordered Z, X, Y. Keep the complete LDL^T factors
+// after conditioning on Z. Rounding the trailing covariance and
+// factoring again can erase small directions inside the Y block.
+struct Innovations {
+    sample: Option<empirical::Sample>,
+    factors: crate::core_math::CovarianceFactors,
+    given: usize,
+}
+
+impl Innovations {
+    fn new(cov: &Array2<f64>, given: usize) -> Option<Self> {
+        let n = cov.nrows();
+        if given == 0 || given >= n || !crate::core_math::finite_symmetric(&cov.view()) {
+            return None;
+        }
+        // Apply the same rank test as for unconditional information.
+        covariance_cholesky(&cov.view()).ok()?;
+        let factors = crate::core_math::eliminate_covariance(&cov.view(), n).ok()?;
+        Some(Self {
+            factors,
+            given,
+            sample: None,
+        })
+    }
+
+    fn log_volume(&self) -> f64 {
+        crate::core_math::compensated_sum(
+            (self.given..self.factors.units.len())
+                .map(|i| self.factors.units[i].ln() + 0.5 * self.factors.work[[i, i]].total().ln()),
+        )
+    }
+
+    fn standardized(&self, data: &ArrayView2<f64>, ids: &[usize]) -> Result<Array2<f64>, String> {
+        if let Some(sample) = &self.sample {
+            return Ok(sample.standardized(
+                &(0..ids.len()).collect::<Vec<_>>(),
+                &self.factors,
+                self.given,
+            ));
+        }
+        if let Some(z) = empirical::supplied_observations(data, ids, &self.factors, self.given)? {
+            return Ok(z);
+        }
+        let mut x = subrows(data, ids);
+        if x.iter().any(|v| !v.is_finite()) {
+            return Err("Gaussian observations must be finite".into());
+        }
+        for mut row in x.rows_mut() {
+            let (origin, shift) = row_center(row.view());
+            row.mapv_inplace(|v| (v - origin) - shift);
+        }
+        self.factors.whiten(&mut x);
+        Ok(x.slice_move(ndarray::s![self.given.., ..]))
+    }
+
+    // Transform the standardized (X,Y)|Z innovations into the Y|Z
+    // innovations. The rows have unit norm because the Y marginal is
+    // unchanged. Keep both triangular factors until after the solve.
+    fn conditional_ratio(
+        &self,
+        cov: &Array2<f64>,
+        nx: usize,
+        local: Option<(&Array2<f64>, &mut [CompensatedSum])>,
+    ) -> Result<f64, String> {
+        let nz = self.given;
+        let yz: Vec<_> = (0..nz).chain(nz + nx..cov.nrows()).collect();
+        let other = if let Some(sample) = &self.sample {
+            sample.factors(&yz)?
+        } else {
+            crate::core_math::eliminate_covariance(&submatrix(&cov.view(), &yz).view(), yz.len())?
+        };
+        Self::ratio_against(&self.factors, &other, nz, nx, local)
+    }
+
+    fn ratio_against(
+        full: &crate::core_math::CovarianceFactors,
+        reduced: &crate::core_math::CovarianceFactors,
+        nz: usize,
+        nx: usize,
+        mut local: Option<(&Array2<f64>, &mut [CompensatedSum])>,
+    ) -> Result<f64, String> {
+        let p = &full.work;
+        let q = &reduced.work;
+        let ny = p.nrows() - nz - nx;
+        let mut terms = Array2::from_elem((ny, nx + ny), CompensatedSum::default());
+        let mut r = vec![0.0; nx + ny];
+        let mut mi = 0.0;
+        for i in 0..ny {
+            let row = nz + nx + i;
+            let col = nx + i;
+            let v = q[[nz + i, nz + i]].total();
+            terms[[i, col]] = CompensatedSum::from(1.0);
+            for j in 0..col {
+                let mut t = p[[row, nz + j]];
+                for k in j.saturating_sub(nx)..i {
+                    t += -q[[nz + i, nz + k]].times(terms[[k, j]]);
+                }
+                terms[[i, j]] = t;
+                r[j] = t.total() * (p[[nz + j, nz + j]].total() / v).sqrt();
+            }
+            let diag = (p[[row, row]].total() / v).sqrt();
+            let r2 = crate::core_math::compensated_sum(r[..col].iter().map(|b| b * b));
+            let (d, delta) = if r2 < 0.5 {
+                (-0.5 * (-r2).ln_1p(), -r2 / (diag + 1.0))
+            } else {
+                (-diag.ln(), diag - 1.0)
+            };
+            mi += d;
+            if let Some((obs, scores)) = &mut local {
+                for (t, x) in obs.columns().into_iter().enumerate() {
+                    let change = crate::core_math::compensated_sum(
+                        (0..col)
+                            .map(|j| r[j] * x[j])
+                            .chain(std::iter::once(delta * x[col])),
+                    );
+                    scores[t] += d;
+                    scores[t] += change * (x[col] + 0.5 * change);
+                }
+            }
+        }
+        Ok(mi)
+    }
+}
+
 pub fn conditional_entropy(idxs_x: &[usize], idxs_y: &[usize], cov: &ArrayView2<f64>) -> f64 {
-    let mut joint = Vec::with_capacity(idxs_x.len() + idxs_y.len());
-    joint.extend_from_slice(idxs_x);
-    joint.extend_from_slice(idxs_y);
-    differential_entropy(cov, Some(&joint)) - differential_entropy(cov, Some(idxs_y))
+    // Put the conditioning variables first. The trailing block of the
+    // Cholesky factor then describes the conditional law of X given Y.
+    let order = [idxs_y, idxs_x].concat();
+    if cov.nrows() != cov.ncols() || order.iter().any(|&i| i >= cov.nrows()) {
+        return f64::NAN;
+    }
+    let c = submatrix(cov, &order);
+    if let Some(law) = Innovations::new(&c, idxs_y.len()) {
+        return 0.5 * idxs_x.len() as f64 * LN_TWO_PI_E + law.log_volume();
+    }
+    if !crate::core_math::finite_symmetric(&c.view()) {
+        return f64::NAN;
+    }
+    if let Ok(l) = covariance_cholesky(&c.view()) {
+        return l
+            .diag()
+            .iter()
+            .skip(idxs_y.len())
+            .map(|v| v.ln() + 0.5 * LN_TWO_PI_E)
+            .sum();
+    }
+    if crate::core_math::covariance_rank(&c.view()).is_err() {
+        return f64::NAN;
+    }
+    let basis = independent_coordinates(cov, &[], idxs_y);
+    if basis.len() < idxs_y.len() {
+        return conditional_entropy(idxs_x, &basis, cov);
+    }
+    f64::NEG_INFINITY
 }
 
 pub fn local_conditional_entropy(
@@ -183,13 +567,85 @@ pub fn local_conditional_entropy(
     data: &ArrayView2<f64>,
     cov: Option<&ArrayView2<f64>>,
 ) -> Result<Array2<f64>, String> {
-    let cov_ = resolve_cov(cov, data)?;
-    let mut joint = Vec::with_capacity(idxs_x.len() + idxs_y.len());
-    joint.extend_from_slice(idxs_x);
-    joint.extend_from_slice(idxs_y);
-    let h_y = local_differential_entropy(data, Some(&cov_.view()), Some(idxs_y))?;
-    let h_joint = local_differential_entropy(data, Some(&cov_.view()), Some(&joint))?;
-    Ok(h_joint - h_y)
+    LocalGaussian::new(data, cov)?.conditional_surprisal(idxs_x, idxs_y)
+}
+
+fn conditional_scores(
+    model: &LocalGaussian<'_>,
+    idxs_x: &[usize],
+    idxs_y: &[usize],
+) -> Result<Array2<f64>, String> {
+    let data = &model.data.view();
+    let cov_ = &model.cov;
+    let order = [idxs_y, idxs_x].concat();
+    crate::core_math::check_indices(data.nrows(), &[&order])?;
+    if idxs_y.is_empty() {
+        return model.surprisal(idxs_x);
+    }
+    let c = submatrix(&cov_.view(), &order);
+    if let Some(h) = model.precise_scores(idxs_x, idxs_y, &c)? {
+        return Ok(crate::spectra::row(h));
+    }
+    if let Some(law) = Innovations::new(&c, idxs_y.len()) {
+        let residual = law.standardized(data, &order)?;
+        let base =
+            law.log_volume() + model.log_units(idxs_x) + 0.5 * idxs_x.len() as f64 * TWO_PI.ln();
+        return Ok(Array2::from_shape_fn((1, data.ncols()), |(_, t)| {
+            base + residual.column(t).iter().map(|&v| 0.5 * v * v).sum::<f64>()
+        }));
+    }
+    if !crate::core_math::finite_symmetric(&c.view()) {
+        return Err("Gaussian conditional entropy needs a finite symmetric covariance".into());
+    }
+    let Ok(l) = covariance_cholesky(&c.view()) else {
+        check_observed_support(data, &cov_.view(), &order)?;
+        let basis = independent_coordinates(&cov_.view(), &[], idxs_y);
+        if basis.len() < idxs_y.len() {
+            return model.conditional_surprisal(idxs_x, &basis);
+        }
+        // Use the same support volume as the local marginal score.
+        // For a full-rank coordinate basis B of X, the embedding from B
+        // to X has constant volume factor sqrt(pdet(C_X) / det(C_B)).
+        // Evaluate the conditional density on B directly, so large local
+        // scores never have to be subtracted from one another.
+        let target = independent_coordinates(&cov_.view(), &[], idxs_x);
+        if !target.is_empty() && target.len() < idxs_x.len() {
+            let marginal = submatrix(&cov_.view(), idxs_x);
+            let support = crate::core_math::Support::new(&marginal.view())?;
+            let units = model
+                .units
+                .as_ref()
+                .map(|u| idxs_x.iter().map(|&i| u[i]).collect::<Vec<_>>());
+            let mut volume = 0.5 * support.log_pdet(units.as_deref());
+            let basis_cov = submatrix(&cov_.view(), &target);
+            volume -= 0.5 * covariance_logdet(&basis_cov.view()) + model.log_units(&target);
+            return Ok(model.conditional_surprisal(&target, idxs_y)? + volume);
+        }
+        // A point mass or a further rank loss under conditioning.
+        return Ok(Array2::from_elem((1, data.ncols()), f64::NEG_INFINITY));
+    };
+    let mut u = subrows(data, &order);
+    if u.iter().any(|v| !v.is_finite()) {
+        return Err("Gaussian observations must be finite".into());
+    }
+    for mut row in u.rows_mut() {
+        let (mean, correction) = row_center(row.view());
+        row.mapv_inplace(|v| (v - mean) - correction);
+    }
+    whiten_covariance(&c.view(), &l, &mut u);
+    let normalizer = 0.5 * idxs_x.len() as f64 * TWO_PI.ln()
+        + l.diag()
+            .iter()
+            .skip(idxs_y.len())
+            .map(|v| v.ln())
+            .sum::<f64>()
+        + model.log_units(idxs_x);
+    Ok(Array2::from_shape_fn((1, data.ncols()), |(_, t)| {
+        normalizer
+            + (idxs_y.len()..order.len())
+                .map(|i| (0.5 * u[[i, t]]) * u[[i, t]])
+                .sum::<f64>()
+    }))
 }
 
 pub fn mutual_information(idxs_x: &[usize], idxs_y: &[usize], cov: &ArrayView2<f64>) -> f64 {
@@ -202,14 +658,20 @@ pub fn local_mutual_information(
     data: &ArrayView2<f64>,
     cov: Option<&ArrayView2<f64>>,
 ) -> Result<Array2<f64>, String> {
-    let cov_ = resolve_cov(cov, data)?;
-    let mut joint = Vec::with_capacity(idxs_x.len() + idxs_y.len());
-    joint.extend_from_slice(idxs_x);
-    joint.extend_from_slice(idxs_y);
-    let h_x = local_differential_entropy(data, Some(&cov_.view()), Some(idxs_x))?;
-    let h_y = local_differential_entropy(data, Some(&cov_.view()), Some(idxs_y))?;
-    let h_joint = local_differential_entropy(data, Some(&cov_.view()), Some(&joint))?;
-    Ok(h_x + h_y - h_joint)
+    local_conditional_mutual_information(idxs_x, idxs_y, &[], data, cov)
+}
+
+// Order the variables as Z, X, Y. Preserve both (Z,X) and (Z,Y)
+// marginals and remove just the residual cross covariance of X and Y.
+fn make_conditionally_independent(model: &mut Array2<f64>, lp: &Array2<f64>, z: usize, nx: usize) {
+    let y = z + nx;
+    for i in z..y {
+        for j in y..model.nrows() {
+            let shared = (0..z).map(|k| lp[[i, k]] * lp[[j, k]]).sum::<f64>();
+            model[[i, j]] = shared;
+            model[[j, i]] = shared;
+        }
+    }
 }
 
 pub fn conditional_mutual_information(
@@ -225,27 +687,31 @@ pub fn conditional_mutual_information(
         return f64::NAN;
     }
     let mut model = submatrix(cov, &order);
+    if let Some(law) = Innovations::new(&model, idxs_z.len()) {
+        return law
+            .conditional_ratio(&model, idxs_x.len(), None)
+            .unwrap_or(f64::NAN);
+    }
     if !crate::core_math::finite_symmetric(&model.view()) {
         return f64::NAN;
     }
-    let Ok(lp) = cholesky_lower(&model.view()) else {
-        // Retain the extended-real entropy convention for singular laws.
-        return conditional_entropy(idxs_x, idxs_z, cov) + conditional_entropy(idxs_y, idxs_z, cov)
-            - conditional_entropy(&order[idxs_z.len()..], idxs_z, cov);
-    };
-    let z = idxs_z.len();
-    let y = z + idxs_x.len();
-    for i in z..y {
-        for j in y..order.len() {
-            let shared = (0..z).map(|k| lp[[i, k]] * lp[[j, k]]).sum::<f64>();
-            model[[i, j]] = shared;
-            model[[j, i]] = shared;
+    let Ok(lp) = covariance_cholesky(&model.view()) else {
+        if crate::core_math::covariance_rank(&model.view()).is_err() {
+            return f64::NAN;
         }
-    }
-    let Ok(lq) = cholesky_lower(&model.view()) else {
+        let [x, y, z] = reduced_coordinates(cov, idxs_x, idxs_y, idxs_z);
+        if x.len() + y.len() + z.len() == order.len() {
+            // Both conditional marginals have full rank, but their joint
+            // law is singular, so they share a continuous component.
+            return f64::INFINITY;
+        }
+        return conditional_mutual_information(&x, &y, &z, cov);
+    };
+    make_conditionally_independent(&mut model, &lp, idxs_z.len(), idxs_x.len());
+    let Ok(lq) = covariance_cholesky(&model.view()) else {
         return f64::NAN;
     };
-    kl_from_factors(lp, &lq, None)
+    kl_from_factors(lp, &lq)
 }
 
 pub fn local_conditional_mutual_information(
@@ -255,46 +721,217 @@ pub fn local_conditional_mutual_information(
     data: &ArrayView2<f64>,
     cov: Option<&ArrayView2<f64>>,
 ) -> Result<Array2<f64>, String> {
-    let cov_ = resolve_cov(cov, data)?;
-    let mut joint = Vec::with_capacity(idxs_x.len() + idxs_y.len());
-    joint.extend_from_slice(idxs_x);
-    joint.extend_from_slice(idxs_y);
-    let h_xz = local_conditional_entropy(idxs_x, idxs_z, data, Some(&cov_.view()))?;
-    let h_yz = local_conditional_entropy(idxs_y, idxs_z, data, Some(&cov_.view()))?;
-    let h_xyz = local_conditional_entropy(&joint, idxs_z, data, Some(&cov_.view()))?;
-    Ok(h_xz + h_yz - h_xyz)
+    Ok(crate::spectra::row(conditional_information_parts(
+        idxs_x, idxs_y, idxs_z, data, cov,
+    )?))
 }
 
-// B = Lq⁻¹ Lp, u = Lq⁻¹ (mq - mp). The trace is ||B||² and the log
+fn conditional_information_parts(
+    idxs_x: &[usize],
+    idxs_y: &[usize],
+    idxs_z: &[usize],
+    data: &ArrayView2<f64>,
+    cov: Option<&ArrayView2<f64>>,
+) -> Result<Scores, String> {
+    let model = LocalGaussian::new(data, cov)?;
+    information_for(&model, idxs_x, idxs_y, idxs_z)
+}
+
+fn information_for(
+    model: &LocalGaussian<'_>,
+    idxs_x: &[usize],
+    idxs_y: &[usize],
+    idxs_z: &[usize],
+) -> Result<Scores, String> {
+    let data = &model.data.view();
+    let cov_ = &model.cov;
+    let order = [idxs_z, idxs_x, idxs_y].concat();
+    crate::core_math::check_indices(data.nrows(), &[&order])?;
+    let p = submatrix(&cov_.view(), &order);
+    if let Some(law) = model
+        .fitted_innovations(&order, &p, idxs_z.len())?
+        .or_else(|| Innovations::new(&p, idxs_z.len()))
+    {
+        let residual = law.standardized(data, &order)?;
+        let mut scores = vec![CompensatedSum::default(); data.ncols()];
+        let mi = law.conditional_ratio(&p, idxs_x.len(), Some((&residual, &mut scores)))?;
+        let mut revisit = Vec::new();
+        for (t, col) in residual.columns().into_iter().enumerate() {
+            let peak = col
+                .iter()
+                .skip(idxs_x.len())
+                .map(|x| x * x)
+                .fold(0.0, f64::max);
+            if law.sample.is_none() && quadratic::unresolved(peak, scores[t].total()) {
+                revisit.push(t);
+            }
+        }
+        if !revisit.is_empty() {
+            let reference = quadratic::Reference::Conditional {
+                given: idxs_z.len(),
+                inputs: idxs_x.len(),
+            };
+            let delta = quadratic::differences(
+                &p.view(),
+                reference,
+                &subrows(data, &order).view(),
+                &revisit,
+            )?;
+            for (t, value) in revisit.into_iter().zip(delta) {
+                scores[t] = CompensatedSum::from(mi);
+                scores[t] += value;
+            }
+        }
+        return Ok(scores);
+    }
+    let Ok(lp) = covariance_cholesky(&p.view()) else {
+        if model.fitted {
+            if let Some(fit) = model.pooled_measurements(&[idxs_x, idxs_y, idxs_z]) {
+                return information_for(&fit, idxs_x, idxs_y, idxs_z);
+            }
+            return model.singular_information(idxs_x, idxs_y, idxs_z);
+        }
+        check_observed_support(data, &cov_.view(), &order)?;
+        let [x, y, z] = reduced_coordinates(&cov_.view(), idxs_x, idxs_y, idxs_z);
+        if x.len() + y.len() + z.len() == order.len() {
+            return Ok(vec![CompensatedSum::from(f64::INFINITY); data.ncols()]);
+        }
+        return information_for(model, &x, &y, &z);
+    };
+    let mut q = p.clone();
+    make_conditionally_independent(&mut q, &lp, idxs_z.len(), idxs_x.len());
+    let selected = subrows(data, &order);
+    local_kl_parts(&p.view(), &q.view(), &selected.view())
+}
+
+// B = Lq⁻¹ Lp. The trace is ||B||² and the log
 // determinant ratio is -2 sum(log Bii). Group the diagonal terms so
 // neither a small shift nor weak dependence vanishes in a subtraction of d.
-fn kl_from_factors(mut b: Array2<f64>, lq: &Array2<f64>, mut shift: Option<Array1<f64>>) -> f64 {
+fn kl_from_factors(mut b: Array2<f64>, lq: &Array2<f64>) -> f64 {
     let mut sum = 0.0;
     for i in 0..b.nrows() {
-        if let Some(u) = &mut shift {
-            let prev = (0..i).map(|j| lq[[i, j]] * u[j]).sum::<f64>();
-            u[i] = (u[i] - prev) / lq[[i, i]];
-            sum += u[i] * u[i];
-        }
         for j in 0..i {
             let prev = (j..i).map(|k| lq[[i, k]] * b[[k, j]]).sum::<f64>();
             let bij = (b[[i, j]] - prev) / lq[[i, i]];
             b[[i, j]] = bij;
-            sum += bij * bij;
+            sum += 0.5 * bij * bij;
         }
         let scale = b[[i, i]] / lq[[i, i]];
-        b[[i, i]] = scale;
+        let log_scale = || b[[i, i]].ln() - lq[[i, i]].ln();
         let x = scale - 1.0;
         sum += if x.abs() < 1e-4 {
             // Taylor series of (1+x)^2 - 1 - 2 log(1+x) through x^6.
-            x * x * (2.0 + x * (-2.0 / 3.0 + x * (0.5 + x * (-0.4 + x / 3.0))))
+            x * x * (1.0 + x * (-1.0 / 3.0 + x * (0.25 + x * (-0.2 + x / 6.0))))
         } else if scale < 0.5 {
-            scale * scale - 1.0 - 2.0 * scale.ln()
+            0.5 * scale * scale
+                - 0.5
+                - if scale.is_normal() {
+                    scale.ln()
+                } else {
+                    log_scale()
+                }
         } else {
-            x * x + 2.0 * (x - x.ln_1p())
+            0.5 * x * x + (x - x.ln_1p())
         };
+        b[[i, i]] = scale;
+        if !sum.is_finite() {
+            return f64::INFINITY;
+        }
     }
-    0.5 * sum
+    sum
+}
+
+// W = Lq⁻¹ (P-Q) Lq⁻ᵀ. For nearby models, subtract the *covariances*
+// before factoring, since even different variances can have the same
+// rounded square root. Use the usual Cholesky formula away from identity.
+fn small_covariance_change(
+    p: &ArrayView2<f64>,
+    q: &ArrayView2<f64>,
+    lq: &Array2<f64>,
+) -> Option<(Array2<f64>, f64)> {
+    if p.indexed_iter()
+        .any(|((i, j), v)| (v - q[[i, j]]).abs() > 0.01 * q[[i, i]].sqrt() * q[[j, j]].sqrt())
+    {
+        return None;
+    }
+    standardized_change(p, q, lq, None)
+}
+
+fn standardized_change(
+    p: &ArrayView2<f64>,
+    q: &ArrayView2<f64>,
+    lq: &Array2<f64>,
+    exact_delta: Option<&Array2<f64>>,
+) -> Option<(Array2<f64>, f64)> {
+    let w = if let Some(f) = crate::core_math::CovarianceFactors::for_residuals(q, lq) {
+        // W = D^(-1/2) B^(-1) Δ B^(-T) D^(-1/2) in binary units.
+        // Keep both low parts through both solves. Rounding the first
+        // solve can make even Δ proportional to Q look anisotropic.
+        let mut a = Array2::from_shape_fn(q.dim(), |(i, j)| {
+            let d = match exact_delta {
+                Some(delta) => CompensatedSum::from(delta[[i, j]]),
+                None => CompensatedSum::from(p[[i, j]]).subtract(q[[i, j]].into()),
+            };
+            let (x, y) = (f.units[i], f.units[j]);
+            d.divided(x.min(y)).divided(x.max(y))
+        });
+        let mut residual = vec![CompensatedSum::default(); q.nrows()];
+        for _ in 0..2 {
+            for mut col in a.columns_mut() {
+                for i in 0..col.len() {
+                    residual[i] = empirical::innovation(&f, col[i], &residual[..i]);
+                    col[i] = residual[i];
+                }
+            }
+            a.swap_axes(0, 1);
+        }
+        let roots = f.work.diag().mapv(|x| x.total().sqrt());
+        Array2::from_shape_fn(q.dim(), |(i, j)| {
+            a[[i.max(j), i.min(j)]].total() / (roots[i] * roots[j])
+        })
+    } else {
+        let inv = crate::core_math::invert_lower_triangular(&lq.view()).ok()?;
+        let delta;
+        let change = match exact_delta {
+            Some(d) => d,
+            None => {
+                delta = p - q;
+                &delta
+            }
+        };
+        inv.dot(change).dot(&inv.t())
+    };
+    let norm = w.iter().map(|x| x * x).sum::<f64>();
+    if !norm.is_finite() || norm > 1e-4 {
+        return None;
+    }
+    // KL with a common mean is 1/2 sum(lambda - log(1+lambda)).
+    let (values, _) = crate::core_math::jacobi_symmetric_eigen(&w.view());
+    let kl = 0.5
+        * values
+            .into_iter()
+            .map(crate::core_math::log1p_remainder)
+            .sum::<f64>();
+    Some((w, kl))
+}
+
+fn whiten_covariance(c: &ArrayView2<f64>, l: &Array2<f64>, x: &mut Array2<f64>) {
+    if let Some(f) = crate::core_math::CovarianceFactors::for_residuals(c, l) {
+        f.whiten(x);
+    } else {
+        whiten(l, x);
+    }
+}
+
+fn whiten(l: &Array2<f64>, x: &mut Array2<f64>) {
+    for mut column in x.columns_mut() {
+        for i in 0..column.len() {
+            for j in 0..i {
+                column[i] -= l[[i, j]] * column[j];
+            }
+            column[i] /= l[[i, i]];
+        }
+    }
 }
 
 pub fn kullback_leibler_divergence(
@@ -316,15 +953,31 @@ pub fn kullback_leibler_divergence(
     {
         return Err("Gaussian KL needs finite, symmetric covariance matrices".into());
     }
-    let lp = cholesky_lower(cov_posterior)?;
-    let lq = cholesky_lower(cov_prior)?;
+    let lp = covariance_cholesky(cov_posterior)?;
+    let lq = covariance_cholesky(cov_prior)?;
+    // Halve both means before subtracting opposite large values.
+    let mut scale = 0.5;
     let d = match (mu_posterior, mu_prior) {
-        (Some(mp), Some(mq)) => Some(mq.to_owned() - mp.to_owned()),
+        (Some(mp), Some(mq)) => {
+            let mut dx = mq.to_owned() - mp.to_owned();
+            if dx.iter().any(|v| !v.is_finite()) {
+                dx = mq.mapv(|v| 0.5 * v) - mp.mapv(|v| 0.5 * v);
+                scale = 2.0;
+            }
+            Some(dx)
+        }
         (Some(mp), None) => Some(-mp.to_owned()),
         (None, Some(mq)) => Some(mq.to_owned()),
         (None, None) => None,
     };
-    Ok(kl_from_factors(lp, &lq, d))
+    let shift = d.map_or(0.0, |diff| {
+        let mut u = diff.insert_axis(ndarray::Axis(1));
+        whiten_covariance(cov_prior, &lq, &mut u);
+        u.iter().map(|&x| (scale * x) * x).sum::<f64>()
+    });
+    let kl = small_covariance_change(cov_posterior, cov_prior, &lq)
+        .map_or_else(|| kl_from_factors(lp, &lq), |(_, value)| value);
+    Ok(kl + shift)
 }
 
 pub fn local_kullback_leibler_divergence(
@@ -332,9 +985,172 @@ pub fn local_kullback_leibler_divergence(
     cov_prior: &ArrayView2<f64>,
     data: &ArrayView2<f64>,
 ) -> Result<Array2<f64>, String> {
-    let h_post = local_differential_entropy(data, Some(cov_posterior), None)?;
-    let h_prior = local_differential_entropy(data, Some(cov_prior), None)?;
-    Ok(h_prior - h_post)
+    Ok(crate::spectra::row(local_kl_parts(
+        cov_posterior,
+        cov_prior,
+        data,
+    )?))
+}
+
+/// Score two Gaussian fits on the observations of the posterior fit.
+/// Its empirical first and second moments coincide with the fitted ones,
+/// so the analytic KL is the mean even when the local scores cancel.
+pub(crate) fn fitted_kl_parts(
+    p: &ArrayView2<f64>,
+    q: &ArrayView2<f64>,
+    data: &ArrayView2<f64>,
+    mu_p_minus_q: &ArrayView1<f64>,
+    exact_delta: Option<&Array2<f64>>,
+) -> Result<(Scores, f64), String> {
+    let lq = covariance_cholesky(q)?;
+    let change = exact_delta.and_then(|d| standardized_change(p, q, &lq, Some(d)));
+    let mut mean = if let Some((_, kl)) = &change {
+        *kl
+    } else {
+        kullback_leibler_divergence(p, q, None, None)?
+    };
+    let mut scores = local_kl_with_change(p, q, data, change)?;
+    if mu_p_minus_q.iter().any(|&v| v != 0.0) {
+        let mut shift = mu_p_minus_q.to_owned().insert_axis(ndarray::Axis(1));
+        whiten_covariance(q, &lq, &mut shift);
+        mean += shift.iter().map(|&v| 0.5 * v * v).sum::<f64>();
+        let mut u = data.to_owned();
+        for mut row in u.rows_mut() {
+            let (origin, correction) = row_center(row.view());
+            row.mapv_inplace(|v| (v - origin) - correction);
+        }
+        whiten_covariance(q, &lq, &mut u);
+        for (t, s) in scores.iter_mut().enumerate() {
+            for (i, &v) in shift.iter().enumerate() {
+                *s += 0.5 * v * v;
+                *s += v * u[[i, t]];
+            }
+        }
+    }
+    Ok((scores, mean))
+}
+
+fn local_kl_parts(
+    cov_posterior: &ArrayView2<f64>,
+    cov_prior: &ArrayView2<f64>,
+    data: &ArrayView2<f64>,
+) -> Result<Scores, String> {
+    local_kl_with_change(cov_posterior, cov_prior, data, None)
+}
+
+fn local_kl_with_change(
+    cov_posterior: &ArrayView2<f64>,
+    cov_prior: &ArrayView2<f64>,
+    data: &ArrayView2<f64>,
+    change: Option<(Array2<f64>, f64)>,
+) -> Result<Scores, String> {
+    let (k, n) = data.dim();
+    if n == 0
+        || data.iter().any(|v| !v.is_finite())
+        || [cov_prior, cov_posterior]
+            .iter()
+            .any(|c| c.dim() != (k, k) || !crate::core_math::finite_symmetric(c))
+    {
+        return Err(
+            "Gaussian local KL needs finite samples and matching symmetric covariances".into(),
+        );
+    }
+    let lp = covariance_cholesky(cov_posterior)?;
+    let lq = covariance_cholesky(cov_prior)?;
+    if change.is_none() && cov_posterior == cov_prior {
+        return Ok(vec![CompensatedSum::default(); n]);
+    }
+    let mut u = data.to_owned();
+    for mut row in u.rows_mut() {
+        let (origin, shift) = row_center(row.view());
+        row.mapv_inplace(|x| (x - origin) - shift);
+    }
+    let whiten_centered =
+        |cov: &ArrayView2<f64>, l: &Array2<f64>, z: &mut Array2<f64>| -> Result<(), String> {
+            if let Some(f) = crate::core_math::CovarianceFactors::for_residuals(cov, l) {
+                let ids: Vec<_> = (0..k).collect();
+                if let Some(values) = empirical::supplied_observations(data, &ids, &f, 0)? {
+                    *z = values;
+                } else {
+                    f.whiten(z);
+                }
+            } else {
+                whiten(l, z);
+            }
+            Ok(())
+        };
+    let mut revisit = Vec::new();
+    let exact = change.is_some();
+    let change = change.or_else(|| small_covariance_change(cov_posterior, cov_prior, &lq));
+    let (mut out, normalizer) = if let Some((w, kl)) = change {
+        // For u = Lq⁻¹(x - mean), I-(I+W)⁻¹ = W-W(I+W)⁻¹W.
+        // Center the first-order term analytically to retain the quadratic
+        // signal at observations where the first-order term vanishes.
+        whiten_centered(cov_prior, &lq, &mut u)?;
+        let mut wu = w.dot(&u);
+        let mut out = vec![CompensatedSum::from(kl); n];
+        let l = crate::core_math::cholesky_lower(&(&w + Array2::<f64>::eye(k)).view())?;
+        for t in 0..n {
+            for i in 0..k {
+                out[t] += 0.5 * (u[[i, t]] * wu[[i, t]] - w[[i, i]]);
+            }
+        }
+        whiten(&l, &mut wu);
+        for (t, s) in out.iter_mut().enumerate() {
+            for &v in wu.column(t) {
+                *s += -0.5 * v * v;
+            }
+            let peak = u.column(t).iter().map(|x| x * x).fold(0.0, f64::max);
+            if !exact && quadratic::unresolved(peak, s.total()) {
+                revisit.push(t);
+            }
+        }
+        let mut log_ratio = CompensatedSum::from(kl);
+        for &v in w.diag() {
+            log_ratio += -0.5 * v;
+        }
+        (out, log_ratio)
+    } else {
+        let mut v = u.clone();
+        whiten_centered(cov_prior, &lq, &mut u)?;
+        whiten_centered(cov_posterior, &lp, &mut v)?;
+        let mut log_ratio = CompensatedSum::default();
+        for i in 0..k {
+            let ratio = lq[[i, i]] / lp[[i, i]];
+            log_ratio += if ratio.is_normal() {
+                ratio.ln()
+            } else {
+                lq[[i, i]].ln() - lp[[i, i]].ln()
+            };
+        }
+        let mut out = vec![log_ratio; n];
+        for t in 0..n {
+            let mut peak = 0.0_f64;
+            for i in 0..k {
+                let (a, b) = (u[[i, t]], v[[i, t]]);
+                peak = peak.max(a * a).max(b * b);
+                if (a.abs() - b.abs()).abs() < 0.5 * a.abs().max(b.abs()) {
+                    out[t] += 0.5 * (a - b) * (a + b);
+                } else {
+                    out[t] += 0.5 * a * a;
+                    out[t] += -0.5 * b * b;
+                }
+            }
+            if quadratic::unresolved(peak, out[t].total()) {
+                revisit.push(t);
+            }
+        }
+        (out, log_ratio)
+    };
+    if !revisit.is_empty() {
+        let reference = quadratic::Reference::Prior(*cov_prior);
+        let delta = quadratic::differences(cov_posterior, reference, data, &revisit)?;
+        for (t, value) in revisit.into_iter().zip(delta) {
+            out[t] = normalizer;
+            out[t] += value;
+        }
+    }
+    Ok(out)
 }
 
 // =========================================================================
@@ -343,35 +1159,48 @@ pub fn local_kullback_leibler_divergence(
 
 pub fn total_correlation(cov: &ArrayView2<f64>, idxs: Option<&[usize]>) -> f64 {
     let idxs_ = resolve_idxs(idxs, cov.nrows());
-    if idxs_.len() <= 1 {
-        return 0.0;
-    }
     if cov.nrows() != cov.ncols() || idxs_.iter().any(|&i| i >= cov.nrows()) {
         return f64::NAN;
     }
-    let mut corr = submatrix(cov, &idxs_);
-    if corr.diag().iter().any(|&v| v != 1.0) {
-        if corr.diag().iter().any(|&v| v <= 0.0 || !v.is_finite()) {
-            return f64::NAN;
-        }
-        corr = covariance_to_correlation(&corr.view());
-        corr.diag_mut().fill(1.0);
-    }
-    if !crate::core_math::finite_symmetric(&corr.view()) {
+    if idxs_
+        .iter()
+        .any(|&i| !cov[[i, i]].is_finite() || cov[[i, i]] < 0.0)
+    {
         return f64::NAN;
     }
-    let Ok(l) = cholesky_lower(&corr.view()) else {
-        return -covariance_logdet(&corr.view()) / 2.0;
+    if idxs_.iter().any(|&i| cov[[i, i]] == 0.0) {
+        let c = submatrix(cov, &idxs_);
+        if !crate::core_math::finite_symmetric(&c.view())
+            || crate::core_math::covariance_rank(&c.view()).is_err()
+        {
+            return f64::NAN;
+        }
+        let active: Vec<_> = idxs_.into_iter().filter(|&i| cov[[i, i]] > 0.0).collect();
+        return total_correlation(cov, Some(&active));
+    }
+    if idxs_.len() <= 1 {
+        return 0.0;
+    }
+    let selected = submatrix(cov, &idxs_);
+    if !crate::core_math::finite_symmetric(&selected.view()) {
+        return f64::NAN;
+    }
+    // Do not round a nearly singular covariance to a correlation
+    // matrix before factoring. The last bits of the original entries
+    // may determine the entire conditional variance.
+    let Ok(l) = covariance_cholesky(&selected.view()) else {
+        return -covariance_logdet(&selected.view()) / 2.0;
     };
     // R² for the regression on preceding coordinates is the sum of the
     // squared off-diagonal entries in the corresponding Cholesky row.
     (1..l.nrows())
         .map(|i| {
-            let r2 = (0..i).map(|j| l[[i, j]].powi(2)).sum::<f64>();
+            let std = selected[[i, i]].sqrt();
+            let r2 = (0..i).map(|j| (l[[i, j]] / std).powi(2)).sum::<f64>();
             if r2 < 0.5 {
                 -0.5 * (-r2).ln_1p()
             } else {
-                -l[[i, i]].ln()
+                -(l[[i, i]] / std).ln()
             }
         })
         .sum()
@@ -383,24 +1212,75 @@ pub fn local_total_correlation(
     idxs: Option<&[usize]>,
 ) -> Result<Array2<f64>, String> {
     let idxs_ = resolve_idxs(idxs, data.nrows());
-    let cov_ = resolve_cov(cov, data)?;
+    let model = LocalGaussian::new(data, cov)?;
+    total_correlation_for(&model, &idxs_)
+}
+
+fn total_correlation_for(
+    model: &LocalGaussian<'_>,
+    idxs_: &[usize],
+) -> Result<Array2<f64>, String> {
+    let data = &model.data.view();
+    let cov_ = &model.cov;
+    if idxs_.iter().any(|&i| i >= data.nrows()) || data.ncols() == 0 {
+        return Err("Invalid index or empty Gaussian sample".into());
+    }
     if idxs_.len() <= 1 {
+        if let Some(&i) = idxs_.first() {
+            let var = cov_[[i, i]];
+            let row = data.row(i);
+            if !var.is_finite()
+                || var < 0.0
+                || row.iter().any(|v| !v.is_finite())
+                || (var == 0.0 && row.iter().any(|&v| v != row[0]))
+            {
+                return Err("Expected finite observations supported by the Gaussian law".into());
+            }
+        }
         return Ok(Array2::zeros((1, data.ncols())));
     }
-    let whole = local_differential_entropy(data, Some(&cov_.view()), Some(&idxs_))?;
-    let n_samples = data.ncols();
-    let mut sum_parts = Array2::<f64>::zeros((1, n_samples));
-    for &idx in &idxs_ {
-        // All marginal and joint densities must use the same reference model.
-        sum_parts += &local_differential_entropy(data, Some(&cov_.view()), Some(&[idx]))?;
+    let p = submatrix(&cov_.view(), idxs_);
+    let factor = covariance_cholesky(&p.view());
+    if let Some(scores) = model.fitted_tc(idxs_, &p, factor.as_ref().ok())? {
+        return Ok(scores);
     }
-    Ok(sum_parts - whole)
+    if factor.is_err() {
+        if !model.fitted {
+            check_observed_support(data, &cov_.view(), idxs_)?;
+        }
+        let active: Vec<_> = idxs_
+            .iter()
+            .copied()
+            .filter(|&i| cov_[[i, i]] > 0.0)
+            .collect();
+        if active.len() < idxs_.len() {
+            return total_correlation_for(model, &active);
+        }
+        return Ok(Array2::from_elem((1, data.ncols()), f64::INFINITY));
+    }
+    let q = Array2::from_diag(&p.diag());
+    local_kullback_leibler_divergence(&p.view(), &q.view(), &subrows(data, idxs_).view())
 }
 
 pub fn delta_k(k: i64, cov: &ArrayView2<f64>, idxs: Option<&[usize]>) -> f64 {
     let idxs_ = resolve_idxs(idxs, cov.nrows());
     let n = idxs_.len();
-    let whole = ((n as i64 - k) as f64) * total_correlation(cov, Some(&idxs_));
+    let tc = total_correlation(cov, Some(&idxs_));
+    // A nonconstant coordinate determined by the rest has infinite
+    // MI with the rest. DTC contains that term plus nonnegative CMIs.
+    // Thus DTC + (1-k) TC diverges for k <= 1, even if a leave-one-out
+    // subset remains singular. For exactly two variables DTC = TC.
+    if tc == f64::INFINITY && k <= 1 {
+        return tc;
+    }
+    if tc == f64::INFINITY && k == 2 && idxs_.iter().filter(|&&i| cov[[i, i]] > 0.0).count() == 2 {
+        return 0.0;
+    }
+    let whole = if k == n as i64 && tc == f64::INFINITY {
+        0.0
+    } else {
+        (n as f64 - k as f64) * tc
+    };
     let mut sum_parts = 0.0;
     for i in 0..n {
         let rem: Vec<usize> = (0..n).filter(|&j| j != i).map(|j| idxs_[j]).collect();
@@ -416,14 +1296,27 @@ pub fn local_delta_k(
     idxs: Option<&[usize]>,
 ) -> Result<Array2<f64>, String> {
     let idxs_ = resolve_idxs(idxs, data.nrows());
-    let cov_ = resolve_cov(cov, data)?;
+    let model = LocalGaussian::new(data, cov)?;
+    let cov_ = &model.cov;
     let n = idxs_.len();
-    let whole = local_total_correlation(data, Some(&cov_.view()), Some(&idxs_))?
-        * ((n as i64 - k) as f64);
+    let tc = total_correlation_for(&model, &idxs_)?;
+    let singular = tc.iter().all(|&v| v == f64::INFINITY)
+        && total_correlation(&cov_.view(), Some(&idxs_)) == f64::INFINITY;
+    if singular && k <= 1 {
+        return Ok(tc);
+    }
+    if singular && k == 2 && idxs_.iter().filter(|&&i| cov_[[i, i]] > 0.0).count() == 2 {
+        return Ok(Array2::zeros(tc.raw_dim()));
+    }
+    let whole = if singular && k == n as i64 {
+        Array2::zeros(tc.raw_dim())
+    } else {
+        tc * (n as f64 - k as f64)
+    };
     let mut sum_parts = Array2::<f64>::zeros(whole.raw_dim());
     for i in 0..n {
         let rem: Vec<usize> = (0..n).filter(|&j| j != i).map(|j| idxs_[j]).collect();
-        sum_parts += &local_total_correlation(data, Some(&cov_.view()), Some(&rem))?;
+        sum_parts += &total_correlation_for(&model, &rem)?;
     }
     Ok(whole - sum_parts)
 }
@@ -500,18 +1393,21 @@ pub fn local_co_information(
     cov: Option<&ArrayView2<f64>>,
     idxs: Option<&[usize]>,
 ) -> Result<Array2<f64>, String> {
-    let idxs_ = resolve_idxs(idxs, data.nrows());
-    let cov_ = resolve_cov(cov, data)?;
-    if idxs_.iter().any(|&i| i >= data.nrows()) {
-        return Err("Invalid index for Gaussian co-information".into());
+    let ids = resolve_idxs(idxs, data.nrows());
+    crate::core_math::check_indices(data.nrows(), &[&ids])?;
+    crate::core_math::check_subset_size(ids.len(), None)?;
+    if ids.len() == 1 {
+        return local_differential_entropy(data, cov, Some(&ids));
     }
-    let sub_d = subrows(data, &idxs_);
-    let sub_c = submatrix(&cov_.view(), &idxs_);
-    let sources = local_precompute_sources(&sub_d.view(), Some(&sub_c.view()))?;
+    let model = LocalGaussian::new(data, cov)?;
+    // The local inclusion-exclusion coefficients of the marginal
+    // surprisals cancel, exactly as they do for the global measure.
     let mut co = Array2::<f64>::zeros((1, data.ncols()));
-    for (src, vals) in &sources {
-        let sign = if src.len() % 2 == 1 { -1.0 } else { 1.0 };
-        co -= &(vals * sign);
+    for k in 2..=ids.len() {
+        let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+        for s in combinations(&ids, k) {
+            co.scaled_add(sign, &total_correlation_for(&model, &s)?);
+        }
     }
     Ok(co)
 }
@@ -519,26 +1415,18 @@ pub fn local_co_information(
 pub fn tse_complexity(num_samples: usize, cov: &ArrayView2<f64>, seed: u64) -> f64 {
     let n = cov.nrows();
     let tc_whole = total_correlation(cov, None);
+    // TSE averages cut MIs. A singleton determined by the remaining
+    // coordinates contributes an infinite term to that nonnegative sum.
+    if tc_whole == f64::INFINITY {
+        return tc_whole;
+    }
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let all_idxs: Vec<usize> = (0..n).collect();
 
     let mut sum_diff = 0.0;
     for k in 1..n {
         let null_tc = (k as f64 / n as f64) * tc_whole;
-        let b = binom(n, k);
-        let subsets: Vec<Vec<usize>> = if b > (num_samples as u128) {
-            let mut seen: FxHashSet<Vec<usize>> = FxHashSet::default();
-            for _ in 0..num_samples {
-                let mut pool = all_idxs.clone();
-                pool.shuffle(&mut rng);
-                let mut sub = pool[..k].to_vec();
-                sub.sort_unstable();
-                seen.insert(sub);
-            }
-            seen.into_iter().collect()
-        } else {
-            combinations(&all_idxs, k)
-        };
+        let subsets = tse_subsets(&all_idxs, k, num_samples, &mut rng);
         let exp_tc: f64 = subsets
             .iter()
             .map(|sub| total_correlation(cov, Some(sub)))
@@ -562,6 +1450,13 @@ pub fn constrained_maximum_entropy_covariance(
         return Err("Give just one: fixed constraints or marginal order.".into());
     }
     let n = cov.nrows();
+    if !tol.is_finite() || tol <= 0.0 || max_iters == 0 {
+        return Err("Require a positive tolerance and iteration count".into());
+    }
+    let logdet = covariance_logdet(cov);
+    if n == 0 || logdet.is_nan() || cov.diag().iter().any(|&v| v <= 0.0) {
+        return Err("Gaussian IPS needs a valid covariance with positive variances".into());
+    }
     if let Some(ord) = order {
         if ord == 0 || ord > n {
             return Err(format!("order must be in 1..={}, got {}", n, ord));
@@ -579,31 +1474,29 @@ pub fn constrained_maximum_entropy_covariance(
     }
 
     let cliques = marginal_constraints.unwrap();
-    if !tol.is_finite() || tol <= 0.0 || max_iters == 0 {
-        return Err("Require a positive tolerance and iteration count".into());
-    }
     if cliques.iter().any(|c| c.iter().enumerate().any(|(i, &v)| v >= n || c[..i].contains(&v))) {
         return Err("Each marginal must contain distinct, in-range indices".into());
     }
-    if !covariance_logdet(cov).is_finite() {
-        return Err("Gaussian IPS needs a positive definite covariance".into());
-    }
-    // Initialize with diagonal independent Gaussian (precision K = diag(1/var_i))
-    let mut k_mat = Array2::<f64>::zeros((n, n));
-    let mut sigma_cur = Array2::<f64>::zeros((n, n));
-    for i in 0..n {
-        sigma_cur[[i, i]] = cov[[i, i]];
-        k_mat[[i, i]] = 1.0 / cov[[i, i]];
-    }
+    // IPS is equivariant under diagonal rescaling. Check the fit in
+    // correlation units so tiny variances cannot satisfy it by accident.
+    let target = covariance_to_correlation(cov);
+    let mut k_mat = Array2::<f64>::eye(n);
+    let mut sigma_cur = Array2::<f64>::eye(n);
+    let inverses: Vec<_> = cliques
+        .iter()
+        .map(|c| {
+            let block = submatrix(&target.view(), c);
+            covariance_cholesky(&block.view())?;
+            invert_matrix(&block.view())
+        })
+        .collect::<Result<_, String>>()?;
 
     for _ in 0..max_iters {
-        for c in cliques {
+        for (c, inv_target) in cliques.iter().zip(&inverses) {
             if c.is_empty() {
                 continue;
             }
-            let target_cc = submatrix(cov, c);
             let cur_cc = submatrix(&sigma_cur.view(), c);
-            let inv_target = invert_matrix(&target_cc.view())?;
             let inv_cur = invert_matrix(&cur_cc.view())?;
             for (r, &ri) in c.iter().enumerate() {
                 for (col, &ci) in c.iter().enumerate() {
@@ -620,10 +1513,31 @@ pub fn constrained_maximum_entropy_covariance(
             }
             sigma_cur = invert_matrix(&k_mat.view())?;
         }
-        if cliques.iter().all(|c| c.iter().all(|&i| c.iter().all(|&j| {
-            (sigma_cur[[i, j]] - cov[[i, j]]).abs() <= tol
-        }))) {
-            return Ok(sigma_cur);
+        if cliques.iter().all(|c| {
+            c.iter().all(|&i| {
+                c.iter()
+                    .all(|&j| (sigma_cur[[i, j]] - target[[i, j]]).abs() <= tol)
+            })
+        }) {
+            // Restore the specified entries exactly in physical units.
+            // If that correction leaves the PD cone, refine the fit.
+            let mut fit = Array2::from_shape_fn((n, n), |(i, j)| {
+                let v = 0.5 * (sigma_cur[[i, j]] + sigma_cur[[j, i]]);
+                v * (cov[[i, i]].sqrt() * cov[[j, j]].sqrt())
+            });
+            for i in 0..n {
+                fit[[i, i]] = cov[[i, i]];
+            }
+            for c in cliques {
+                for &i in c {
+                    for &j in c {
+                        fit[[i, j]] = cov[[i, j]];
+                    }
+                }
+            }
+            if covariance_cholesky(&fit.view()).is_ok() {
+                return Ok(fit);
+            }
         }
     }
     Err("Gaussian IPS did not match all constrained marginals within tolerance".into())
@@ -658,17 +1572,68 @@ pub fn connected_information(
 // Decompositions (PED, PID, GID, Phi-ID, I_dep)
 // =========================================================================
 
+fn validate_local_model(cov: &ArrayView2<f64>) -> Result<(), String> {
+    if !crate::core_math::finite_symmetric(cov) || covariance_cholesky(cov).is_err() {
+        return Err("Gaussian decomposition requires a finite, positive definite covariance on the selected variables".into());
+    }
+    Ok(())
+}
+
+// Each antichain contains groups that recur in many other nodes.
+// Reuse a single group MI across the lattice, including product lattices.
+fn gaussian_mmi<'a, A: 'a>(
+    model: &empirical::Decomposition,
+    n_inputs: usize,
+    lattice: &'a Lattice<A>,
+    groups: impl Fn(&'a A) -> (&'a Atom, &'a Atom),
+) -> Result<Vec<f64>, String> {
+    let mut mi = FxHashMap::default();
+    let mut total = Vec::with_capacity(lattice.atoms.len());
+    for atom in &lattice.atoms {
+        let (left, right) = groups(atom);
+        let mut minimum = f64::INFINITY;
+        for a in left {
+            for b in right {
+                let key = (a, b);
+                let value = match mi.get(&key) {
+                    Some(&v) => v,
+                    None => {
+                        let y: Vec<_> = b.iter().map(|&i| i + n_inputs).collect();
+                        let v = model.information(a, &y, &[])?;
+                        if !v.is_finite() {
+                            return Err(
+                                "MMI requires finite mutual informations for every selected group"
+                                    .into(),
+                            );
+                        }
+                        mi.insert(key, v);
+                        v
+                    }
+                };
+                minimum = minimum.min(value);
+            }
+        }
+        total.push(minimum);
+    }
+    Ok(total)
+}
+
 pub fn local_precompute_sources(
     data: &ArrayView2<f64>,
     cov: Option<&ArrayView2<f64>>,
 ) -> Result<FxHashMap<Vec<usize>, Array2<f64>>, String> {
-    let cov_ = resolve_cov(cov, data)?;
-    let n = data.nrows();
-    let all_idxs: Vec<usize> = (0..n).collect();
-    let subsets = powerset_nonempty(&all_idxs);
+    crate::core_math::check_subset_size(data.nrows(), None)?;
+    precompute_sources(&LocalGaussian::new(data, cov)?)
+}
+
+fn precompute_sources(
+    model: &LocalGaussian<'_>,
+) -> Result<FxHashMap<Vec<usize>, Array2<f64>>, String> {
+    let all_idxs: Vec<usize> = (0..model.data.nrows()).collect();
+    model.validate(&all_idxs)?;
     let mut out = FxHashMap::default();
-    for s in subsets {
-        let h = local_differential_entropy(data, Some(&cov_.view()), Some(&s))?;
+    for s in powerset_nonempty(&all_idxs) {
+        let h = model.surprisal(&s)?;
         out.insert(s, h);
     }
     Ok(out)
@@ -678,11 +1643,16 @@ pub fn hmin_differential_redundancy(
     atom: &Atom,
     sources: &FxHashMap<Vec<usize>, Array2<f64>>,
 ) -> Vec<f64> {
-    let first = &sources[&atom[0]];
-    let n_samples = first.ncols();
+    let key = |g: &[usize]| {
+        let mut v = g.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let n_samples = sources[&key(&atom[0])].ncols();
     let mut h_min = vec![f64::INFINITY; n_samples];
     for s in atom {
-        let vals = &sources[s];
+        let vals = &sources[&key(s)];
         for t in 0..n_samples {
             if vals[[0, t]] < h_min[t] {
                 h_min[t] = vals[[0, t]];
@@ -729,6 +1699,9 @@ pub fn mmi_differential_redundancy_phiid(
     mn
 }
 
+/// Combine supplied binary64 surprisals. For held-out data with large
+/// densities or very weak dependence, use partial_information_decomposition
+/// so the component differences are evaluated before rounding.
 pub fn ipm_differential_redundancy_pid(
     atom: &Atom,
     num_inputs: usize,
@@ -750,10 +1723,12 @@ pub fn ipm_differential_redundancy_pid(
     let mn_joint = hmin_differential_redundancy(&joint_atom, sources);
     let n = mn_inputs.len();
     (0..n)
-        .map(|t| mn_inputs[t] + h_target[[0, t]] - mn_joint[t])
+        .map(|t| crate::core_math::compensated_sum([mn_inputs[t], -mn_joint[t], h_target[[0, t]]]))
         .collect()
 }
 
+/// Combine supplied binary64 surprisals. Use integrated_information_decomposition
+/// to retain the original density contrasts on extreme observations.
 pub fn ipm_differential_redundancy_phiid(
     atom: &ProductAtom,
     num_inputs: usize,
@@ -775,6 +1750,7 @@ pub fn ipm_differential_redundancy_phiid(
             let mut key = s1.clone();
             key.extend_from_slice(s2);
             key.sort_unstable();
+            key.dedup();
             let vals = &sources[&key];
             for t in 0..n {
                 if vals[[0, t]] < mn_joint[t] {
@@ -784,7 +1760,7 @@ pub fn ipm_differential_redundancy_phiid(
         }
     }
     (0..n)
-        .map(|t| mn_inputs[t] + mn_target[t] - mn_joint[t])
+        .map(|t| crate::core_math::compensated_sum([mn_inputs[t], -mn_joint[t], mn_target[t]]))
         .collect()
 }
 
@@ -798,34 +1774,75 @@ pub fn partial_entropy_decomposition(
     if !(2..=4).contains(&num_inputs) {
         return Err("PED supports 2, 3, or 4 inputs.".into());
     }
-    let cov_ = resolve_cov(cov, data)?;
-    let sub_d = subrows(data, &idxs);
-    let sub_c = submatrix(&cov_.view(), &idxs);
-    let sources = local_precompute_sources(&sub_d.view(), Some(&sub_c.view()))?;
-    let lattice = build_single_lattice(num_inputs)?;
-
-    let total: Vec<Vec<f64>> = lattice
-        .atoms
-        .iter()
-        .map(|atom| hmin_differential_redundancy(atom, &sources))
-        .collect();
-    let pi = mobius_inversion_vec(&lattice, &total);
-    let n_samples = data.ncols();
-
-    let mut ptw = Vec::with_capacity(lattice.atoms.len());
-    let mut avg = Vec::with_capacity(lattice.atoms.len());
-    for (atom, vals) in lattice.atoms.into_iter().zip(pi.into_iter()) {
-        let mean = vals.iter().sum::<f64>() / (n_samples as f64);
-        let arr = Array2::from_shape_vec((1, n_samples), vals).map_err(|e| e.to_string())?;
-        ptw.push((atom.clone(), arr));
-        avg.push((atom, mean));
-    }
-    Ok((ptw, avg))
+    let model = LocalGaussian::new(data, cov)?;
+    crate::core_math::check_indices(data.nrows(), &[&idxs])?;
+    model.validate(&idxs)?;
+    let mut revisit = vec![false; data.ncols()];
+    let mut result = hmin_atoms(
+        &idxs,
+        |ids| {
+            let mut h = model.surprisal_parts(ids)?;
+            quadratic::mark(&mut h, &mut revisit);
+            Ok(HminSource::entropy(h))
+        },
+        atom_row,
+    )?;
+    quadratic::hmin(&model, None, &idxs, &revisit, &mut result)?;
+    Ok(result)
 }
 
 pub enum ContinuousPidOutput {
     Mmi(Vec<(Atom, f64)>),
     Ipm(Vec<(Atom, Array2<f64>)>, Vec<(Atom, f64)>),
+}
+
+fn gaussian_ipm<'a, A: Clone>(
+    model: &LocalGaussian<'_>,
+    n_inputs: usize,
+    target_sets: &[Vec<usize>],
+    lattice: &'a Lattice<A>,
+    groups: impl Fn(&'a A) -> (&'a Atom, &'a Atom),
+) -> Result<LocalAtoms<Array2<f64>, A>, String> {
+    let data = &model.data.view();
+    model.validate(&(0..data.nrows()).collect::<Vec<_>>())?;
+    let inputs = powerset_nonempty(&(0..n_inputs).collect::<Vec<_>>());
+    let mut left = FxHashMap::default();
+    let mut right = FxHashMap::default();
+    let mut ratios = FxHashMap::default();
+    let mut revisit = vec![false; data.ncols()];
+    for a in &inputs {
+        let mut h = model.surprisal_parts(a)?;
+        quadratic::mark(&mut h, &mut revisit);
+        left.insert(a.clone(), h);
+    }
+    for b in target_sets {
+        let mapped: Vec<_> = b.iter().map(|&i| i + n_inputs).collect();
+        let mut h = if target_sets.len() == 1 {
+            vec![CompensatedSum::default(); data.ncols()]
+        } else {
+            model.surprisal_parts(&mapped)?
+        };
+        quadratic::mark(&mut h, &mut revisit);
+        right.insert(b.clone(), h);
+        let mut scores = FxHashMap::default();
+        for a in &inputs {
+            let mut ratio = information_for(model, a, &mapped, &[])?;
+            quadratic::mark(&mut ratio, &mut revisit);
+            scores.insert(a.clone(), ratio);
+        }
+        ratios.insert(b.clone(), scores);
+    }
+    let mut result = ratio_ipm(lattice, &left, &right, &ratios, &groups)?;
+    quadratic::ipm(
+        model,
+        n_inputs,
+        target_sets,
+        lattice,
+        groups,
+        &revisit,
+        &mut result,
+    )?;
+    Ok(result)
 }
 
 pub fn partial_information_decomposition(
@@ -835,6 +1852,9 @@ pub fn partial_information_decomposition(
     cov: Option<&ArrayView2<f64>>,
     redundancy_function: &str,
 ) -> Result<ContinuousPidOutput, String> {
+    if target.is_empty() {
+        return Err("PID requires at least one target variable".into());
+    }
     if redundancy_function != "ipm" && redundancy_function != "mmi" {
         return Err("The available redundancy functions are 'ipm' and 'mmi'.".into());
     }
@@ -845,16 +1865,9 @@ pub fn partial_information_decomposition(
     let lattice = build_single_lattice(num_inputs)?;
 
     if redundancy_function == "mmi" {
-        let cov_owned: Array2<f64> = match (cov, data) {
-            (Some(c), _) => c.to_owned(),
-            (None, Some(d)) => cov_matrix(d, 0.0),
-            (None, None) => return Err("Either data or cov must be provided.".into()),
-        };
-        let total: Vec<f64> = lattice
-            .atoms
-            .iter()
-            .map(|atom| mmi_differential_redundancy_pid(atom, inputs, target, &cov_owned.view()))
-            .collect();
+        let law = empirical::Decomposition::new(&[inputs, target].concat(), data, cov)?;
+        let y = vec![(0..target.len()).collect()];
+        let total = gaussian_mmi(&law, num_inputs, &lattice, |a| (a, &y))?;
         let pi = mobius_inversion_scalar(&lattice, &total);
         return Ok(ContinuousPidOutput::Mmi(
             lattice.atoms.into_iter().zip(pi).collect(),
@@ -862,29 +1875,12 @@ pub fn partial_information_decomposition(
     }
 
     let d = data.ok_or("You must provide data for the ipm redundancy function.")?;
-    let cov_ = resolve_cov(cov, d)?;
     let mut joint = Vec::with_capacity(inputs.len() + target.len());
     joint.extend_from_slice(inputs);
     joint.extend_from_slice(target);
-    let sub_d = subrows(d, &joint);
-    let sub_c = submatrix(&cov_.view(), &joint);
-    let sources = local_precompute_sources(&sub_d.view(), Some(&sub_c.view()))?;
-
-    let total: Vec<Vec<f64>> = lattice
-        .atoms
-        .iter()
-        .map(|atom| ipm_differential_redundancy_pid(atom, inputs.len(), target.len(), &sources))
-        .collect();
-    let pi = mobius_inversion_vec(&lattice, &total);
-    let n_samples = d.ncols();
-    let mut ptw = Vec::with_capacity(lattice.atoms.len());
-    let mut avg = Vec::with_capacity(lattice.atoms.len());
-    for (atom, vals) in lattice.atoms.into_iter().zip(pi.into_iter()) {
-        let mean = vals.iter().sum::<f64>() / (n_samples as f64);
-        let arr = Array2::from_shape_vec((1, n_samples), vals).map_err(|e| e.to_string())?;
-        ptw.push((atom.clone(), arr));
-        avg.push((atom, mean));
-    }
+    let model = LocalGaussian::new(d, cov)?.project(&joint)?;
+    let y = vec![(0..target.len()).collect()];
+    let (ptw, avg) = gaussian_ipm(&model, num_inputs, &y, &lattice, |a| (a, &y))?;
     Ok(ContinuousPidOutput::Ipm(ptw, avg))
 }
 
@@ -916,16 +1912,8 @@ pub fn integrated_information_decomposition(
     let lattice = build_product_lattice(&l1, &l2);
 
     if redundancy_function == "mmi" {
-        let cov_owned: Array2<f64> = match (cov, data) {
-            (Some(c), _) => c.to_owned(),
-            (None, Some(d)) => cov_matrix(d, 0.0),
-            (None, None) => return Err("Either data or cov must be provided.".into()),
-        };
-        let total: Vec<f64> = lattice
-            .atoms
-            .iter()
-            .map(|atom| mmi_differential_redundancy_phiid(atom, inputs, target, &cov_owned.view()))
-            .collect();
+        let law = empirical::Decomposition::new(&[inputs, target].concat(), data, cov)?;
+        let total = gaussian_mmi(&law, num_inputs, &lattice, |a| (&a.0, &a.1))?;
         let pi = mobius_inversion_scalar(&lattice, &total);
         return Ok(ContinuousPhiIdOutput::Mmi(
             lattice.atoms.into_iter().zip(pi).collect(),
@@ -933,29 +1921,12 @@ pub fn integrated_information_decomposition(
     }
 
     let d = data.ok_or("You must provide data for the ipm redundancy function.")?;
-    let cov_ = resolve_cov(cov, d)?;
     let mut joint = Vec::with_capacity(num_inputs + num_target);
     joint.extend_from_slice(inputs);
     joint.extend_from_slice(target);
-    let sub_d = subrows(d, &joint);
-    let sub_c = submatrix(&cov_.view(), &joint);
-    let sources = local_precompute_sources(&sub_d.view(), Some(&sub_c.view()))?;
-
-    let total: Vec<Vec<f64>> = lattice
-        .atoms
-        .iter()
-        .map(|atom| ipm_differential_redundancy_phiid(atom, num_inputs, num_target, &sources))
-        .collect();
-    let pi = mobius_inversion_vec(&lattice, &total);
-    let n_samples = d.ncols();
-    let mut ptw = Vec::with_capacity(lattice.atoms.len());
-    let mut avg = Vec::with_capacity(lattice.atoms.len());
-    for (atom, vals) in lattice.atoms.into_iter().zip(pi.into_iter()) {
-        let mean = vals.iter().sum::<f64>() / (n_samples as f64);
-        let arr = Array2::from_shape_vec((1, n_samples), vals).map_err(|e| e.to_string())?;
-        ptw.push((atom.clone(), arr));
-        avg.push((atom, mean));
-    }
+    let model = LocalGaussian::new(d, cov)?.project(&joint)?;
+    let target_sets = powerset_nonempty(&(0..num_target).collect::<Vec<_>>());
+    let (ptw, avg) = gaussian_ipm(&model, num_inputs, &target_sets, &lattice, |a| (&a.0, &a.1))?;
     Ok(ContinuousPhiIdOutput::Ipm(ptw, avg))
 }
 
@@ -965,18 +1936,36 @@ pub fn generalized_information_decomposition(
     cov_posterior: &ArrayView2<f64>,
     cov_prior: &ArrayView2<f64>,
 ) -> Result<(Vec<(Atom, Array2<f64>)>, Vec<(Atom, f64)>), String> {
-    let (ptw_prior, _) = partial_entropy_decomposition(data, Some(inputs), Some(cov_prior))?;
-    let (ptw_post, _) = partial_entropy_decomposition(data, Some(inputs), Some(cov_posterior))?;
-    let n_samples = data.ncols() as f64;
-    let mut ptw = Vec::with_capacity(ptw_prior.len());
-    let mut avg = Vec::with_capacity(ptw_prior.len());
-    for ((atom, pr), (_, po)) in ptw_prior.into_iter().zip(ptw_post.into_iter()) {
-        let diff = pr - po;
-        let mean = diff.iter().sum::<f64>() / n_samples;
-        ptw.push((atom.clone(), diff));
-        avg.push((atom, mean));
+    if !(2..=4).contains(&inputs.len()) {
+        return Err("GID supports 2, 3, or 4 inputs.".into());
     }
-    Ok((ptw, avg))
+    crate::core_math::check_indices(data.nrows(), &[inputs])?;
+    if cov_prior.dim() != (data.nrows(), data.nrows()) || cov_posterior.dim() != cov_prior.dim() {
+        return Err(
+            "The data and both covariance matrices must have the same dimensionality".into(),
+        );
+    }
+    let prior = LocalGaussian::new(data, Some(cov_prior))?;
+    validate_local_model(&submatrix(cov_prior, inputs).view())?;
+    validate_local_model(&submatrix(cov_posterior, inputs).view())?;
+    let mut revisit = vec![false; data.ncols()];
+    let mut result = hmin_atoms(
+        inputs,
+        |ids| {
+            let mut delta = local_kl_parts(
+                &submatrix(cov_posterior, ids).view(),
+                &submatrix(cov_prior, ids).view(),
+                &subrows(data, ids).view(),
+            )?;
+            let mut h = prior.surprisal_parts(ids)?;
+            quadratic::mark(&mut h, &mut revisit);
+            quadratic::mark(&mut delta, &mut revisit);
+            Ok(HminSource::contrast(h, delta))
+        },
+        atom_row,
+    )?;
+    quadratic::hmin(&prior, Some(cov_posterior), inputs, &revisit, &mut result)?;
+    Ok(result)
 }
 
 pub fn idep_partial_information_decomposition(
@@ -986,92 +1975,65 @@ pub fn idep_partial_information_decomposition(
     cov: Option<&ArrayView2<f64>>,
     data: Option<&ArrayView2<f64>>,
 ) -> Result<IDepResult, String> {
-    let cov_owned: Array2<f64> = match (cov, data) {
-        (Some(c), _) => c.to_owned(),
-        (None, Some(d)) => cov_matrix(d, 0.0),
-        (None, None) => return Err("Either cov or data must be provided.".into()),
+    let order = [target, input_0, input_1].concat();
+    if target.is_empty()
+        || input_0.is_empty()
+        || input_1.is_empty()
+        || order
+            .iter()
+            .enumerate()
+            .any(|(i, &v)| order[..i].contains(&v))
+    {
+        return Err(
+            "I_dep requires a square covariance and distinct, nonempty, in-range groups".into(),
+        );
+    }
+    let law = empirical::Decomposition::new(&order, if cov.is_some() { None } else { data }, cov)?;
+    law.validate()?;
+    let t = target.len();
+    let right = t + input_0.len();
+    let target: Vec<_> = (0..t).collect();
+    let input_0: Vec<_> = (t..right).collect();
+    let input_1: Vec<_> = (right..order.len()).collect();
+    let a = law.information(&input_0, &target, &[])?;
+    let b = law.information(&input_1, &target, &[])?;
+    let shared = if t == 1 {
+        // For a scalar target the completion has one canonical
+        // correlation, R0*R1. Work with the unexplained variance for
+        // strong predictors to avoid rounding the product to one.
+        let (lo, hi) = (a.min(b), a.max(b));
+        let r2 = -(-2.0 * lo).exp_m1();
+        if r2 < 0.5 {
+            -0.5 * (r2 * (-2.0 * hi).exp_m1()).ln_1p()
+        } else {
+            lo - 0.5 * (r2 * (2.0 * (lo - hi)).exp()).ln_1p()
+        }
+    } else {
+        law.product_information(t, right)?
     };
-    let c = cov_owned.view();
-    let (n0, n1, nt) = (input_0.len(), input_1.len(), target.len());
-
-    let c00 = submatrix(&c, input_0);
-    let c11 = submatrix(&c, input_1);
-    let ctt = submatrix(&c, target);
-    let c01 = submatrix_rect(&c, input_0, input_1);
-    let c0t = submatrix_rect(&c, input_0, target);
-    let c1t = submatrix_rect(&c, input_1, target);
-
-    // Lower Cholesky L -> inv(L) = inv(U)^T where U = L^T
-    let l00 = cholesky_lower(&c00.view())?;
-    let l11 = cholesky_lower(&c11.view())?;
-    let ltt = cholesky_lower(&ctt.view())?;
-
-    let inv_l00 = invert_lower_triangular(&l00.view())?;
-    let inv_l11 = invert_lower_triangular(&l11.view())?;
-    let inv_ltt = invert_lower_triangular(&ltt.view())?;
-
-    // P = inv(U00)^T C01 inv(U11) = inv(L00) C01 inv(L11)^T
-    let p_mat = inv_l00.dot(&c01).dot(&inv_l11.t());
-    let q_mat = inv_l00.dot(&c0t).dot(&inv_ltt.t());
-    let r_mat = inv_l11.dot(&c1t).dot(&inv_ltt.t());
-
-    let mut x01 = Vec::with_capacity(n0 + n1);
-    x01.extend_from_slice(input_0);
-    x01.extend_from_slice(input_1);
-
-    let mi_x0_y = mutual_information(input_0, target, &c);
-    let mi_x1_y = mutual_information(input_1, target, &c);
-    let mi_x01_y = mutual_information(&x01, target, &c);
-
-    let edge_b = mi_x0_y;
-
-    let eye_n1 = Array2::<f64>::eye(n1);
-    let eye_nt = Array2::<f64>::eye(nt);
-    let num_mat = &eye_n1 - &r_mat.dot(&q_mat.t()).dot(&q_mat).dot(&r_mat.t());
-    let den1_mat = &eye_nt - &q_mat.t().dot(&q_mat);
-    let den2_mat = &eye_nt - &r_mat.t().dot(&r_mat);
-
-    let edge_i = 0.5
-        * (slogdet(&num_mat.view()).1
-            - slogdet(&den1_mat.view()).1
-            - slogdet(&den2_mat.view()).1)
-        - mi_x1_y;
-
-    let total_dim = n0 + n1 + nt;
-    let mut sigma_z = Array2::<f64>::eye(total_dim);
-    for i in 0..n0 {
-        for j in 0..n1 {
-            sigma_z[[i, n0 + j]] = p_mat[[i, j]];
-            sigma_z[[n0 + j, i]] = p_mat[[i, j]];
-        }
-        for j in 0..nt {
-            sigma_z[[i, n0 + n1 + j]] = q_mat[[i, j]];
-            sigma_z[[n0 + n1 + j, i]] = q_mat[[i, j]];
+    let (weak, other) = if a <= b {
+        (&input_0, &input_1)
+    } else {
+        (&input_1, &input_0)
+    };
+    // A Gaussian is fully specified by its pairwise marginals.
+    // Two equivalent expressions give the observed co-information.
+    // Subtract the smaller pair of scores when correlations are weak.
+    let sources = law.information(&input_0, &input_1, &[])?;
+    if sources < a.min(b) {
+        let co = sources - law.information(&input_0, &input_1, &target)?;
+        if [a, b, shared, co].iter().all(|v| v.is_finite()) {
+            let red = shared.max(co).min(a).min(b);
+            return Ok(IDepResult {
+                red,
+                unq0: a - red,
+                unq1: b - red,
+                syn: (red - co).max(0.0),
+            });
         }
     }
-    for i in 0..n1 {
-        for j in 0..nt {
-            sigma_z[[n0 + i, n0 + n1 + j]] = r_mat[[i, j]];
-            sigma_z[[n0 + n1 + j, n0 + i]] = r_mat[[i, j]];
-        }
-    }
-
-    let ptp_mat = &eye_n1 - &p_mat.t().dot(&p_mat);
-    let k_num = 0.5 * slogdet(&ptp_mat.view()).1;
-    let k_den = 0.5 * slogdet(&sigma_z.view()).1;
-    let edge_k = k_num - k_den - mi_x1_y;
-
-    let unq0 = edge_b.min(edge_i).min(edge_k);
-    let red = mi_x0_y - unq0;
-    let unq1 = mi_x1_y - red;
-    let syn = mi_x01_y - mi_x1_y - unq0;
-
-    Ok(IDepResult {
-        unq0,
-        unq1,
-        red,
-        syn,
-    })
+    let cmi = law.information(weak, &target, other)?;
+    IDepResult::from_dependency_edges(a, b, shared, cmi, cmi)
 }
 
 // =========================================================================
@@ -1092,37 +2054,41 @@ pub fn alpha_synergistic_entropy(
     }
     let idxs_ = resolve_idxs(idxs, data.nrows());
     let n = idxs_.len();
+    if num_samples.is_none() {
+        crate::core_math::check_subset_size(n, Some(alpha))?;
+    }
     if num_samples == Some(0) {
         return Err("num_samples must be positive".into());
     }
     if alpha == 0 || alpha > n {
         return Err(format!("alpha must be in 1..={}, got {}", n, alpha));
     }
-    let cov_ = resolve_cov(cov, data)?;
-    let n_samples = data.ncols();
-    let h_whole = local_differential_entropy(data, Some(&cov_.view()), Some(&idxs_))?;
+    let model = LocalGaussian::new(data, cov)?;
+    crate::core_math::check_indices(data.nrows(), &[&idxs_])?;
+    model.validate(&idxs_)?;
+    let h = model.surprisal(&idxs_)?;
+    let (a, _) = alpha_entropy(&model, &idxs_, &h, alpha, num_samples, definition, seed)?;
+    let mean = a.iter().sum::<f64>() / a.len() as f64;
+    Ok((a, mean))
+}
+
+fn alpha_entropy(
+    model: &LocalGaussian<'_>,
+    idxs_: &[usize],
+    h_whole: &Array2<f64>,
+    alpha: usize,
+    num_samples: Option<usize>,
+    definition: &str,
+    seed: u64,
+) -> Result<(Array2<f64>, Array2<f64>), String> {
+    let n = idxs_.len();
+    let n_samples = model.data.ncols();
 
     if alpha == n {
-        let avg = h_whole.iter().sum::<f64>() / (n_samples as f64);
-        return Ok((h_whole, avg));
+        return Ok((h_whole.clone(), Array2::zeros((1, n_samples))));
     }
 
-    let local_all: Vec<usize> = (0..n).collect();
-    let subsets: Vec<Vec<usize>> = match num_samples {
-        None => combinations(&local_all, alpha),
-        Some(ns) => {
-            let mut rng = ChaCha8Rng::seed_from_u64(seed);
-            let mut seen: FxHashSet<Vec<usize>> = FxHashSet::default();
-            for _ in 0..ns {
-                let mut pool = local_all.clone();
-                pool.shuffle(&mut rng);
-                let mut sub = pool[..alpha].to_vec();
-                sub.sort_unstable();
-                seen.insert(sub);
-            }
-            seen.into_iter().collect()
-        }
-    };
+    let subsets = crate::core_math::alpha_subsets(n, alpha, num_samples, seed);
     let num_src = subsets.len() as f64;
     let init = match definition {
         "min" => f64::INFINITY,
@@ -1131,34 +2097,48 @@ pub fn alpha_synergistic_entropy(
     };
     let mut agg = Array2::<f64>::from_elem((1, n_samples), init);
 
+    // Also accumulate the complementary extremum. Successive orders
+    // can differ by a few nats even when both share a huge log score.
+    let mut comp = Array2::from_elem((1, n_samples), -init);
     for sub in &subsets {
         let src_set: FxHashSet<usize> = sub.iter().copied().collect();
         let comp_idxs: Vec<usize> = (0..n)
             .filter(|i| !src_set.contains(i))
             .map(|i| idxs_[i])
             .collect();
-        let h_comp = local_differential_entropy(data, Some(&cov_.view()), Some(&comp_idxs))?;
+        let h_comp = model.surprisal(&comp_idxs)?;
+        let cancellation = h_whole.iter().zip(h_comp.iter()).any(|(a, b)| {
+            (a - b).abs() <= 1e-4 * (a.abs() + b.abs()) || !a.is_finite() || !b.is_finite()
+        });
+        let direct = if cancellation {
+            let ids: Vec<_> = sub.iter().map(|&j| idxs_[j]).collect();
+            Some(model.conditional_surprisal(&ids, &comp_idxs)?)
+        } else {
+            None
+        };
         for t in 0..n_samples {
-            let h_cond = h_whole[[0, t]] - h_comp[[0, t]];
+            let h = h_comp[[0, t]];
+            let cond = direct
+                .as_ref()
+                .map_or_else(|| h_whole[[0, t]] - h, |a| a[[0, t]]);
+            let (u, v) = (&mut agg[[0, t]], &mut comp[[0, t]]);
             match definition {
                 "min" => {
-                    if h_cond < agg[[0, t]] {
-                        agg[[0, t]] = h_cond;
-                    }
+                    *u = u.min(cond);
+                    *v = v.max(h);
                 }
                 "max" => {
-                    if h_cond > agg[[0, t]] {
-                        agg[[0, t]] = h_cond;
-                    }
+                    *u = u.max(cond);
+                    *v = v.min(h);
                 }
                 _ => {
-                    agg[[0, t]] += h_cond / num_src;
+                    *u += cond / num_src;
+                    *v += h / num_src;
                 }
             }
         }
     }
-    let avg = agg.iter().sum::<f64>() / (n_samples as f64);
-    Ok((agg, avg))
+    Ok((agg, comp))
 }
 
 pub fn partial_entropy_spectra(
@@ -1171,18 +2151,31 @@ pub fn partial_entropy_spectra(
 ) -> Result<(Array2<f64>, Vec<f64>), String> {
     let idxs_ = resolve_idxs(idxs, data.nrows());
     let n = idxs_.len();
+    if num_samples.is_none() {
+        crate::core_math::check_subset_size(n, None)?;
+    }
+    if n == 0 {
+        return Err("Entropy spectra require at least one variable".into());
+    }
     let n_samples = data.ncols();
-    let cov_ = resolve_cov(cov, data)?;
+    if num_samples == Some(0) || !matches!(definition, "min" | "max" | "avg") {
+        return Err("Choose min, max or avg and a positive sample count".into());
+    }
+    crate::core_math::check_indices(data.nrows(), &[&idxs_])?;
+    let model = LocalGaussian::new(data, cov)?;
+    model.validate(&idxs_)?;
+    let h = model.surprisal(&idxs_)?;
 
     let mut spectra = Array2::<f64>::zeros((n, n_samples));
-    let mut cum = vec![0.0; n_samples];
+    let mut cum = vec![0.0_f64; n_samples];
+    let mut rem = h.clone();
     let mut avg_spec = Vec::with_capacity(n);
 
     for alpha in 1..=n {
-        let (syn_a, _) = alpha_synergistic_entropy(
-            data,
-            Some(&cov_.view()),
-            Some(&idxs_),
+        let (syn_a, complement) = alpha_entropy(
+            &model,
+            &idxs_,
+            &h,
             alpha,
             num_samples,
             definition,
@@ -1190,7 +2183,14 @@ pub fn partial_entropy_spectra(
         )?;
         let mut s_sum = 0.0;
         for t in 0..n_samples {
-            let val = syn_a[[0, t]] - cum[t];
+            let val = if rem[[0, t]].abs() + complement[[0, t]].abs()
+                < syn_a[[0, t]].abs() + cum[t].abs()
+            {
+                rem[[0, t]] - complement[[0, t]]
+            } else {
+                syn_a[[0, t]] - cum[t]
+            };
+            rem[[0, t]] = complement[[0, t]];
             spectra[[alpha - 1, t]] = val;
             cum[t] = syn_a[[0, t]];
             s_sum += val;
@@ -1198,6 +2198,137 @@ pub fn partial_entropy_spectra(
         avg_spec.push(s_sum / (n_samples as f64));
     }
     Ok((spectra, avg_spec))
+}
+
+// If h is a reference surprisal and d = h - h', track the difference
+// between extrema without ever subtracting two entropy-sized numbers.
+// max(h) - max(h - d) = min_i(d_i + max(h) - h_i).
+// For minima reverse both signs. The update also handles tied extrema.
+fn update_contrast(best: &mut f64, diff: &mut f64, h: f64, d: f64, maximum: bool) {
+    let gap = h - *best;
+    if maximum {
+        *diff = (*diff + gap.max(0.0)).min(d - gap.min(0.0));
+        *best = best.max(h);
+    } else {
+        *diff = (*diff + gap.min(0.0)).max(d - gap.max(0.0));
+        *best = best.min(h);
+    }
+}
+
+// Cumulative order a equals the full log ratio minus the remaining
+// contrast of the complements. Differencing successive remainders gives
+// each order, including the final order with an empty complement.
+fn contrast_spectra(
+    reference: &LocalGaussian<'_>,
+    ids: &[usize],
+    num_samples: Option<usize>,
+    definition: &str,
+    seed: u64,
+    score: impl Fn(&[usize]) -> Result<Array2<f64>, String>,
+    conditioned: impl Fn(&[usize], &[usize]) -> Result<Array2<f64>, String>,
+) -> Result<(Array2<f64>, Vec<f64>), String> {
+    let n = ids.len();
+    let m = reference.data.ncols();
+    if n == 0 || m == 0 || num_samples == Some(0) {
+        return Err("Spectra require nonempty variables and a positive sample count".into());
+    }
+    if !matches!(definition, "min" | "max" | "avg") {
+        return Err("Choose min, max or avg for a spectrum".into());
+    }
+    if num_samples.is_none() {
+        crate::core_math::check_subset_size(n, None)?;
+    }
+    // A very unlikely observation can contribute an enormous common
+    // term to adjacent complements. In that case recover the order
+    // from the two conditional laws on exactly the same sampled sets.
+    let direct = |a: usize| -> Result<Array2<f64>, String> {
+        let mut values = Array2::zeros((2, m));
+        if a == 0 {
+            return Ok(values);
+        }
+        let subsets =
+            crate::core_math::alpha_subsets(n, a, num_samples, seed.wrapping_add(a as u64));
+        for (j, selected) in subsets.iter().enumerate() {
+            let comp: Vec<_> = (0..n)
+                .filter(|i| selected.binary_search(i).is_err())
+                .map(|i| ids[i])
+                .collect();
+            let group: Vec<_> = selected.iter().map(|&i| ids[i]).collect();
+            let pair = [
+                reference.conditional_surprisal(&group, &comp)?,
+                conditioned(&group, &comp)?,
+            ];
+            for (mut out, scores) in values.rows_mut().into_iter().zip(pair) {
+                for (value, &score) in out.iter_mut().zip(scores.iter()) {
+                    *value = match definition {
+                        "avg" => *value + score / subsets.len() as f64,
+                        _ if j == 0 => score,
+                        "min" => f64::min(*value, score),
+                        _ => f64::max(*value, score),
+                    };
+                }
+            }
+        }
+        Ok(values)
+    };
+    let mut previous = score(ids)?;
+    let mut orders = Array2::<f64>::zeros((n, m));
+    let mut averages = Vec::with_capacity(n);
+    for a in 1..=n {
+        let mut next = Array2::<f64>::zeros((1, m));
+        if a < n {
+            let subsets =
+                crate::core_math::alpha_subsets(n, a, num_samples, seed.wrapping_add(a as u64));
+            let mut best = vec![0.0; m];
+            for (j, selected) in subsets.iter().enumerate() {
+                let comp: Vec<_> = (0..n)
+                    .filter(|i| selected.binary_search(i).is_err())
+                    .map(|i| ids[i])
+                    .collect();
+                let d = score(&comp)?;
+                if definition == "avg" {
+                    next.scaled_add(1.0 / subsets.len() as f64, &d);
+                } else {
+                    let h = reference.surprisal(&comp)?;
+                    for t in 0..m {
+                        if j == 0 {
+                            best[t] = h[[0, t]];
+                            next[[0, t]] = d[[0, t]];
+                        } else {
+                            // A minimum conditional surprisal selects the
+                            // maximum complementary surprisal and vice versa.
+                            update_contrast(
+                                &mut best[t],
+                                &mut next[[0, t]],
+                                h[[0, t]],
+                                d[[0, t]],
+                                definition == "min",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let mut row = orders.row_mut(a - 1);
+        row.assign(&(&previous.row(0) - &next.row(0)));
+        if row.iter().enumerate().any(|(t, &v)| {
+            let magnitude = previous[[0, t]].abs().max(next[[0, t]].abs());
+            magnitude > 1.0 && v.abs() < 1e-4 * magnitude
+        }) {
+            let old = direct(a - 1)?;
+            let new = direct(a)?;
+            for t in 0..m {
+                let terms = [new[[0, t]], -new[[1, t]], -old[[0, t]], old[[1, t]]];
+                let alt_size = terms.iter().map(|x| x.abs()).fold(0.0, f64::max);
+                if alt_size < previous[[0, t]].abs().max(next[[0, t]].abs()) {
+                    row[t] = crate::core_math::compensated_sum(terms);
+                }
+            }
+        }
+        averages.push(row.iter().sum::<f64>() / m as f64);
+        previous = next;
+    }
+    Ok((orders, averages))
 }
 
 pub fn partial_kullback_leibler_spectra(
@@ -1209,13 +2340,30 @@ pub fn partial_kullback_leibler_spectra(
     definition: &str,
     seed: u64,
 ) -> Result<(Array2<f64>, Vec<f64>), String> {
-    let (prior_s, prior_a) =
-        partial_entropy_spectra(data, Some(cov_prior), idxs, num_samples, definition, seed)?;
-    let (post_s, post_a) =
-        partial_entropy_spectra(data, Some(cov_posterior), idxs, num_samples, definition, seed)?;
-    let diff_s = prior_s - post_s;
-    let diff_a: Vec<f64> = prior_a.iter().zip(post_a.iter()).map(|(a, b)| a - b).collect();
-    Ok((diff_s, diff_a))
+    let ids = resolve_idxs(idxs, data.nrows());
+    crate::core_math::check_indices(data.nrows(), &[&ids])?;
+    if cov_prior.dim() != (data.nrows(), data.nrows()) || cov_posterior.dim() != cov_prior.dim() {
+        return Err(
+            "The data and both covariance matrices must have the same dimensionality".into(),
+        );
+    }
+    let reference = LocalGaussian::new(data, Some(cov_prior))?;
+    let posterior = LocalGaussian::new(data, Some(cov_posterior))?;
+    contrast_spectra(
+        &reference,
+        &ids,
+        num_samples,
+        definition,
+        seed,
+        |s| {
+            local_kullback_leibler_divergence(
+                &submatrix(cov_posterior, s).view(),
+                &submatrix(cov_prior, s).view(),
+                &subrows(data, s).view(),
+            )
+        },
+        |s, c| posterior.conditional_surprisal(s, c),
+    )
 }
 
 pub fn partial_total_correlation_spectra(
@@ -1226,19 +2374,24 @@ pub fn partial_total_correlation_spectra(
     definition: &str,
     seed: u64,
 ) -> Result<(Array2<f64>, Vec<f64>), String> {
-    let cov_ = resolve_cov(cov, data)?;
-    let mut cov_prior = Array2::<f64>::zeros(cov_.raw_dim());
-    for i in 0..cov_.nrows() {
-        cov_prior[[i, i]] = cov_[[i, i]];
-    }
-    partial_kullback_leibler_spectra(
-        data,
-        &cov_.view(),
-        &cov_prior.view(),
-        idxs,
+    let ids = resolve_idxs(idxs, data.nrows());
+    crate::core_math::check_indices(data.nrows(), &[&ids])?;
+    let model = LocalGaussian::new(data, cov)?;
+    model.validate(&ids)?;
+    let independent = LocalGaussian {
+        fitted: false,
+        data: model.data.view().into(),
+        cov: Array2::from_diag(&model.cov.diag()).into(),
+        units: model.units.clone(),
+    };
+    contrast_spectra(
+        &independent,
+        &ids,
         num_samples,
         definition,
         seed,
+        |s| total_correlation_for(&model, s),
+        |s, c| model.conditional_surprisal(s, c),
     )
 }
 
@@ -1251,96 +2404,21 @@ pub fn partial_information_spectra(
     definition: &str,
     seed: u64,
 ) -> Result<(Array2<f64>, Vec<f64>), String> {
-    if !matches!(definition, "min" | "max" | "avg") {
-        return Err("The optional definitions are 'min', 'max', or 'avg'.".into());
+    if inputs.is_empty() || target.is_empty() {
+        return Err("Information spectra require nonempty input and target groups".into());
     }
-    let cov_ = resolve_cov(cov, data)?;
-    let n = inputs.len();
-    let n_samples = data.ncols();
-
-    // Unconditional input spectra
-    let (uncond_s, _) =
-        partial_entropy_spectra(data, Some(&cov_.view()), Some(inputs), num_samples, definition, seed)?;
-
-    // Target-conditioned input spectra: h(x^a | x^{-a}, y) = h(x, y) - h(x^{-a}, y)
-    let mut joint = Vec::with_capacity(n + target.len());
-    joint.extend_from_slice(inputs);
-    joint.extend_from_slice(target);
-    let h_joint = local_differential_entropy(data, Some(&cov_.view()), Some(&joint))?;
-    let h_target = local_differential_entropy(data, Some(&cov_.view()), Some(target))?;
-
-    let local_all: Vec<usize> = (0..n).collect();
-    let mut cond_s = Array2::<f64>::zeros((n, n_samples));
-    let mut cum = vec![0.0; n_samples];
-
-    for alpha in 1..=n {
-        let mut agg = if alpha == n {
-            &h_joint - &h_target
-        } else {
-            let subsets: Vec<Vec<usize>> = match num_samples {
-                None => combinations(&local_all, alpha),
-                Some(ns) => {
-                    let mut rng = ChaCha8Rng::seed_from_u64(seed.wrapping_add(alpha as u64));
-                    let mut seen: FxHashSet<Vec<usize>> = FxHashSet::default();
-                    for _ in 0..ns {
-                        let mut pool = local_all.clone();
-                        pool.shuffle(&mut rng);
-                        let mut sub = pool[..alpha].to_vec();
-                        sub.sort_unstable();
-                        seen.insert(sub);
-                    }
-                    seen.into_iter().collect()
-                }
-            };
-            let num_src = subsets.len() as f64;
-            let init = match definition {
-                "min" => f64::INFINITY,
-                "max" => f64::NEG_INFINITY,
-                _ => 0.0,
-            };
-            let mut a_arr = Array2::<f64>::from_elem((1, n_samples), init);
-            for sub in &subsets {
-                let src_set: FxHashSet<usize> = sub.iter().copied().collect();
-                let mut comp_y: Vec<usize> = (0..n)
-                    .filter(|i| !src_set.contains(i))
-                    .map(|i| inputs[i])
-                    .collect();
-                comp_y.extend_from_slice(target);
-                let h_comp_y = local_differential_entropy(data, Some(&cov_.view()), Some(&comp_y))?;
-                for t in 0..n_samples {
-                    let h_cond = h_joint[[0, t]] - h_comp_y[[0, t]];
-                    match definition {
-                        "min" => {
-                            if h_cond < a_arr[[0, t]] {
-                                a_arr[[0, t]] = h_cond;
-                            }
-                        }
-                        "max" => {
-                            if h_cond > a_arr[[0, t]] {
-                                a_arr[[0, t]] = h_cond;
-                            }
-                        }
-                        _ => {
-                            a_arr[[0, t]] += h_cond / num_src;
-                        }
-                    }
-                }
-            }
-            a_arr
-        };
-        for t in 0..n_samples {
-            let val = agg[[0, t]] - cum[t];
-            cond_s[[alpha - 1, t]] = val;
-            cum[t] = agg[[0, t]];
-        }
-        let _ = &mut agg;
-    }
-
-    let ptw = uncond_s - cond_s;
-    let avg: Vec<f64> = (0..n)
-        .map(|i| ptw.row(i).iter().sum::<f64>() / (n_samples as f64))
-        .collect();
-    Ok((ptw, avg))
+    crate::core_math::check_indices(data.nrows(), &[inputs, target])?;
+    let model = LocalGaussian::new(data, cov)?;
+    model.validate(&[inputs, target].concat())?;
+    contrast_spectra(
+        &model,
+        inputs,
+        num_samples,
+        definition,
+        seed,
+        |s| information_for(&model, s, target, &[]).map(crate::spectra::row),
+        |s, c| model.conditional_surprisal(s, &[c, target].concat()),
+    )
 }
 
 // =========================================================================
@@ -1371,6 +2449,40 @@ pub fn construct_csd_tensor(
     fs: f64,
     nperseg: usize,
 ) -> (Array3<Complex64>, Vec<f64>) {
+    let (mut s, units) = per_sample_spectrum(idxs, data, fs, nperseg);
+    let fs_unit = crate::core_math::binary_unit(fs);
+    let mantissa = fs / fs_unit;
+    for ((_, i, j), val) in s.indexed_iter_mut() {
+        let restore =
+            |x| crate::core_math::rescale_product(x / mantissa, units[i], units[j], fs_unit);
+        let power = val.re;
+        *val = Complex64::new(restore(val.re), restore(val.im));
+        if i == j && power > 0.0 && val.re == 0.0 {
+            val.re = f64::NAN; // Power is outside the physical density's f64 range.
+        }
+    }
+    let omega = fftfreqs_hz(s.shape()[0], TWO_PI);
+    (s, omega)
+}
+
+// Work in cycles per sample. This is fs times the density per Hz, so
+// the sampling frequency cancels exactly, including for entropy rates.
+// Only the public CSD needs physical units. Dependence ratios are
+// invariant under the change of units, and entropy gains sum(log u_i).
+fn per_sample_spectrum(
+    idxs: &[usize],
+    data: &ArrayView2<f64>,
+    fs: f64,
+    nperseg: usize,
+) -> (Array3<Complex64>, Vec<f64>) {
+    let (data, units): (CowArray<'_, f64, Ix2>, _) = match crate::core_math::covariance_units(data)
+    {
+        Some(u) => (
+            crate::core_math::in_units(data, &u).into(),
+            idxs.iter().map(|&i| u[i]).collect(),
+        ),
+        None => ((*data).into(), vec![1.0; idxs.len()]),
+    };
     let n_ch = idxs.len();
     let n_samples = data.ncols();
     let m = nperseg.min(n_samples);
@@ -1387,33 +2499,32 @@ pub fn construct_csd_tensor(
         .map(|k| 0.5 - 0.5 * (TWO_PI * (k as f64) / (m as f64)).cos())
         .collect();
     let win_energy: f64 = window.iter().map(|w| w * w).sum();
-    let scale = 1.0 / (fs * win_energy * (n_segs as f64));
+    let scale = if fs.is_finite() && fs > 0.0 {
+        1.0 / (win_energy * n_segs as f64)
+    } else {
+        f64::NAN
+    };
 
     let mut planner = FftPlanner::<f64>::new();
     let fft = planner.plan_fft_forward(m);
 
-    // Compute segment FFTs for all channels in parallel over segments
-    // Store per-channel per-segment spectra: shape (n_segs, n_ch, m)
-    // Better yet: accumulate CSD per segment chunk using rayon fold/reduce to avoid storing huge spectra!
-    let half_shift = (m + 1) / 2; // fftshift puts [half_shift..m] before [0..half_shift]
-
-    // Accumulate upper triangle (i, j) with j <= i across segments in parallel
+    // Fixed chunks and a fixed merge order make the result independent
+    // of Rayon scheduling. Bound the scratch space for large spectra.
+    let half_shift = m.div_ceil(2);
     let n_pairs = n_ch * (n_ch + 1) / 2;
-    let csd_accum: Vec<Complex64> = (0..n_segs)
+    let chunks = (1_048_576 / (n_pairs * m).max(1)).clamp(1, 16).min(n_segs);
+    let partials: Vec<_> = (0..chunks)
         .into_par_iter()
-        .fold(
-            || vec![Complex64::new(0.0, 0.0); n_pairs * m],
-            |mut acc, seg| {
+        .map(|chunk| {
+            let mut acc = vec![Complex64::default(); n_pairs * m];
+            for seg in (chunk * n_segs / chunks)..((chunk + 1) * n_segs / chunks) {
                 let start = seg * step;
                 let mut ch_ffts: Vec<Vec<Complex64>> = Vec::with_capacity(n_ch);
                 for &ch in idxs {
-                    let mut mean = 0.0;
-                    for k in 0..m {
-                        mean += data[[ch, start + k]];
-                    }
-                    mean /= m as f64;
+                    let segment = data.slice(ndarray::s![ch, start..start + m]);
+                    let (origin, shift) = row_center(segment);
                     let mut buf: Vec<Complex64> = (0..m)
-                        .map(|k| Complex64::new((data[[ch, start + k]] - mean) * window[k], 0.0))
+                        .map(|k| Complex64::new(((segment[k] - origin) - shift) * window[k], 0.0))
                         .collect();
                     fft.process(&mut buf);
                     ch_ffts.push(buf);
@@ -1432,18 +2543,19 @@ pub fn construct_csd_tensor(
                         pair_idx += 1;
                     }
                 }
-                acc
-            },
-        )
-        .reduce(
-            || vec![Complex64::new(0.0, 0.0); n_pairs * m],
-            |mut a, b| {
-                for k in 0..a.len() {
-                    a[k] += b[k];
-                }
-                a
-            },
-        );
+            }
+            acc
+        })
+        .collect();
+    let csd_accum = partials
+        .into_iter()
+        .reduce(|mut a, b| {
+            for (x, y) in a.iter_mut().zip(b) {
+                *x += y;
+            }
+            a
+        })
+        .unwrap_or_default();
 
     let mut s_tensor = Array3::<Complex64>::zeros((m, n_ch, n_ch));
     let mut pair_idx = 0;
@@ -1468,9 +2580,7 @@ pub fn construct_csd_tensor(
         }
     }
 
-    let freqs = fftfreqs_hz(m, fs);
-    let omega: Vec<f64> = freqs.into_iter().map(|f| TWO_PI * f / fs).collect();
-    (s_tensor, omega)
+    (s_tensor, units)
 }
 
 // The shifted FFT grid has m distinct bins on a circle. Integrate the closing
@@ -1483,10 +2593,9 @@ fn spectral_mean(ptw: Vec<f64>) -> (Vec<f64>, f64) {
 // Each Welch bin is a Gram matrix. Reject a numerically rank-deficient bin
 // instead of using log(abs(det)) of a round-off residual. Scaling each pivot
 // relative to its own channel keeps the check independent of physical units.
-fn spectral_logdet(s: &ArrayView2<Complex64>) -> f64 {
+fn spectral_factor(s: &ArrayView2<Complex64>, check_volume: bool) -> Option<Array2<Complex64>> {
     let n = s.nrows();
     let mut l = Array2::<Complex64>::zeros((n, n));
-    let mut logdet = 0.0;
     for i in 0..n {
         for j in 0..=i {
             let mut r = s[[i, j]];
@@ -1494,17 +2603,207 @@ fn spectral_logdet(s: &ArrayView2<Complex64>) -> f64 {
                 r -= l[[i, k]] * l[[j, k]].conj();
             }
             if i == j {
-                if r.re <= f64::EPSILON * n as f64 * s[[i, i]].re {
-                    return f64::NEG_INFINITY;
+                if !r.re.is_finite() || r.re <= f64::EPSILON * n as f64 * s[[i, i]].re {
+                    return None;
                 }
                 l[[i, i]] = Complex64::new(r.re.sqrt(), 0.0);
-                logdet += r.re.ln();
             } else {
                 l[[i, j]] = r / l[[j, j]].re;
             }
         }
     }
-    logdet
+    // A dependent channel may produce a positive last pivot because
+    // earlier solves rounded, especially after a channel permutation.
+    // Test small normalized volumes in a real representation. Each
+    // eigenvalue of the Hermitian matrix occurs twice in this block.
+    let volume: f64 = (0..n).map(|i| l[[i, i]].re / s[[i, i]].re.sqrt()).product();
+    if check_volume && volume <= 1.0 / 256.0 {
+        return None;
+    }
+    if volume <= 2.0 * n as f64 * (std::f64::consts::E * f64::EPSILON).sqrt() {
+        let real = Array2::from_shape_fn((2 * n, 2 * n), |(i, j)| {
+            let z = s[[i % n, j % n]];
+            match (i < n, j < n) {
+                (true, false) => -z.im,
+                (false, true) => z.im,
+                _ => z.re,
+            }
+        });
+        if crate::core_math::covariance_rank(&real.view()).ok()? < 2 * n {
+            return None;
+        }
+    }
+    Some(l)
+}
+
+// Whiten each marginal block separately. For MI the block diagonal
+// model is S_X ⊕ S_Y, for TC it is diag(S). The whitened Cholesky rows
+// have unit norm, so log(B_ii²) = log1p(-sum_{j<i} |B_ij|²) even when
+// the diagonal has rounded to one. The X block contributes exactly zero.
+fn spectral_dependence(s: &ArrayView2<Complex64>, split: Option<usize>) -> f64 {
+    let Some(mut b) = spectral_factor(s, true) else {
+        return f64::NAN;
+    };
+    let start = split.unwrap_or(0);
+    let marginal = if split.is_some() && start + 1 < s.nrows() {
+        let Some(y) = spectral_factor(&s.slice(ndarray::s![start.., start..]), true) else {
+            return f64::NAN;
+        };
+        Some(y)
+    } else {
+        None
+    };
+    let mut total = 0.0;
+    for i in start..b.nrows() {
+        let scale = match &marginal {
+            Some(y) => y[[i - start, i - start]].re,
+            None => s[[i, i]].re.sqrt(),
+        };
+        let mut r2 = 0.0;
+        for j in 0..i {
+            let mut v = b[[i, j]];
+            if let Some(y) = &marginal {
+                for k in start.max(j)..i {
+                    v -= y[[i - start, k - start]] * b[[k, j]];
+                }
+            }
+            b[[i, j]] = v / scale;
+            r2 += b[[i, j]].norm_sqr();
+        }
+        b[[i, i]] /= scale;
+        total -= if r2 < 0.5 {
+            0.5 * (-r2).ln_1p()
+        } else {
+            b[[i, i]].re.ln()
+        };
+    }
+    total
+}
+
+/// Rank is relative to each channel's own scale. In an empty frequency
+/// bin, all entries can consist solely of window and FFT roundoff. Bound
+/// the amplitude error per FFT stage and square it for the power test.
+/// Keep the public Welch tensor unchanged.
+fn rate_spectrum(
+    idxs: &[usize],
+    data: &ArrayView2<f64>,
+    fs: f64,
+    nperseg: usize,
+) -> (Array3<Complex64>, Vec<f64>) {
+    let (mut s, units) = per_sample_spectrum(idxs, data, fs, nperseg);
+    let m = s.shape()[0];
+    let rel = (8.0 * f64::EPSILON * (1.0 + (m as f64).log2())).powi(2);
+    for i in 0..idxs.len() {
+        let peak = (0..m).map(|f| s[[f, i, i]].re).fold(0.0, f64::max);
+        for f in 0..m {
+            if s[[f, i, i]].re <= rel * peak {
+                for j in 0..idxs.len() {
+                    s[[f, i, j]] = Complex64::default();
+                    s[[f, j, i]] = Complex64::default();
+                }
+            }
+        }
+    }
+    (s, units)
+}
+
+// A linear change of coordinates commutes with detrending, the Hann
+// window and the FFT. In ill-conditioned bins, computing the Gram first
+// loses the innovation. Orthogonalize the observations before the FFT,
+// then restore log |det L| for the full set and each required marginal.
+struct Welch<'a, 'd> {
+    ids: &'a [usize],
+    data: &'a ArrayView2<'d, f64>,
+    s: Array3<Complex64>,
+    units: Vec<f64>,
+}
+
+impl<'a, 'd> Welch<'a, 'd> {
+    fn new(ids: &'a [usize], data: &'a ArrayView2<'d, f64>, fs: f64, m: usize) -> Self {
+        let (s, units) = rate_spectrum(ids, data, fs, m);
+        Self {
+            ids,
+            data,
+            s,
+            units,
+        }
+    }
+
+    fn log_volume(&self, ids: &[usize]) -> Option<Vec<f64>> {
+        let m = self.s.shape()[0];
+        let n = ids.len();
+        if self.s.is_empty() || (self.data.ncols() - m) / (m - m / 2) + 1 < n {
+            return None;
+        }
+        let rows = Array2::from_shape_fn((n, self.data.ncols()), |(i, t)| {
+            self.data[[self.ids[ids[i]], t]] / self.units[ids[i]]
+        });
+        let cov = crate::core_math::scaled_cov_matrix(&rows.view(), 0.0);
+        let sample = empirical::Sample::full(&rows.view(), &cov).ok()?;
+        let order: Vec<_> = (0..n).collect();
+        let f = sample.factors(&order).ok()?;
+        let jacobian = crate::core_math::compensated_sum(
+            (0..n).map(|i| f.units[i].ln() + 0.5 * f.work[[i, i]].total().ln()),
+        );
+        let z = sample.standardized(&order, &f, 0);
+        let (s, _) = rate_spectrum(&order, &z.view(), 1.0, m);
+        Some(
+            s.outer_iter()
+                .map(|bin| {
+                    spectral_factor(&bin, false).map_or(f64::NAN, |l| {
+                        jacobian + l.diag().iter().map(|x| x.re.ln()).sum::<f64>()
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    fn refine(&self, ids: &[usize], bins: &mut [f64], split: Option<usize>, entropy: Option<f64>) {
+        if ids.len() < 2 || bins.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let Some(joint) = self.log_volume(ids) else {
+            return;
+        };
+        let groups = if let Some(k) = split {
+            let (Some(x), Some(y)) = (self.log_volume(&ids[..k]), self.log_volume(&ids[k..]))
+            else {
+                return;
+            };
+            Some((x, y))
+        } else {
+            None
+        };
+        for (f, bin) in bins.iter_mut().enumerate() {
+            if bin.is_finite()
+                || !joint[f].is_finite()
+                || ids.iter().any(|&i| self.s[[f, i, i]].re <= 0.0)
+            {
+                continue;
+            }
+            if let Some(base) = entropy {
+                *bin = base + joint[f];
+            } else {
+                let marginal = match &groups {
+                    Some((x, y)) => x[f] + y[f],
+                    None => {
+                        0.5 * crate::core_math::compensated_sum(
+                            ids.iter().map(|&i| self.s[[f, i, i]].re.ln()),
+                        )
+                    }
+                };
+                if marginal.is_finite() {
+                    *bin = (marginal - joint[f]).max(0.0);
+                }
+            }
+        }
+    }
+
+    fn total_correlation(&self, ids: &[usize]) -> Vec<f64> {
+        let mut bins = tc_rate_from_csd(&self.s, ids);
+        self.refine(ids, &mut bins, None, None);
+        bins
+    }
 }
 
 pub fn differential_entropy_rate(
@@ -1514,18 +2813,27 @@ pub fn differential_entropy_rate(
     nperseg: usize,
 ) -> (Vec<f64>, f64) {
     let n = idxs.len() as f64;
-    let (s, omega) = construct_csd_tensor(idxs, data, fs, nperseg);
-    let m = omega.len();
-    // The CSD is a density per Hz. For dω/(2π) = df/fs use fs * S_Hz.
-    let const_term = n * (LN_TWO_PI_E + fs.ln());
-    let ptw: Vec<f64> = (0..m)
+    let welch = Welch::new(idxs, data, fs, nperseg);
+    let (s, units) = (&welch.s, &welch.units);
+    let m = s.shape()[0];
+    let const_term = n * LN_TWO_PI_E + 2.0 * units.iter().map(|u| u.ln()).sum::<f64>();
+    let mut ptw: Vec<f64> = (0..m)
         .into_par_iter()
         .map(|f| {
             let mat = s.index_axis(ndarray::Axis(0), f);
-            let logdet = spectral_logdet(&mat);
+            let Some(l) = spectral_factor(&mat, true) else {
+                return f64::NEG_INFINITY;
+            };
+            let logdet = 2.0 * l.diag().iter().map(|z| z.re.ln()).sum::<f64>();
             0.5 * (const_term + logdet)
         })
         .collect();
+    welch.refine(
+        &(0..idxs.len()).collect::<Vec<_>>(),
+        &mut ptw,
+        None,
+        Some(0.5 * const_term),
+    );
     spectral_mean(ptw)
 }
 
@@ -1542,31 +2850,20 @@ pub fn mutual_information_rate(
     idxs_all.extend_from_slice(idxs_x);
     idxs_all.extend_from_slice(idxs_y);
 
-    let (s, omega) = construct_csd_tensor(&idxs_all, data, fs, nperseg);
-    let m = omega.len();
+    let welch = Welch::new(&idxs_all, data, fs, nperseg);
+    let s = &welch.s;
+    let m = s.shape()[0];
 
-    let ptw: Vec<f64> = (0..m)
+    let mut ptw: Vec<f64> = (0..m)
         .into_par_iter()
-        .map(|f| {
-            let mat = s.index_axis(ndarray::Axis(0), f);
-            let mut sx = Array2::<Complex64>::zeros((nx, nx));
-            for i in 0..nx {
-                for j in 0..nx {
-                    sx[[i, j]] = mat[[i, j]];
-                }
-            }
-            let mut sy = Array2::<Complex64>::zeros((ny, ny));
-            for i in 0..ny {
-                for j in 0..ny {
-                    sy[[i, j]] = mat[[nx + i, nx + j]];
-                }
-            }
-            let lx = spectral_logdet(&sx.view());
-            let ly = spectral_logdet(&sy.view());
-            let lxy = spectral_logdet(&mat);
-            0.5 * (lx + ly - lxy)
-        })
+        .map(|f| spectral_dependence(&s.index_axis(ndarray::Axis(0), f), Some(nx)))
         .collect();
+    welch.refine(
+        &(0..idxs_all.len()).collect::<Vec<_>>(),
+        &mut ptw,
+        Some(nx),
+        None,
+    );
     spectral_mean(ptw)
 }
 
@@ -1577,15 +2874,12 @@ fn tc_rate_from_csd(s: &Array3<Complex64>, sub_idxs: &[usize]) -> Vec<f64> {
         .into_par_iter()
         .map(|f| {
             let mut sub = Array2::<Complex64>::zeros((k, k));
-            let mut sum_diag = 0.0;
             for (r, &ri) in sub_idxs.iter().enumerate() {
-                sum_diag += s[[f, ri, ri]].re.ln();
                 for (c, &ci) in sub_idxs.iter().enumerate() {
                     sub[[r, c]] = s[[f, ri, ci]];
                 }
             }
-            let whole = spectral_logdet(&sub.view());
-            0.5 * (sum_diag - whole)
+            spectral_dependence(&sub.view(), None)
         })
         .collect()
 }
@@ -1596,9 +2890,9 @@ pub fn total_correlation_rate(
     fs: f64,
     nperseg: usize,
 ) -> (Vec<f64>, f64) {
-    let (s, _) = construct_csd_tensor(idxs, data, fs, nperseg);
+    let welch = Welch::new(idxs, data, fs, nperseg);
     let all_local: Vec<usize> = (0..idxs.len()).collect();
-    let ptw = tc_rate_from_csd(&s, &all_local);
+    let ptw = welch.total_correlation(&all_local);
     spectral_mean(ptw)
 }
 
@@ -1610,15 +2904,15 @@ pub fn k_wms_rate(
     nperseg: usize,
 ) -> (Vec<f64>, f64) {
     let n = idxs.len();
-    let (s, omega) = construct_csd_tensor(idxs, data, fs, nperseg);
-    let m = omega.len();
+    let welch = Welch::new(idxs, data, fs, nperseg);
+    let m = welch.s.shape()[0];
     let all_local: Vec<usize> = (0..n).collect();
-    let tc_whole = tc_rate_from_csd(&s, &all_local);
-    let coeff = (n as i64 - k) as f64;
+    let tc_whole = welch.total_correlation(&all_local);
+    let coeff = n as f64 - k as f64;
     let mut ptw: Vec<f64> = tc_whole.into_iter().map(|v| v * coeff).collect();
     for i in 0..n {
         let rem: Vec<usize> = (0..n).filter(|&j| j != i).collect();
-        let tc_r = tc_rate_from_csd(&s, &rem);
+        let tc_r = welch.total_correlation(&rem);
         for f in 0..m {
             ptw[f] -= tc_r[f];
         }
@@ -1659,8 +2953,14 @@ pub fn o_information_rate(
 // =========================================================================
 
 pub fn irreducible_synergy(cov: &ArrayView2<f64>, inputs: &[usize]) -> Result<bool, String> {
+    let mut order = inputs.to_vec();
+    order.sort_unstable();
+    let inputs = &order;
     let val = o_information(cov, Some(inputs));
-    if !val.is_finite() || val >= 0.0 {
+    // O subtracts up to n total correlations. Equality must not become
+    // strict improvement, even when a deletion removes independent noise.
+    let tol = 32.0 * f64::EPSILON * inputs.len() as f64 * total_correlation(cov, Some(inputs));
+    if !val.is_finite() || val >= -tol {
         return Err("This only works for initially synergy-dominated subsets.".into());
     }
     let n = inputs.len();
@@ -1670,7 +2970,7 @@ pub fn irreducible_synergy(cov: &ArrayView2<f64>, inputs: &[usize]) -> Result<bo
         if !score.is_finite() {
             return Err("Undefined O-information after removing a variable.".into());
         }
-        if score < val {
+        if score < val - tol {
             return Ok(false);
         }
     }
@@ -1799,6 +3099,26 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_extrema_match_exact_integer_differences() {
+        for maximum in [false, true] {
+            let select = |a: f64, b: f64| if maximum { a.max(b) } else { a.min(b) };
+            for a in -3..=3 {
+                for b in -3..=3 {
+                    for x in -3..=3 {
+                        for y in -3..=3 {
+                            let (a, b, x, y) = (a as f64, b as f64, x as f64, y as f64);
+                            let (mut h, mut d) = (a, a - x);
+                            update_contrast(&mut h, &mut d, b, b - y, maximum);
+                            assert_eq!(h, select(a, b));
+                            assert_eq!(d, select(a, b) - select(x, y));
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fn equicorr(n: usize, rho: f64) -> Array2<f64> {
         let mut c = Array2::from_elem((n, n), rho);

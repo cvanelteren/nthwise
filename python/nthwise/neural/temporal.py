@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from ..utils.utils import _integer_lags
 from .utils import _to_f64_2d, NormalizingFlow
 
@@ -54,7 +55,7 @@ def differential_entropy_rate(
     d = _to_f64_2d(data)
     dt = _to_f64_2d(data_test) if data_test is not None else None
     return _core.neural.differential_entropy_rate(
-        list(idxs), d, int(lag), dt, flow_kwargs, train_kwargs, bool(verbose)
+        list(idxs), d, lag, dt, flow_kwargs, train_kwargs, bool(verbose)
     )
 
 
@@ -106,7 +107,7 @@ def mutual_information_rate(
         list(idxs_x),
         list(idxs_y),
         d,
-        int(lag),
+        lag,
         dt,
         flow_kwargs,
         train_kwargs,
@@ -156,7 +157,7 @@ def total_correlation_rate(
     d = _to_f64_2d(data)
     dt = _to_f64_2d(data_test) if data_test is not None else None
     return _core.neural.total_correlation_rate(
-        list(idxs), d, int(lag), dt, flow_kwargs, train_kwargs, bool(verbose)
+        list(idxs), d, lag, dt, flow_kwargs, train_kwargs, bool(verbose)
     )
 
 
@@ -202,7 +203,7 @@ def dual_total_correlation_rate(
     d = _to_f64_2d(data)
     dt = _to_f64_2d(data_test) if data_test is not None else None
     return _core.neural.dual_total_correlation_rate(
-        list(idxs), d, int(lag), dt, flow_kwargs, train_kwargs, bool(verbose)
+        list(idxs), d, lag, dt, flow_kwargs, train_kwargs, bool(verbose)
     )
 
 
@@ -248,7 +249,7 @@ def s_information_rate(
     d = _to_f64_2d(data)
     dt = _to_f64_2d(data_test) if data_test is not None else None
     return _core.neural.s_information_rate(
-        list(idxs), d, int(lag), dt, flow_kwargs, train_kwargs, bool(verbose)
+        list(idxs), d, lag, dt, flow_kwargs, train_kwargs, bool(verbose)
     )
 
 
@@ -294,7 +295,7 @@ def o_information_rate(
     d = _to_f64_2d(data)
     dt = _to_f64_2d(data_test) if data_test is not None else None
     return _core.neural.o_information_rate(
-        list(idxs), d, int(lag), dt, flow_kwargs, train_kwargs, bool(verbose)
+        list(idxs), d, lag, dt, flow_kwargs, train_kwargs, bool(verbose)
     )
 
 

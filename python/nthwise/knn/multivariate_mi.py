@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from .utils import _f64_2d
 
 
@@ -34,12 +35,11 @@ def total_correlation(
     avg : float
         Mean total correlation in nats. Returns ``0.0`` for one variable or fewer.
     """
-    assert algorithm in {1, 2}, "Algorithm must be 1 or 2."
     return _core.knn.total_correlation(
         _f64_2d(data),
-        int(k),
+        k,
         list(idxs) if idxs is not None else None,
-        int(algorithm),
+        algorithm,
     )
 
 
@@ -65,7 +65,7 @@ def total_correlation_1(
         Mean total correlation in nats. Returns ``0.0`` for one variable or fewer.
     """
     return _core.knn.total_correlation(
-        _f64_2d(data), int(k), list(idxs) if idxs is not None else None, 1
+        _f64_2d(data), k, list(idxs) if idxs is not None else None, 1
     )
 
 
@@ -91,7 +91,7 @@ def total_correlation_2(
         Mean total correlation in nats. Returns ``0.0`` for one variable or fewer.
     """
     return _core.knn.total_correlation(
-        _f64_2d(data), int(k), list(idxs) if idxs is not None else None, 2
+        _f64_2d(data), k, list(idxs) if idxs is not None else None, 2
     )
 
 
@@ -117,7 +117,7 @@ def dual_total_correlation(
         Mean dual total correlation in nats. Returns ``0.0`` for one variable or fewer.
     """
     return _core.knn.dual_total_correlation(
-        _f64_2d(data), int(k), list(idxs) if idxs is not None else None
+        _f64_2d(data), k, list(idxs) if idxs is not None else None
     )
 
 
@@ -143,7 +143,7 @@ def s_information(
         Mean S-information in nats. Returns ``0.0`` for one variable or fewer.
     """
     return _core.knn.s_information(
-        _f64_2d(data), int(k), list(idxs) if idxs is not None else None
+        _f64_2d(data), k, list(idxs) if idxs is not None else None
     )
 
 
@@ -170,7 +170,7 @@ def o_information(
         mark synergy. Returns ``0.0`` for two variables or fewer.
     """
     return _core.knn.o_information(
-        _f64_2d(data), int(k), list(idxs) if idxs is not None else None
+        _f64_2d(data), k, list(idxs) if idxs is not None else None
     )
 
 
@@ -196,7 +196,7 @@ def description_complexity(
         Mean description complexity in nats, equal to dual total correlation divided by variable count.
     """
     return _core.knn.description_complexity(
-        _f64_2d(data), int(k), list(idxs) if idxs is not None else None
+        _f64_2d(data), k, list(idxs) if idxs is not None else None
     )
 
 
@@ -228,7 +228,7 @@ def co_information(
         Mean co-information in nats across all samples.
     """
     return _core.knn.co_information(
-        _f64_2d(data), int(k), list(idxs) if idxs is not None else None, float(p)
+        _f64_2d(data), k, list(idxs) if idxs is not None else None, float(p)
     )
 
 
@@ -264,11 +264,11 @@ def tse_complexity(
     """
     return _core.knn.tse_complexity(
         _f64_2d(data),
-        int(k),
-        int(num_samples),
+        k,
+        num_samples,
         list(idxs) if idxs is not None else None,
-        int(algorithm),
-        int(seed),
+        algorithm,
+        seed,
     )
 
 
@@ -280,6 +280,13 @@ def connected_information(
     n_bins: int | None = None,
 ) -> list[float]:
     """Estimate connected information by interaction order in nats on data of shape (d, n_samples).
+
+    For three or more variables the estimated order shares are approximate.
+    If the binned total correlation is too small to resolve the shares,
+    automatic binning retries with finer grids up to eight bins. An explicit
+    bin count is respected. A negative total correlation estimate or an
+    unresolved histogram with positive total correlation raises ValueError.
+    For two variables the single order is the native estimate.
 
     Parameters
     ----------
@@ -301,10 +308,10 @@ def connected_information(
     connected_info : list[float]
         Connected information values in nats for orders ``2`` through ``maximum_order``.
     """
-    max_ord = None if maximum_order == -1 else int(maximum_order)
+    max_ord = None if maximum_order == -1 else maximum_order
     return _core.knn.connected_information(
         _f64_2d(data),
-        int(k),
+        k,
         list(idxs) if idxs is not None else None,
         max_ord,
         n_bins,

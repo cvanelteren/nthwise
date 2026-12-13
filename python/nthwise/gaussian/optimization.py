@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Callable
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from .multivariate_mi import (
     o_information,
     total_correlation,
@@ -103,7 +104,6 @@ def simulated_annealing(
         1D array of accepted objective values recorded once per temperature
         step.
     """
-    assert min_temperature > 0, "The minimum temperature must be greater than zero."
     c_arr = _f64_2d(cov)
     builtin = _BUILTIN_OBJECTIVES.get(function)
     if builtin is not None:
@@ -153,9 +153,6 @@ def irreducible_synergy(cov: NDArray[np.floating], inputs: tuple[int, ...]) -> b
         ``True`` if no single-variable removal produces a strictly lower
         O-information in nats, and ``False`` otherwise.
     """
-    assert o_information(cov, inputs) < 0, (
-        "This only works for initially synergy-dominated subsets."
-    )
     return _core.gaussian.irreducible_synergy(_f64_2d(cov), list(inputs))
 
 
@@ -184,7 +181,9 @@ def constrained_maximum_entropy_covariance(
         Maximum number of iterative proportional scaling sweeps. Default is
         ``10_000``.
     tol : float, optional
-        Maximum absolute error in the constrained covariance entries.
+        Maximum error during fitting in units of the marginal standard
+        deviations, i.e. absolute correlation error. The returned matrix
+        retains the supplied variances and constrained entries exactly.
         Failure to match all constraints raises ``ValueError``. Default is ``1e-9``.
 
     Returns
@@ -194,7 +193,8 @@ def constrained_maximum_entropy_covariance(
     """
     has_mc = marginal_constraints is not None
     has_order = order != -1
-    assert has_mc ^ has_order, "Give just one: fixed constraints or marginal order."
+    if has_mc == has_order:
+        raise ValueError("Supply either fixed constraints or a marginal order.")
     mc_arg = [list(c) for c in marginal_constraints] if has_mc else None
     ord_arg = order if has_order else None
     return _core.gaussian.constrained_maximum_entropy_covariance(

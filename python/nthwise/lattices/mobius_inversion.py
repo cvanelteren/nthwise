@@ -6,7 +6,8 @@ from copy import copy
 from typing import Any, Callable
 import networkx as nx
 import numpy as np
-from numpy.typing import NDArray
+
+from .._typing import NDArray
 
 
 def mobius_inversion(
@@ -33,20 +34,22 @@ def mobius_inversion(
         Copy of `lattice` with `total_information` and `pi` populated on every node.
     """
     lattice = lattice.copy()
-    layers = sorted({lattice.nodes[node]["distance_from_top"] for node in lattice.nodes})
-
-    for layer in layers[::-1]:
-        atoms = [
-            node
-            for node in lattice.nodes
-            if lattice.nodes[node]["distance_from_top"] == layer
-        ]
-        for atom in atoms:
-            lattice.nodes[atom]["total_information"] = redundancy_func(
-                atom=atom, **kwargs
-            )
-            lattice.nodes[atom]["pi"] = copy(lattice.nodes[atom]["total_information"])
-            for d in lattice.nodes[atom]["descendants"]:
-                lattice.nodes[atom]["pi"] -= lattice.nodes[d]["pi"]
-
+    # A strict descendant always has a smaller downset. This also
+    # works on non-graded lattices with unequal paths from the top.
+    nodes = lattice.nodes
+    partial = {}
+    for atom in sorted(nodes, key=lambda a: len(nodes[a]["descendants"])):
+        total = redundancy_func(atom=atom, **kwargs)
+        nodes[atom]["total_information"] = total
+        hi, lo = copy(total), 0
+        # Keep each descendant's low part until the entire inversion
+        # is complete. Error-free TwoSum works elementwise on arrays.
+        for child in nodes[atom]["descendants"]:
+            for term in partial[child]:
+                value = hi - term
+                step = value - hi
+                lo = lo + ((hi - (value - step)) - (term + step))
+                hi = value
+        partial[atom] = hi, lo
+        nodes[atom]["pi"] = hi + lo
     return lattice

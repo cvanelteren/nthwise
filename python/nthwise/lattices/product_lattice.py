@@ -33,36 +33,41 @@ def construct_product_lattice(
         and `top`, `bottom`, `descendants`, `pi`, `total_information`, and
         `distance_from_top` attributes.
     """
-    nodes = [(x, y) for x in lattice_1.nodes for y in lattice_2.nodes]
-    G = nx.DiGraph()
-    G.add_nodes_from(nodes, **ATTRS)
 
+    def bounds(lattice):
+        # Obtain the covers even when only node attributes are supplied.
+        downsets, covers = {}, {}
+        for node in lattice:
+            below = lattice.nodes[node]["descendants"]
+            immediate = set(below)
+            for child in below:
+                immediate.difference_update(lattice.nodes[child]["descendants"])
+            downsets[node] = below.union({node})
+            covers[node] = immediate
+        return downsets, covers
+
+    first, children_first = bounds(lattice_1)
+    second, children_second = bounds(lattice_2)
+    pairs = {x: {y: (x, y) for y in lattice_2} for x in lattice_1}
+    graph = nx.DiGraph()
+    graph.add_nodes_from(
+        (pair for row in pairs.values() for pair in row.values()), **ATTRS
+    )
     top = None
-    for node in G.nodes:
+    for node in graph:
         x, y = node
-        if lattice_1.nodes[x]["bottom"] is True and lattice_2.nodes[y]["bottom"] is True:
-            G.nodes[node]["bottom"] = True
-        if lattice_1.nodes[x]["top"] is True and lattice_2.nodes[y]["top"] is True:
-            G.nodes[node]["top"] = True
-            G.nodes[node]["distance_from_top"] = 0
+        a, b = lattice_1.nodes[x], lattice_2.nodes[y]
+        if a["bottom"] and b["bottom"]:
+            graph.nodes[node]["bottom"] = True
+        if a["top"] and b["top"]:
+            graph.nodes[node]["top"] = True
             top = node
-
-        desc_1 = lattice_1.nodes[x]["descendants"].union({x})
-        desc_2 = lattice_2.nodes[y]["descendants"].union({y})
-        G.nodes[node]["descendants"] = {
-            p for p in G.nodes if (p[0] in desc_1) and (p[1] in desc_2)
-        }.difference({node})
-
-    for p in G.nodes:
-        D_p = G.nodes[p]["descendants"]
-        children = set(D_p)
-        for d in D_p:
-            children.difference_update(G.nodes[d]["descendants"])
-        for c in children:
-            G.add_edge(p, c)
-
-    shortest_paths = nx.shortest_path_length(source=top, G=G)
-    for node in G.nodes:
-        G.nodes[node]["distance_from_top"] = shortest_paths[node]
-
-    return G
+        below = {pairs[i][j] for i in first[x] for j in second[y]}
+        below.remove(node)
+        graph.nodes[node]["descendants"] = below
+        # A product cover changes exactly one coordinate.
+        graph.add_edges_from((node, pairs[i][y]) for i in children_first[x])
+        graph.add_edges_from((node, pairs[x][j]) for j in children_second[y])
+    distances = nx.single_source_shortest_path_length(graph, top)
+    nx.set_node_attributes(graph, distances, "distance_from_top")
+    return graph

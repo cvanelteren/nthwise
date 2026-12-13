@@ -1,10 +1,19 @@
-"""Temporal information rates and decay impact in nats for mixed time-series data."""
+"""Temporal information rates and decay impact in nats for mixed time-series data.
+
+With ``gaussian_mixture``, finite-history rates fit a Gaussian for each
+observed sequence of discrete labels over the full window. Marginals sum
+over omitted labels, including those outside the selected rows. Decay curves
+fit the aligned pair consisting of the selected system and one target node.
+Only labels in that pair enter its mixture. Each fitted component needs
+enough observations for a nonsingular covariance.
+"""
 
 from __future__ import annotations
 
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from ..utils.utils import _integer_lags
 from .utils import _check_mixed
 
@@ -47,9 +56,9 @@ def shannon_entropy_rate(
         list(idxs) if idxs is not None else None,
         d,
         c,
-        int(lag),
+        lag,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -96,9 +105,9 @@ def mutual_information_rate(
         list(idxs_y),
         d,
         c,
-        int(lag),
+        lag,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -141,9 +150,9 @@ def total_correlation_rate(
         list(idxs) if idxs is not None else None,
         d,
         c,
-        int(lag),
+        lag,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -186,9 +195,9 @@ def dual_total_correlation_rate(
         list(idxs) if idxs is not None else None,
         d,
         c,
-        int(lag),
+        lag,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -230,9 +239,9 @@ def s_information_rate(
         list(idxs) if idxs is not None else None,
         d,
         c,
-        int(lag),
+        lag,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -274,9 +283,9 @@ def o_information_rate(
         list(idxs) if idxs is not None else None,
         d,
         c,
-        int(lag),
+        lag,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -291,6 +300,12 @@ def information_decay(
     k: int = 5,
 ) -> NDArray[np.floating]:
     """Compute lagged mixed mutual information decay curves in nats on `(n_d, n_samples)` and `(n_c, n_samples)` data.
+
+    Each lag fits the aligned source vector and one target node. With
+    `gaussian_mixture` only labels in this pair define components. A
+    continuous-only pair uses one Gaussian. Static conditional MI and
+    finite-history rates retain unselected labels in their mixture,
+    so a lag-zero estimate can differ from static MI on the same rows.
 
     Parameters
     ----------
@@ -330,7 +345,7 @@ def information_decay(
         list(source_idxs) if source_idxs is not None else None,
         mode,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -347,6 +362,10 @@ def information_impact(
     k: int = 5,
 ) -> dict:
     """Compute mixed information impact, asymptotic information, and node roles in nats on `(n_d, n_samples)` and `(n_c, n_samples)` data.
+
+    Each decay curve fits the aligned source vector and one target node.
+    With `gaussian_mixture` only discrete labels in this pair define
+    components. A continuous-only pair therefore uses one Gaussian.
 
     Parameters
     ----------
@@ -398,7 +417,7 @@ def information_impact(
         model,
         horizon,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 

@@ -6,6 +6,15 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 #[pyfunction]
+fn estimate_covariance<'py>(
+    py: Python<'py>,
+    data: PyReadonlyArray2<f64>,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let c = gaussian::resolve_cov(None, &data.as_array()).map_err(err_to_py)?;
+    Ok(c.to_pyarray(py))
+}
+
+#[pyfunction]
 fn covariance_to_correlation<'py>(
     py: Python<'py>,
     cov: PyReadonlyArray2<f64>,
@@ -52,8 +61,14 @@ fn local_differential_entropy<'py>(
 fn local_differential_entropy_1d<'py>(
     py: Python<'py>,
     data: PyReadonlyArray1<f64>,
-) -> Bound<'py, PyArray1<f64>> {
-    gaussian::local_differential_entropy_1d(&data.as_array()).to_pyarray(py)
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let x = data.as_array();
+    if x.is_empty() || x.iter().any(|v| !v.is_finite()) {
+        return Err(err_to_py(
+            "Expected a nonempty finite Gaussian sample".into(),
+        ));
+    }
+    Ok(gaussian::local_differential_entropy_1d(&x).to_pyarray(py))
 }
 
 #[pyfunction]
@@ -279,8 +294,13 @@ fn local_description_complexity<'py>(
 }
 
 #[pyfunction]
-fn co_information(cov: PyReadonlyArray2<f64>, idxs: Option<Vec<usize>>) -> f64 {
-    gaussian::co_information(&cov.as_array(), idxs.as_deref())
+fn co_information(cov: PyReadonlyArray2<f64>, idxs: Option<Vec<usize>>) -> PyResult<f64> {
+    crate::core_math::check_subset_size(
+        idxs.as_ref().map_or(cov.as_array().nrows(), Vec::len),
+        None,
+    )
+    .map_err(err_to_py)?;
+    Ok(gaussian::co_information(&cov.as_array(), idxs.as_deref()))
 }
 
 #[pyfunction]
@@ -329,6 +349,24 @@ fn connected_information(
 ) -> PyResult<Vec<f64>> {
     gaussian::connected_information(&cov.as_array(), idxs.as_deref(), maximum_order)
         .map_err(err_to_py)
+}
+
+#[pyfunction]
+fn _extended_sources<'py>(
+    py: Python<'py>,
+    data: PyReadonlyArray2<f64>,
+    columns: Vec<usize>,
+    cov: Option<PyReadonlyArray2<f64>>,
+) -> PyResult<(usize, Bound<'py, PyDict>)> {
+    let c = cov.as_ref().map(|c| c.as_array());
+    let (bits, map) =
+        gaussian::extended_sources(&data.as_array(), c.as_ref(), &columns).map_err(err_to_py)?;
+    let out = PyDict::new(py);
+    for (key, row) in map {
+        let values: Vec<_> = row.iter().map(|v| v.to_signed_bytes_le()).collect();
+        out.set_item(PyTuple::new(py, key)?, values)?;
+    }
+    Ok((bits, out))
 }
 
 #[pyfunction]
@@ -679,12 +717,26 @@ fn construct_csd_tensor<'py>(
 ) -> PyResult<CsdOutput<'py>> {
     check_welch(&idxs, &data, fs, nperseg, false)?;
     let (s, omega) = gaussian::construct_csd_tensor(&idxs, &data.as_array(), fs, nperseg);
+    if s.iter().any(|v| !v.is_finite()) {
+        return Err(err_to_py(
+            "Welch density needs finite data and representable spectral power".into(),
+        ));
+    }
     Ok((s.to_pyarray(py), PyArray1::from_vec(py, omega)))
 }
 
 #[pyfunction]
-fn fftfreqs_hz<'py>(py: Python<'py>, nperseg: usize, fs: f64) -> Bound<'py, PyArray1<f64>> {
-    PyArray1::from_vec(py, gaussian::fftfreqs_hz(nperseg, fs))
+fn fftfreqs_hz<'py>(
+    py: Python<'py>,
+    nperseg: usize,
+    fs: f64,
+) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    if nperseg == 0 || !fs.is_finite() || fs <= 0.0 {
+        return Err(err_to_py(
+            "Use a positive FFT length and a positive finite sampling frequency".into(),
+        ));
+    }
+    Ok(PyArray1::from_vec(py, gaussian::fftfreqs_hz(nperseg, fs)))
 }
 
 #[pyfunction]
@@ -870,6 +922,7 @@ fn simulated_annealing_callback<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(estimate_covariance, m)?)?;
     m.add_function(wrap_pyfunction!(covariance_to_correlation, m)?)?;
     m.add_function(wrap_pyfunction!(correlation_to_mutual_information, m)?)?;
     m.add_function(wrap_pyfunction!(copula_transform, m)?)?;
@@ -902,6 +955,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(constrained_maximum_entropy_covariance, m)?)?;
     m.add_function(wrap_pyfunction!(connected_information, m)?)?;
     m.add_function(wrap_pyfunction!(local_precompute_sources, m)?)?;
+    m.add_function(wrap_pyfunction!(_extended_sources, m)?)?;
     m.add_function(wrap_pyfunction!(partial_entropy_decomposition, m)?)?;
     m.add_function(wrap_pyfunction!(partial_information_decomposition, m)?)?;
     m.add_function(wrap_pyfunction!(integrated_information_decomposition, m)?)?;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from math import fsum
 from typing import Any, Callable
 
 from .. import _core
@@ -55,11 +56,29 @@ def hmin_discrete_redundancy(
     Returns
     -------
     float
-        Local `h_min` redundancy in bits, or `0` when `joint_distribution[state] == 0`.
+        Local `h_min` redundancy in bits, or `0` off support.
     """
-    if joint_distribution[state] == 0:
+    if joint_distribution.get(state, 0) == 0:
         return 0
     return min(sources[state][tuple(sorted(set(a)))] for a in atom)
+
+
+def _encoded_event(state, joint_distribution):
+    states, probs, dec = encode_dist(joint_distribution)
+    if dec is None:
+        enc_state = [int(x) for x in state]
+    else:
+        enc_state = [dec[col].index(el) for col, el in enumerate(state)]
+    return enc_state, states, probs
+
+
+def _event_groups(atom, inputs, target, single_target_flag):
+    def project(groups, ids):
+        return tuple(tuple(sorted({ids[i] for i in g})) for g in groups)
+
+    if single_target_flag:
+        return project(atom, inputs), (tuple(sorted(set(target))),)
+    return project(atom[0], inputs), project(atom[1], target)
 
 
 def hsx_discrete_redundancy(
@@ -79,15 +98,11 @@ def hsx_discrete_redundancy(
     Returns
     -------
     float
-        Local `h_sx` redundancy in bits, or `0.0` when `joint_distribution[state] == 0`.
+        Local `h_sx` redundancy in bits, or `0.0` off support.
     """
-    if joint_distribution[state] == 0:
+    if joint_distribution.get(state, 0) == 0:
         return 0.0
-    states, probs, dec = encode_dist(joint_distribution)
-    if dec is None:
-        enc_state = [int(x) for x in state]
-    else:
-        enc_state = [dec[col].index(el) for col, el in enumerate(state)]
+    enc_state, states, probs = _encoded_event(state, joint_distribution)
     return _core.discrete.hsx_discrete_redundancy(
         [list(s) for s in atom], enc_state, states, probs
     )
@@ -122,26 +137,10 @@ def mmi_discrete_redundancy(
     float
         Minimum mutual information redundancy in bits across sources in `atom`.
     """
-    mn = float("inf")
-    if single_target_flag is True:
-        atom_inputs = tuple(tuple(inputs[x] for x in a) for a in atom)
-        for idxs_x in atom_inputs:
-            _, mi = mutual_information(
-                idxs_x=idxs_x, idxs_y=target, joint_distribution=joint_distribution
-            )
-            if mi < mn:
-                mn = mi
-    else:
-        atom_inputs = tuple(tuple(inputs[x] for x in a) for a in atom[0])
-        atom_target = tuple(tuple(target[x] for x in a) for a in atom[1])
-        for idxs_x in atom_inputs:
-            for idxs_y in atom_target:
-                _, mi = mutual_information(
-                    idxs_x=idxs_x, idxs_y=idxs_y, joint_distribution=joint_distribution
-                )
-                if mi < mn:
-                    mn = mi
-    return mn
+    left, right = _event_groups(atom, inputs, target, single_target_flag)
+    return min(
+        mutual_information(a, b, joint_distribution)[1] for a in left for b in right
+    )
 
 
 def ipm_discrete_redundancy(
@@ -179,45 +178,20 @@ def ipm_discrete_redundancy(
     float
         Pointwise `I_pm` redundancy in bits, zero by convention off support.
     """
-    if joint_distribution[state] == 0:
+    if joint_distribution.get(state, 0) == 0:
         return 0.0
-    if single_target_flag is True:
-        atom_inputs = tuple(tuple(inputs[x] for x in a) for a in atom)
-        mn_inputs = hmin_discrete_redundancy(
-            atom=atom_inputs,
-            state=state,
-            sources=sources,
-            joint_distribution=joint_distribution,
-        )
-        h_target = sources[state][tuple(sorted(set(target)))]
-        mn_joint = hmin_discrete_redundancy(
-            atom=tuple(tuple(sorted(set(a + target))) for a in atom_inputs),
-            state=state,
-            sources=sources,
-            joint_distribution=joint_distribution,
-        )
-        return mn_inputs + h_target - mn_joint
-    else:
-        atom_inputs = tuple(tuple(inputs[x] for x in a) for a in atom[0])
-        atom_target = tuple(tuple(target[x] for x in a) for a in atom[1])
-        mn_inputs = hmin_discrete_redundancy(
-            atom=atom_inputs,
-            state=state,
-            sources=sources,
-            joint_distribution=joint_distribution,
-        )
-        mn_target = hmin_discrete_redundancy(
-            atom=atom_target,
-            state=state,
-            sources=sources,
-            joint_distribution=joint_distribution,
-        )
-        mn_joint = min(
-            sources[state][tuple(sorted(set(s1 + s2)))]
-            for s1 in atom_inputs
-            for s2 in atom_target
-        )
-        return mn_inputs + mn_target - mn_joint
+    left, right = _event_groups(atom, inputs, target, single_target_flag)
+    h = sources[state]
+    x = min(h[a] for a in left)
+    y = min(h[b] for b in right)
+    z = min(h[tuple(sorted(set(a).union(b)))] for a in left for b in right)
+    score = fsum((x, y, -z))
+    if abs(score) > 1e-5 * z:
+        return score
+    # Subtracting separately rounded surprisals can hide the entire signal.
+    return _core.discrete._information_redundancy(
+        left, right, *_encoded_event(state, joint_distribution), False
+    )
 
 
 def isx_discrete_redundancy(
@@ -243,7 +217,8 @@ def isx_discrete_redundancy(
     state : tuple
         Joint state at which to evaluate local redundancy.
     sources : dict of tuple to dict of tuple of int to float
-        Precomputed local marginal entropies from `local_precompute_sources`.
+        Retained for compatibility. The score uses the two event unions
+        and their intersection directly to preserve small log ratios.
     joint_distribution : dict of tuple to float
         Joint probability distribution mapping state tuples to probabilities.
     single_target_flag : bool, default=True
@@ -255,36 +230,12 @@ def isx_discrete_redundancy(
     float
         Pointwise `I_sx` redundancy in bits, zero by convention off support.
     """
-    if joint_distribution[state] == 0:
+    if joint_distribution.get(state, 0) == 0:
         return 0.0
-    if single_target_flag is True:
-        atom_inputs = tuple(tuple(inputs[x] for x in a) for a in atom)
-        sx_inputs = hsx_discrete_redundancy(
-            atom=atom_inputs, state=state, joint_distribution=joint_distribution
-        )
-        h_target = sources[state][tuple(sorted(set(target)))]
-        sx_joint = hsx_discrete_redundancy(
-            atom=tuple(tuple(sorted(set(a + target))) for a in atom_inputs),
-            state=state,
-            joint_distribution=joint_distribution,
-        )
-        return sx_inputs + h_target - sx_joint
-    else:
-        atom_inputs = tuple(tuple(inputs[x] for x in a) for a in atom[0])
-        atom_target = tuple(tuple(target[x] for x in a) for a in atom[1])
-        sx_inputs = hsx_discrete_redundancy(
-            atom=atom_inputs, state=state, joint_distribution=joint_distribution
-        )
-        sx_target = hsx_discrete_redundancy(
-            atom=atom_target, state=state, joint_distribution=joint_distribution
-        )
-        atom_joint = tuple(
-            tuple(sorted(set(s1 + s2))) for s1 in atom_inputs for s2 in atom_target
-        )
-        sx_joint = hsx_discrete_redundancy(
-            atom=atom_joint, state=state, joint_distribution=joint_distribution
-        )
-        return sx_inputs + sx_target - sx_joint
+    left, right = _event_groups(atom, inputs, target, single_target_flag)
+    return _core.discrete._information_redundancy(
+        left, right, *_encoded_event(state, joint_distribution), True
+    )
 
 
 def partial_entropy_decomposition(
@@ -308,13 +259,6 @@ def partial_entropy_decomposition(
     avg : dict of Atom to float
         Mapping from each antichain atom to its expected partial entropy in bits.
     """
-    n = len(next(iter(joint_distribution)))
-    assert n in (2, 3, 4), (
-        "Currently, nthwise only supports PEDs on 2, 3, and 4-dimensional distributions."
-    )
-    assert redundancy_function in {"hsx", "hmin"}, (
-        "The available redundancy functions are Varley's h_sx and Finn and Lizier's h_min."
-    )
     states, probs, dec = encode_dist(joint_distribution)
     ptw, avg = _core.discrete.partial_entropy_decomposition(
         states, probs, redundancy_function
@@ -352,8 +296,6 @@ def partial_information_decomposition(
         Mapping from each antichain atom (indexed `0` to `len(inputs) - 1`) to
         its expected partial information in bits.
     """
-    assert redundancy_function in {"mmi", "imin", "ipm", "isx"}
-    assert len(inputs) in (2, 3, 4)
     states, probs, dec = encode_dist(joint_distribution)
     ix, it = list(inputs), list(target)
     ptw, avg = _core.discrete.partial_information_decomposition(
@@ -395,9 +337,6 @@ def integrated_information_decomposition(
         Mapping from each product atom `(input_atom, target_atom)` to its
         expected partial information in bits.
     """
-    assert redundancy_function in {"mmi", "ipm", "isx"}
-    assert len(inputs) in (2, 3, 4)
-    assert len(target) in (2, 3)
     states, probs, dec = encode_dist(joint_distribution)
     ix, it = list(inputs), list(target)
     ptw, avg = _core.discrete.integrated_information_decomposition(
@@ -418,8 +357,10 @@ def generalized_information_decomposition(
 ) -> tuple[dict, dict]:
     """Compute pointwise and expected Generalized Information Decomposition (GID) in bits.
 
-    Decomposes the Kullback-Leibler divergence from `prior_distribution` to
-    `posterior_distribution` into partial entropy differences on the antichain lattice.
+    Decomposes `D_KL(posterior_distribution || prior_distribution)` into partial
+    entropy differences on the antichain lattice. For a very small total,
+    use `kullback_leibler_divergence` directly. Rounding the signed atoms
+    separately can lose precision when they cancel.
 
     Parameters
     ----------
@@ -438,7 +379,6 @@ def generalized_information_decomposition(
     avg : dict of Atom to float
         Mapping from each antichain atom to its expected partial divergence in bits.
     """
-    assert redundancy_function.lower() in {"hmin", "hsx"}
     sp, pp, sq, pq, dec = encode_dist_pair(posterior_distribution, prior_distribution)
     ptw, avg = _core.discrete.generalized_information_decomposition(
         sp, pp, sq, pq, redundancy_function
@@ -497,7 +437,8 @@ def idep_partial_information_decomposition(
         Dictionary with keys `'unq0'`, `'unq1'`, `'red'`, and `'syn'` giving the
         unique, redundant, and synergistic components in bits.
     """
-    assert len(inputs) == 2, "I_dep currently only supports 2 predictors"
+    if len(inputs) != 2:
+        raise ValueError("I_dep requires exactly two predictors.")
     states, probs, _ = encode_dist(joint_distribution)
     return _core.discrete.idep_partial_information_decomposition(
         list(inputs[0]), list(inputs[1]), list(target), states, probs

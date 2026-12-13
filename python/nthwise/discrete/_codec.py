@@ -22,6 +22,31 @@ def _validate_distribution(dist):
     return n, total
 
 
+def _fits_i64(symbol):
+    return (
+        isinstance(symbol, (int, np.integer))
+        and not isinstance(symbol, (bool, np.timedelta64))
+        and -(2**63) <= int(symbol) < 2**63
+    )
+
+
+def _integer_rows(dist):
+    """Check representability and convert integer keys in one pass."""
+    rows = []
+    for state in dist:
+        row = []
+        for symbol in state:
+            if type(symbol) is not int:
+                if not _fits_i64(symbol):
+                    return None
+                symbol = int(symbol)
+            if not -(2**63) <= symbol < 2**63:
+                return None
+            row.append(symbol)
+        rows.append(row)
+    return rows
+
+
 def encode_dist(dist: dict[tuple[Any, ...], float]):
     """Encode a discrete distribution dictionary into integer rows and probabilities.
 
@@ -42,18 +67,8 @@ def encode_dist(dist: dict[tuple[Any, ...], float]):
     """
     n_vars, total = _validate_distribution(dist)
 
-    # Check if all state entries are integer-like (and not bool)
-    all_int = True
-    for s in dist.keys():
-        for el in s:
-            if not isinstance(el, (int, np.integer)) or isinstance(el, bool):
-                all_int = False
-                break
-        if not all_int:
-            break
-
-    if all_int:
-        states = [[int(x) for x in s] for s in dist.keys()]
+    states = _integer_rows(dist)
+    if states is not None:
         probs = [float(p) / total for p in dist.values()]
         return states, probs, None
 
@@ -107,22 +122,10 @@ def encode_dist_pair(
     if n_b != n_vars:
         raise ValueError("Both distributions must have the same number of variables.")
 
-    all_int = True
-    for d in (dist_a, dist_b):
-        for s in d.keys():
-            for el in s:
-                if not isinstance(el, (int, np.integer)) or isinstance(el, bool):
-                    all_int = False
-                    break
-            if not all_int:
-                break
-        if not all_int:
-            break
-
-    if all_int:
-        sa = [[int(x) for x in s] for s in dist_a.keys()]
+    sa = _integer_rows(dist_a)
+    sb = _integer_rows(dist_b) if sa is not None else None
+    if sb is not None:
         pa = [float(p) / total_a for p in dist_a.values()]
-        sb = [[int(x) for x in s] for s in dist_b.keys()]
         pb = [float(p) / total_b for p in dist_b.values()]
         return sa, pa, sb, pb, None
 
@@ -176,6 +179,28 @@ def decode_state(state: list[int] | tuple[int, ...], decoders, idxs=None) -> tup
     return tuple(decoders[idxs[pos]][v] for pos, v in enumerate(state))
 
 
+def _as_symbol(value):
+    # .item() turns nanosecond dates into integers, and coarser
+    # dates into Python objects with different alphabet keys.
+    if isinstance(value, np.generic) and value.dtype.kind not in "Mm":
+        return value.item()
+    return value
+
+
+def _symbol_array(data):
+    """Keep distinct Python labels distinct through NumPy type inference."""
+    arr = np.asarray(data)
+    if not isinstance(data, np.ndarray) and arr.dtype.kind in "USf":
+        # [1, "1"] becomes two strings, and mixed signed/unsigned integers
+        # can become floats that lose distinctions already above 2**53.
+        original = np.asarray(data, dtype=object)
+        if arr.dtype.kind != "f" or all(
+            isinstance(v, (int, np.integer)) for v in original.flat
+        ):
+            return original
+    return arr
+
+
 def encode_2d_array(data: np.ndarray):
     """Encode a 2D discrete NumPy array into a contiguous int64 array.
 
@@ -192,15 +217,22 @@ def encode_2d_array(data: np.ndarray):
         Per-row symbol lookup tables for non-integer arrays, or `None` when
         `data` already has an integer dtype.
     """
-    arr = np.asarray(data)
-    assert arr.ndim == 2, "The data must be two-dimensional."
+    arr = _symbol_array(data)
+    if arr.ndim != 2:
+        raise ValueError("The data must be two-dimensional.")
     if arr.shape[1] == 0:
         raise ValueError("At least one sample is required.")
-    if np.issubdtype(arr.dtype, np.integer):
+    # Large unsigned symbols must survive the round trip, including
+    # when only the prior or an explicit alphabet uses those values.
+    if arr.dtype.kind in "iu" and (
+        arr.dtype.kind != "u"
+        or arr.itemsize < 8
+        or not arr.size
+        or int(arr.max()) < 2**63
+    ):
         return np.ascontiguousarray(arr, dtype=np.int64), None
-    assert not np.issubdtype(arr.dtype, np.floating), (
-        "The array must be discrete-valued variables."
-    )
+    if np.issubdtype(arr.dtype, np.floating):
+        raise ValueError("The array must contain discrete variables.")
     n_vars, n_samples = arr.shape
     out = np.empty((n_vars, n_samples), dtype=np.int64)
     decoders: list[list[Any]] = []
@@ -208,7 +240,7 @@ def encode_2d_array(data: np.ndarray):
         enc: dict[Any, int] = {}
         dec: list[Any] = []
         for t in range(n_samples):
-            el = arr[r, t].item() if hasattr(arr[r, t], "item") else arr[r, t]
+            el = _as_symbol(arr[r, t])
             idx = enc.get(el)
             if idx is None:
                 idx = len(dec)
@@ -217,3 +249,21 @@ def encode_2d_array(data: np.ndarray):
             out[r, t] = idx
         decoders.append(dec)
     return out, decoders
+
+
+def _encode_ordered_array(data):
+    """Preserve the order of labels for pseudocounts, tied caps and ACIB seeds."""
+    encoded, labels = encode_2d_array(data)
+    if labels is not None:
+        for i, levels in enumerate(labels):
+            try:
+                order = sorted(range(len(levels)), key=levels.__getitem__)
+            except TypeError:
+                # A row can contain hashable symbols of different types.
+                order = sorted(
+                    range(len(levels)),
+                    key=lambda j: (type(levels[j]).__name__, repr(levels[j])),
+                )
+            encoded[i] = np.argsort(order)[encoded[i]]
+            labels[i] = [levels[j] for j in order]
+    return encoded, labels

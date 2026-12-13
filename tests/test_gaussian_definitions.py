@@ -121,9 +121,16 @@ def test_gaussian_kl_direction_scale_and_domain():
 
 @pytest.mark.parametrize("rho", [1e-10, 1e-8, -1e-5, 0.3, 0.999999999])
 def test_weak_information_survives_subtraction_of_order_one_terms(rho):
+    from decimal import Decimal, localcontext
+
     p = np.array([[1.0, rho], [rho, 1.0]])
-    truth = -0.5 * np.log1p(-(rho * rho))
+    # Squaring rho in binary64 before subtracting from one loses the
+    # small conditional variance when the coordinates nearly coincide.
+    with localcontext() as ctx:
+        ctx.prec = 70
+        truth = float(-(1 - Decimal.from_float(rho) ** 2).ln() / 2)
     for score in [
+        correlation_to_mutual_information(p)[0, 1],
         g.mutual_information((0,), (1,), p),
         g.total_correlation(p),
         g.co_information(p),

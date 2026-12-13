@@ -92,11 +92,7 @@ def construct_joint_distribution(data: np.ndarray) -> dict[tuple, float]:
         Empirical probability distribution mapping each observed state tuple to
         its relative frequency.
     """
-    arr = np.asarray(data)
-    assert arr.dtype != "float" and not np.issubdtype(arr.dtype, np.floating), (
-        "The array must be discrete-valued variables."
-    )
-    enc, dec = encode_2d_array(arr)
+    enc, dec = encode_2d_array(data)
     states, probs = _core.discrete.construct_joint_distribution(enc)
     return {decode_state(s, dec): p for s, p in zip(states, probs)}
 
@@ -139,7 +135,11 @@ def marginalize_out(idxs: tuple, joint_distribution: dict[tuple, float]) -> dict
     dict of tuple to float
         Marginal probability distribution over all remaining variables in index order.
     """
+    if not joint_distribution:
+        raise ValueError("A probability distribution must be nonempty.")
     n = len(next(iter(joint_distribution)))
+    if any(not isinstance(i, (int, np.integer)) or not 0 <= i < n for i in idxs):
+        raise ValueError("Variable indices must be in range.")
     residuals = tuple(i for i in range(n) if i not in idxs)
     return get_marginal_distribution(residuals, joint_distribution)
 
@@ -208,7 +208,7 @@ def generate_closed_distribution(
     dict of tuple of int to float
         Closed binary joint probability distribution over `N`-bit tuples.
     """
-    seed_u = 0 if seed is None else int(seed)
+    seed_u = 0 if seed is None else seed
     if seed is None:
         seed_u = int(np.random.default_rng().integers(0, 2**63 - 1))
     states, probs = _core.discrete.generate_closed_distribution(N, seed_u)

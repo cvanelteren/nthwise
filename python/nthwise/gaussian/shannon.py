@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import math
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from .utils import _f64_2d
 
 LN_TWO_PI_E: float = math.log(2.0 * math.pi * math.e)
@@ -42,6 +43,11 @@ def local_differential_entropy(
     idxs: tuple[int, ...] | None = None,
 ) -> NDArray[np.floating]:
     """Compute local Gaussian differential entropy in nats for ``(d, n_samples)`` or 1D data.
+
+    On a singular marginal of positive rank, the local score uses density
+    on its affine support. A point mass gives negative infinity at the
+    observed value. Global differential entropy always uses full-dimensional
+    volume, so it is negative infinity for either singular case.
 
     Parameters
     ----------
@@ -107,6 +113,11 @@ def local_conditional_entropy(
     cov: NDArray[np.floating] | None = None,
 ) -> NDArray[np.floating]:
     """Compute local Gaussian conditional differential entropy in nats for ``(d, n_samples)`` data.
+
+    Local scores use the same volume on the support of ``X`` as
+    ``local_differential_entropy``. An empty conditioning group therefore
+    gives the marginal scores. A point mass or a further rank loss when
+    conditioning on ``Y`` gives negative infinity on the joint support.
 
     Parameters
     ----------

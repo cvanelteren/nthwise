@@ -1,21 +1,23 @@
 use crate::core_math::{
-    binom, combinations, digamma, powerset_nonempty, quantile_discretize, subrows, LOG_2,
+    LOG_2, combinations, digamma, powerset_nonempty, quantile_discretize, subrows, tse_subsets,
 };
 use crate::discrete::{self, IDepResult};
-use crate::gaussian::{
-    hmin_differential_redundancy, ipm_differential_redundancy_phiid,
-    ipm_differential_redundancy_pid, ContinuousPhiIdOutput, ContinuousPidOutput,
-};
+use crate::gaussian::{ContinuousPhiIdOutput, ContinuousPidOutput};
 use crate::kdtree::{KdTree, lp_distance};
 use crate::lattices::{
-    build_product_lattice, build_single_lattice, mobius_inversion_scalar, mobius_inversion_vec,
-    Atom,
+    Atom, HminSource, atom_row, build_product_lattice, build_single_lattice, hmin_atoms, ipm_atoms,
+    mobius_inversion_scalar,
 };
+use crate::spectra::Spectrum;
 use ndarray::{Array2, ArrayView2};
-use rand::seq::SliceRandom;
+use rand::seq::{IndexedRandom, IteratorRandom, SliceRandom};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
+
+mod templates;
+#[cfg(feature = "gpu")]
+pub(crate) use templates::max_gap;
 
 fn resolve_idxs(idxs: Option<&[usize]>, n: usize) -> Vec<usize> {
     match idxs {
@@ -66,6 +68,35 @@ pub(crate) fn log_ball_volume(d: f64, p: f64) -> f64 {
     d * (LOG_2 + log_gamma(1.0 + 1.0 / p)) - log_gamma(1.0 + d / p)
 }
 
+const BAD_RADII: &str = "Continuous KNN estimates require positive finite k-th neighbor radii";
+
+pub(crate) fn require_finite(value: f64) -> Result<(), String> {
+    if value.is_finite() {
+        Ok(())
+    } else {
+        Err(BAD_RADII.into())
+    }
+}
+
+// KSG needs a positive *joint* radius even though its final expression
+// contains only counts. Keep individual failures visible in the raw
+// pointwise API and propagate them through checked estimators.
+fn finish_ksg(mut local: Array2<f64>, radii: ndarray::ArrayView1<f64>) -> (Array2<f64>, f64) {
+    let mut sum = 0.0;
+    for (v, &r) in local.iter_mut().zip(radii) {
+        if r <= 0.0 || !r.is_finite() {
+            *v = f64::NAN;
+        }
+        sum += *v;
+    }
+    (local, sum / radii.len() as f64)
+}
+
+fn checked_estimate(result: (Array2<f64>, f64)) -> Result<(Array2<f64>, f64), String> {
+    require_finite(result.1)?;
+    Ok(result)
+}
+
 pub fn differential_entropy(
     data: &ArrayView2<f64>,
     k: usize,
@@ -75,6 +106,9 @@ pub fn differential_entropy(
     seed: u64,
 ) -> (Array2<f64>, f64) {
     let idxs_ = resolve_idxs(idxs, data.nrows());
+    if idxs_.is_empty() {
+        return (Array2::zeros((1, data.ncols())), 0.0);
+    }
     let d = idxs_.len() as f64;
     let log_volume = log_ball_volume(d, p);
     let n = data.ncols();
@@ -111,6 +145,12 @@ pub fn conditional_entropy(
     p: f64,
 ) -> (Array2<f64>, f64) {
     let n = data.ncols();
+    if idxs_x.is_empty() {
+        return (Array2::zeros((1, n)), 0.0);
+    }
+    if idxs_y.is_empty() {
+        return differential_entropy(data, k, Some(idxs_x), p, 0.0, 0);
+    }
     let d_x = idxs_x.len() as f64;
     let log_volume = log_ball_volume(d_x, p);
     let psi_k = digamma(k as f64);
@@ -136,6 +176,37 @@ pub fn conditional_entropy(
     (ptw, sum / (n as f64))
 }
 
+pub(crate) fn check_parameters(n: usize, k: usize, p: f64) -> Result<(), String> {
+    if k == 0 || k >= n || p.is_nan() || p < 1.0 {
+        return Err("Require 1 <= k < n_samples and p >= 1".into());
+    }
+    Ok(())
+}
+
+/// Rust and Python callers, including the lag estimators, use the same
+/// metric, sample size and group restrictions before building any tree.
+pub(crate) fn check_query(
+    data: &ArrayView2<f64>,
+    k: usize,
+    p: f64,
+    groups: &[&[usize]],
+) -> Result<(), String> {
+    check_parameters(data.ncols(), k, p)?;
+    if data.nrows() == 0 || data.iter().any(|x| !x.is_finite()) {
+        return Err("KNN requires finite data with at least one variable".into());
+    }
+    let mut seen = vec![false; data.nrows()];
+    for group in groups {
+        for &i in *group {
+            if i >= data.nrows() || seen[i] {
+                return Err("Select distinct, in-range variables".into());
+            }
+            seen[i] = true;
+        }
+    }
+    Ok(())
+}
+
 pub fn mutual_information(
     idxs_x: &[usize],
     idxs_y: &[usize],
@@ -144,9 +215,10 @@ pub fn mutual_information(
     algorithm: usize,
     p: f64,
 ) -> Result<(Array2<f64>, f64), String> {
+    check_query(data, k, p, &[idxs_x, idxs_y])?;
     match algorithm {
-        1 => Ok(mutual_information_1(idxs_x, idxs_y, k, data, p)),
-        2 => Ok(mutual_information_2(idxs_x, idxs_y, k, data, p)),
+        1 => checked_estimate(mutual_information_1(idxs_x, idxs_y, k, data, p)),
+        2 => checked_estimate(mutual_information_2(idxs_x, idxs_y, k, data, p)),
         _ => Err("Algorithm must be 1 or 2.".into()),
     }
 }
@@ -159,6 +231,9 @@ pub fn mutual_information_1(
     p: f64,
 ) -> (Array2<f64>, f64) {
     let n = data.ncols();
+    if idxs_x.is_empty() || idxs_y.is_empty() {
+        return (Array2::zeros((1, n)), 0.0);
+    }
     let psi_k = digamma(k as f64);
     let psi_n = digamma(n as f64);
 
@@ -179,8 +254,7 @@ pub fn mutual_information_1(
             ptw[[0, i]] -= digamma((counts[i] + 1) as f64);
         }
     }
-    let avg = ptw.iter().sum::<f64>() / (n as f64);
-    (ptw, avg)
+    finish_ksg(ptw, ndarray::ArrayView1::from(&eps))
 }
 
 pub fn mutual_information_2(
@@ -191,6 +265,9 @@ pub fn mutual_information_2(
     p: f64,
 ) -> (Array2<f64>, f64) {
     let n = data.ncols();
+    if idxs_x.is_empty() || idxs_y.is_empty() {
+        return (Array2::zeros((1, n)), 0.0);
+    }
     let psi_k = digamma(k as f64);
     let psi_n = digamma(n as f64);
 
@@ -200,7 +277,7 @@ pub fn mutual_information_2(
 
     let sub_xy = subrows(data, &idxs_xy);
     let tree_xy = KdTree::from_cols(&sub_xy.view());
-    let (_, indices) =
+    let (distances, indices) =
         tree_xy.query_product_knn(&sub_xy.view(), k + 1, p, idxs_x.len(), idxs_xy.len());
 
     let mut ptw = Array2::<f64>::from_elem((1, n), psi_k - (1.0 / (k as f64)) + psi_n);
@@ -230,8 +307,7 @@ pub fn mutual_information_2(
             ptw[[0, i]] -= digamma(counts[i] as f64);
         }
     }
-    let avg = ptw.iter().sum::<f64>() / (n as f64);
-    (ptw, avg)
+    finish_ksg(ptw, distances.column(k))
 }
 
 pub fn conditional_mutual_information(
@@ -243,6 +319,12 @@ pub fn conditional_mutual_information(
     p: f64,
 ) -> (Array2<f64>, f64) {
     let n = data.ncols();
+    if idxs_x.is_empty() || idxs_y.is_empty() {
+        return (Array2::zeros((1, n)), 0.0);
+    }
+    if idxs_z.is_empty() {
+        return mutual_information_1(idxs_x, idxs_y, k, data, p);
+    }
     let psi_k = digamma(k as f64);
 
     let mut idxs_xz = Vec::with_capacity(idxs_x.len() + idxs_z.len());
@@ -279,8 +361,7 @@ pub fn conditional_mutual_information(
             }
         }
     }
-    let avg = ptw.iter().sum::<f64>() / (n as f64);
-    (ptw, avg)
+    finish_ksg(ptw, ndarray::ArrayView1::from(&eps))
 }
 
 pub fn kullback_leibler_divergence(
@@ -329,9 +410,10 @@ pub fn total_correlation(
     idxs: Option<&[usize]>,
     algorithm: usize,
 ) -> Result<(Array2<f64>, f64), String> {
+    check_query(data, k, f64::INFINITY, &[idxs.unwrap_or_default()])?;
     match algorithm {
-        1 => Ok(total_correlation_1(data, k, idxs)),
-        2 => Ok(total_correlation_2(data, k, idxs)),
+        1 => checked_estimate(total_correlation_1(data, k, idxs)),
+        2 => checked_estimate(total_correlation_2(data, k, idxs)),
         _ => Err("Algorithm must be 1 or 2.".into()),
     }
 }
@@ -362,8 +444,7 @@ pub fn total_correlation_1(
             ptw[[0, i]] -= digamma((counts[i] + 1) as f64);
         }
     }
-    let avg = ptw.iter().sum::<f64>() / (n as f64);
-    (ptw, avg)
+    finish_ksg(ptw, ndarray::ArrayView1::from(&eps))
 }
 
 pub fn total_correlation_2(
@@ -382,7 +463,7 @@ pub fn total_correlation_2(
 
     let sub_all = subrows(data, &idxs_);
     let tree_all = KdTree::from_cols(&sub_all.view());
-    let (_, indices) = tree_all.query_batch_knn(&sub_all.view(), k + 1, f64::INFINITY);
+    let (distances, indices) = tree_all.query_batch_knn(&sub_all.view(), k + 1, f64::INFINITY);
 
     let mut ptw = Array2::<f64>::from_elem(
         (1, n),
@@ -407,8 +488,7 @@ pub fn total_correlation_2(
             ptw[[0, i]] -= digamma(counts[i] as f64);
         }
     }
-    let avg = ptw.iter().sum::<f64>() / (n as f64);
-    (ptw, avg)
+    finish_ksg(ptw, distances.column(k))
 }
 
 pub fn dual_total_correlation(
@@ -440,8 +520,7 @@ pub fn dual_total_correlation(
         }
     }
     ptw *= denom;
-    let avg = ptw.iter().sum::<f64>() / (n as f64);
-    (ptw, avg)
+    finish_ksg(ptw, ndarray::ArrayView1::from(&eps))
 }
 
 pub fn s_information(
@@ -478,8 +557,7 @@ pub fn s_information(
         }
     }
     ptw *= mf;
-    let avg = ptw.iter().sum::<f64>() / (n as f64);
-    (ptw, avg)
+    finish_ksg(ptw, ndarray::ArrayView1::from(&eps))
 }
 
 pub fn o_information(
@@ -516,8 +594,7 @@ pub fn o_information(
         }
     }
     ptw *= 2.0 - (m as f64);
-    let avg = ptw.iter().sum::<f64>() / (n as f64);
-    (ptw, avg)
+    finish_ksg(ptw, ndarray::ArrayView1::from(&eps))
 }
 
 /// NEW: Description complexity C(X) = DTC(X) / N.
@@ -543,6 +620,9 @@ pub fn co_information(
     let idxs_ = resolve_idxs(idxs, data.nrows());
     let m = idxs_.len();
     let n = data.ncols();
+    if m == 0 {
+        return (Array2::zeros((1, n)), 0.0);
+    }
     if m == 1 {
         return differential_entropy(data, k, Some(&idxs_), p, 0.0, 0);
     }
@@ -571,8 +651,7 @@ pub fn co_information(
             }
         }
     }
-    let avg = ptw.iter().sum::<f64>() / (n as f64);
-    (ptw, avg)
+    finish_ksg(ptw, ndarray::ArrayView1::from(&eps))
 }
 
 /// NEW: Tononi-Sporns-Edelman complexity using KNN total correlation.
@@ -595,20 +674,7 @@ pub fn tse_complexity(
     let mut sum_diff = 0.0;
     for sz in 1..n {
         let null_tc = (sz as f64 / n as f64) * tc_whole;
-        let b = binom(n, sz);
-        let subsets: Vec<Vec<usize>> = if b > (num_samples as u128) {
-            let mut seen: FxHashSet<Vec<usize>> = FxHashSet::default();
-            for _ in 0..num_samples {
-                let mut pool = idxs_.clone();
-                pool.shuffle(&mut rng);
-                let mut sub = pool[..sz].to_vec();
-                sub.sort_unstable();
-                seen.insert(sub);
-            }
-            seen.into_iter().collect()
-        } else {
-            combinations(&idxs_, sz)
-        };
+        let subsets = tse_subsets(&idxs_, sz, num_samples, &mut rng);
         let mut tcs = 0.0;
         for sub in &subsets {
             tcs += total_correlation(data, k, Some(sub), algorithm)?.1;
@@ -636,26 +702,10 @@ pub fn connected_information(
     if max_ord < 2 || max_ord > n {
         return Err(format!("maximum_order must be in 2..={}, got {}", n, max_ord));
     }
-    let tc_native = total_correlation_1(data, k, Some(&idxs_)).1;
-    if n == 2 {
-        return Ok(vec![tc_native]);
-    }
-    let sub = subrows(data, &idxs_);
-    let n_samples = sub.ncols();
-    let bins = n_bins.unwrap_or_else(|| {
-        ((n_samples as f64 / 25.0).powf(1.0 / (n as f64)).floor() as usize).clamp(3, 8)
-    });
-    let q_arr = quantile_discretize(&sub.view(), bins);
-    let q_dist = discrete::construct_joint_distribution(&q_arr.view());
-    let ci_disc_bits = discrete::connected_information(&q_dist, Some(max_ord))?;
-    let tc_disc_nats = discrete::total_correlation(&q_dist).1 * LOG_2;
-
-    if tc_disc_nats > 1e-9 && tc_native > 0.0 {
-        let scale = tc_native / tc_disc_nats;
-        Ok(ci_disc_bits.into_iter().map(|v| v * LOG_2 * scale).collect())
-    } else {
-        Ok(ci_disc_bits.into_iter().map(|v| v * LOG_2).collect())
-    }
+    let tc_native = total_correlation(data, k, Some(&idxs_), 1)?.1;
+    discrete::calibrated_profile(n, data.ncols(), max_ord, n_bins, tc_native, |bins| {
+        quantile_discretize(&subrows(data, &idxs_).view(), bins)
+    })
 }
 
 // =========================================================================
@@ -669,13 +719,40 @@ pub fn local_precompute_sources(
 ) -> FxHashMap<Vec<usize>, Array2<f64>> {
     let n = data.nrows();
     let all_idxs: Vec<usize> = (0..n).collect();
-    let subsets = powerset_nonempty(&all_idxs);
+    precompute_subsets(powerset_nonempty(&all_idxs), data, k, p)
+}
+
+fn precompute_subsets(
+    subsets: Vec<Vec<usize>>,
+    data: &ArrayView2<f64>,
+    k: usize,
+    p: f64,
+) -> FxHashMap<Vec<usize>, Array2<f64>> {
     let mut out = FxHashMap::default();
     for s in subsets {
         let (ptw, _) = differential_entropy(data, k, Some(&s), p, 0.0, 0);
         out.insert(s, ptw);
     }
     out
+}
+
+pub(crate) fn checked_local_sources(
+    data: &ArrayView2<f64>,
+    k: usize,
+    p: f64,
+) -> Result<FxHashMap<Vec<usize>, Array2<f64>>, String> {
+    crate::core_math::check_subset_size(data.nrows(), None)?;
+    let sources = local_precompute_sources(data, k, p);
+    validate_sources(sources)
+}
+
+fn validate_sources(
+    sources: FxHashMap<Vec<usize>, Array2<f64>>,
+) -> Result<FxHashMap<Vec<usize>, Array2<f64>>, String> {
+    if sources.values().any(|a| a.iter().any(|v| !v.is_finite())) {
+        return Err(BAD_RADII.into());
+    }
+    Ok(sources)
 }
 
 pub fn partial_entropy_decomposition(
@@ -685,29 +762,22 @@ pub fn partial_entropy_decomposition(
     p: f64,
 ) -> Result<(Vec<(Atom, Array2<f64>)>, Vec<(Atom, f64)>), String> {
     let idxs = resolve_idxs(inputs, data.nrows());
+    check_query(data, k, p, &[&idxs])?;
     let num_inputs = idxs.len();
     if !(2..=4).contains(&num_inputs) {
         return Err("PED supports 2, 3, or 4 inputs.".into());
     }
-    let sub = subrows(data, &idxs);
-    let sources = local_precompute_sources(&sub.view(), k, p);
-    let lattice = build_single_lattice(num_inputs)?;
-    let total: Vec<Vec<f64>> = lattice
-        .atoms
-        .iter()
-        .map(|atom| hmin_differential_redundancy(atom, &sources))
-        .collect();
-    let pi = mobius_inversion_vec(&lattice, &total);
-    let n_samples = data.ncols();
-    let mut ptw = Vec::with_capacity(lattice.atoms.len());
-    let mut avg = Vec::with_capacity(lattice.atoms.len());
-    for (atom, vals) in lattice.atoms.into_iter().zip(pi.into_iter()) {
-        let mean = vals.iter().sum::<f64>() / (n_samples as f64);
-        let arr = Array2::from_shape_vec((1, n_samples), vals).map_err(|e| e.to_string())?;
-        ptw.push((atom.clone(), arr));
-        avg.push((atom, mean));
-    }
-    Ok((ptw, avg))
+    hmin_atoms(
+        &idxs,
+        |ids| {
+            let h = differential_entropy(data, k, Some(ids), p, 0.0, 0).0;
+            if h.iter().any(|v| !v.is_finite()) {
+                return Err(BAD_RADII.into());
+            }
+            Ok(HminSource::entropy(crate::spectra::scores(h)))
+        },
+        atom_row,
+    )
 }
 
 pub fn partial_information_decomposition(
@@ -719,6 +789,13 @@ pub fn partial_information_decomposition(
     algorithm: usize,
     p: f64,
 ) -> Result<ContinuousPidOutput, String> {
+    if !matches!(algorithm, 1 | 2) {
+        return Err("KSG algorithm must be 1 or 2".into());
+    }
+    if target.is_empty() {
+        return Err("PID requires at least one target variable".into());
+    }
+    check_query(data, k, p, &[inputs, target])?;
     if redundancy_function != "ipm" && redundancy_function != "mmi" {
         return Err("The available redundancy functions are 'ipm' and 'mmi'.".into());
     }
@@ -756,22 +833,18 @@ pub fn partial_information_decomposition(
     joint.extend_from_slice(inputs);
     joint.extend_from_slice(target);
     let sub = subrows(data, &joint);
-    let sources = local_precompute_sources(&sub.view(), k, p);
-    let total: Vec<Vec<f64>> = lattice
-        .atoms
-        .iter()
-        .map(|atom| ipm_differential_redundancy_pid(atom, num_inputs, target.len(), &sources))
+    let sources = validate_sources(precompute_subsets(
+        crate::core_math::pid_subsets(num_inputs, target.len()),
+        &sub.view(),
+        k,
+        p,
+    ))?;
+    let sources = sources
+        .into_iter()
+        .map(|(k, h)| (k, crate::spectra::scores(h)))
         .collect();
-    let pi = mobius_inversion_vec(&lattice, &total);
-    let n_samples = data.ncols();
-    let mut ptw = Vec::with_capacity(lattice.atoms.len());
-    let mut avg = Vec::with_capacity(lattice.atoms.len());
-    for (atom, vals) in lattice.atoms.into_iter().zip(pi.into_iter()) {
-        let mean = vals.iter().sum::<f64>() / (n_samples as f64);
-        let arr = Array2::from_shape_vec((1, n_samples), vals).map_err(|e| e.to_string())?;
-        ptw.push((atom.clone(), arr));
-        avg.push((atom, mean));
-    }
+    let fixed = vec![(0..target.len()).collect()];
+    let (ptw, avg) = ipm_atoms(&lattice, &sources, num_inputs, |a| (a, &fixed))?;
     Ok(ContinuousPidOutput::Ipm(ptw, avg))
 }
 
@@ -784,6 +857,10 @@ pub fn integrated_information_decomposition(
     algorithm: usize,
     p: f64,
 ) -> Result<ContinuousPhiIdOutput, String> {
+    if !matches!(algorithm, 1 | 2) {
+        return Err("KSG algorithm must be 1 or 2".into());
+    }
+    check_query(data, k, p, &[inputs, target])?;
     if redundancy_function != "ipm" && redundancy_function != "mmi" {
         return Err("The available redundancy functions are 'ipm' and 'mmi'.".into());
     }
@@ -837,22 +914,12 @@ pub fn integrated_information_decomposition(
     joint.extend_from_slice(inputs);
     joint.extend_from_slice(target);
     let sub = subrows(data, &joint);
-    let sources = local_precompute_sources(&sub.view(), k, p);
-    let total: Vec<Vec<f64>> = lattice
-        .atoms
-        .iter()
-        .map(|atom| ipm_differential_redundancy_phiid(atom, num_inputs, num_target, &sources))
+    let sources = checked_local_sources(&sub.view(), k, p)?;
+    let sources = sources
+        .into_iter()
+        .map(|(k, h)| (k, crate::spectra::scores(h)))
         .collect();
-    let pi = mobius_inversion_vec(&lattice, &total);
-    let n_samples = data.ncols();
-    let mut ptw = Vec::with_capacity(lattice.atoms.len());
-    let mut avg = Vec::with_capacity(lattice.atoms.len());
-    for (atom, vals) in lattice.atoms.into_iter().zip(pi.into_iter()) {
-        let mean = vals.iter().sum::<f64>() / (n_samples as f64);
-        let arr = Array2::from_shape_vec((1, n_samples), vals).map_err(|e| e.to_string())?;
-        ptw.push((atom.clone(), arr));
-        avg.push((atom, mean));
-    }
+    let (ptw, avg) = ipm_atoms(&lattice, &sources, num_inputs, |a| (&a.0, &a.1))?;
     Ok(ContinuousPhiIdOutput::Ipm(ptw, avg))
 }
 
@@ -914,52 +981,45 @@ pub fn generalized_information_decomposition(
     if posterior_data.nrows() != prior_data.nrows() {
         return Err("Posterior and prior data must have the same number of variables.".into());
     }
-    let post_sub = subrows(posterior_data, inputs);
-    let prior_sub = subrows(prior_data, inputs);
+    check_query(posterior_data, k, p, &[inputs])?;
+    hmin_atoms(
+        inputs,
+        |ids| {
+            let x = subrows(posterior_data, ids);
+            let y = subrows(prior_data, ids);
+            let (post, prior) = wkv_local_entropies_subset(&x.view(), &y.view(), k, p)?;
+            Ok(HminSource::paired(
+                crate::spectra::scores(post),
+                crate::spectra::scores(prior),
+            ))
+        },
+        atom_row,
+    )
+}
 
-    let local_all: Vec<usize> = (0..num_inputs).collect();
-    let subsets = powerset_nonempty(&local_all);
-    let mut src_post = FxHashMap::default();
-    let mut src_prior = FxHashMap::default();
-    for s in subsets {
-        let ps = subrows(&post_sub.view(), &s);
-        let qs = subrows(&prior_sub.view(), &s);
-        let (hp, hq) = wkv_local_entropies_subset(&ps.view(), &qs.view(), k, p)?;
-        src_post.insert(s.clone(), hp);
-        src_prior.insert(s, hq);
+/// Randomly swap nearby observations without reusing any observation.
+/// Insert an unmatched observation after one of its neighbors in the
+/// resulting permutation. A singleton class can only donate to itself.
+pub(crate) fn permuted_neighbors(pools: &[Vec<usize>], rng: &mut impl Rng) -> Vec<usize> {
+    let n = pools.len();
+    let mut donors: Vec<_> = (0..n).collect();
+    let mut order = donors.clone();
+    order.shuffle(rng);
+    for i in order {
+        if donors[i] != i {
+            continue;
+        }
+        let pool = &pools[i];
+        let j = pool
+            .iter()
+            .filter(|&&j| donors[j] == j)
+            .choose(rng)
+            .or_else(|| pool.choose(rng));
+        if let Some(&j) = j {
+            donors.swap(i, j);
+        }
     }
-
-    let lattice = build_single_lattice(num_inputs)?;
-    let tot_post: Vec<Vec<f64>> = lattice
-        .atoms
-        .iter()
-        .map(|atom| hmin_differential_redundancy(atom, &src_post))
-        .collect();
-    let tot_prior: Vec<Vec<f64>> = lattice
-        .atoms
-        .iter()
-        .map(|atom| hmin_differential_redundancy(atom, &src_prior))
-        .collect();
-
-    let pi_post = mobius_inversion_vec(&lattice, &tot_post);
-    let pi_prior = mobius_inversion_vec(&lattice, &tot_prior);
-    let n_samples = posterior_data.ncols();
-
-    let mut ptw = Vec::with_capacity(lattice.atoms.len());
-    let mut avg = Vec::with_capacity(lattice.atoms.len());
-    for ((atom, pr), po) in lattice
-        .atoms
-        .into_iter()
-        .zip(pi_prior.into_iter())
-        .zip(pi_post.into_iter())
-    {
-        let diff: Vec<f64> = pr.into_iter().zip(po.into_iter()).map(|(a, b)| a - b).collect();
-        let mean = diff.iter().sum::<f64>() / (n_samples as f64);
-        let arr = Array2::from_shape_vec((1, n_samples), diff).map_err(|e| e.to_string())?;
-        ptw.push((atom.clone(), arr));
-        avg.push((atom, mean));
-    }
-    Ok((ptw, avg))
+    donors
 }
 
 /// NEW: I_dep Partial Information Decomposition for KNN.
@@ -978,123 +1038,81 @@ pub fn idep_partial_information_decomposition(
     if n_bins.is_some_and(|n| n < 2) {
         return Err("n_bins must be at least 2.".into());
     }
-    let n0 = input_0.len();
-    let n1 = input_1.len();
-    let nt = target.len();
+    if input_0.is_empty() || input_1.is_empty() || target.is_empty() {
+        return Err("I_dep requires nonempty input and target groups".into());
+    }
+    check_query(data, k, p, &[input_0, input_1, target])?;
     let n_samples = data.ncols();
-
-    let mut x01 = Vec::with_capacity(n0 + n1);
-    x01.extend_from_slice(input_0);
-    x01.extend_from_slice(input_1);
-
     let mi_x0_y = mutual_information(input_0, target, k, data, algorithm, p)?.1;
     let mi_x1_y = mutual_information(input_1, target, k, data, algorithm, p)?.1;
+    let (weak, strong) = if mi_x0_y < mi_x1_y || (mi_x0_y == mi_x1_y && input_0 < input_1) {
+        (input_0, input_1)
+    } else {
+        (input_1, input_0)
+    };
+    let (n0, n1, nt) = (weak.len(), strong.len(), target.len());
+    let x01 = [weak, strong].concat();
     let mi_x01_y = mutual_information(&x01, target, k, data, algorithm, p)?.1;
+    let other = mi_x0_y.max(mi_x1_y);
+    let observed = mi_x01_y - other;
+    if mi_x0_y.min(mi_x1_y) == 0.0 {
+        return Ok(IDepResult {
+            unq0: mi_x0_y,
+            unq1: mi_x1_y,
+            red: 0.0,
+            syn: observed,
+        });
+    }
 
-    let edge_b = mi_x0_y;
-
-    // Edge i: sample X1' ~ P(X1 | Y) via KNN conditional resampling in Y-space
+    // Estimate the conditional-product edge with a local permutation
+    // of the weaker predictor. Keep the stronger source with Y, so the
+    // marginal subtracted from the joint MI belongs to the same draw.
     let sub_y = subrows(data, target);
     let tree_y = KdTree::from_cols(&sub_y.view());
     let k_res = k.max(5).min(n_samples - 1);
     let (_, nb_y) = tree_y.query_batch_knn(&sub_y.view(), k_res + 1, p);
-
+    let pools: Vec<Vec<usize>> = nb_y
+        .rows()
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            row.iter()
+                .copied()
+                .filter(|&j| j != i)
+                .take(k_res)
+                .collect()
+        })
+        .collect();
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let n_repeats = 3usize;
-    let mut mi_q_0y_1y_sum = 0.0;
+    let mut edge_sum = 0.0;
     let local_x01: Vec<usize> = (0..n0 + n1).collect();
     let local_t: Vec<usize> = (n0 + n1..n0 + n1 + nt).collect();
-
+    let all_vars = [weak, strong, target].concat();
+    let sub_all = subrows(data, &all_vars);
+    let mut resampled = sub_all.clone();
     for _ in 0..n_repeats {
-        let mut resampled = Array2::<f64>::zeros((n0 + n1 + nt, n_samples));
-        for t in 0..n_samples {
+        for (t, donor) in permuted_neighbors(&pools, &mut rng).into_iter().enumerate() {
             for r in 0..n0 {
-                resampled[[r, t]] = data[[input_0[r], t]];
-            }
-            let nb_slot = rng.random_range(1..=k_res);
-            let donor = nb_y[[t, nb_slot]];
-            for r in 0..n1 {
-                resampled[[n0 + r, t]] = data[[input_1[r], donor]];
-            }
-            for r in 0..nt {
-                resampled[[n0 + n1 + r, t]] = data[[target[r], t]];
+                resampled[[r, t]] = sub_all[[r, donor]];
             }
         }
-        mi_q_0y_1y_sum +=
-            mutual_information(&local_x01, &local_t, k, &resampled.view(), algorithm, p)?.1;
+        edge_sum +=
+            mutual_information(&local_x01, &local_t, k, &resampled.view(), algorithm, p)?.1 - other;
     }
-    let mi_q_0y_1y = mi_q_0y_1y_sum / (n_repeats as f64);
-    let edge_i = mi_q_0y_1y - mi_x1_y;
+    let edge_i = edge_sum / n_repeats as f64;
 
     // Edge k: I_{Q_pair}(X0, X1; Y) = I(X0, X1; Y) - I_C^(3)(macro X0, macro X1, macro Y)
-    let mut all_vars = Vec::with_capacity(n0 + n1 + nt);
-    all_vars.extend_from_slice(input_0);
-    all_vars.extend_from_slice(input_1);
-    all_vars.extend_from_slice(target);
-    let sub_all = subrows(data, &all_vars);
     let bins = n_bins.unwrap_or_else(|| {
         ((n_samples as f64 / 30.0).powf(1.0 / (all_vars.len() as f64)).floor() as usize).clamp(3, 6)
     });
     let q_arr = quantile_discretize(&sub_all.view(), bins);
-    let q_dist = discrete::construct_joint_distribution(&q_arr.view());
-
-    // Collapse to 3 macro variables and compute discrete I_C^(3)
-    let loc0: Vec<usize> = (0..n0).collect();
-    let loc1: Vec<usize> = (n0..n0 + n1).collect();
-    let loct: Vec<usize> = (n0 + n1..n0 + n1 + nt).collect();
-
-    let mut map0: FxHashMap<Vec<i64>, i64> = FxHashMap::default();
-    let mut map1: FxHashMap<Vec<i64>, i64> = FxHashMap::default();
-    let mut mapt: FxHashMap<Vec<i64>, i64> = FxHashMap::default();
-    let mut macro_map: FxHashMap<Vec<i64>, f64> = FxHashMap::default();
-    for (s, &prob) in q_dist.states.iter().zip(q_dist.probs.iter()) {
-        let s0 = discrete::reduce_state(s, &loc0);
-        let id0 = {
-            let nxt = map0.len() as i64;
-            *map0.entry(s0).or_insert(nxt)
-        };
-        let s1 = discrete::reduce_state(s, &loc1);
-        let id1 = {
-            let nxt = map1.len() as i64;
-            *map1.entry(s1).or_insert(nxt)
-        };
-        let st = discrete::reduce_state(s, &loct);
-        let idt = {
-            let nxt = mapt.len() as i64;
-            *mapt.entry(st).or_insert(nxt)
-        };
-        *macro_map.entry(vec![id0, id1, idt]).or_insert(0.0) += prob;
-    }
-    let p3 = discrete::DiscreteDist::from_map(macro_map);
-    let mi_disc_p = discrete::mutual_information(&[0, 1], &[2], &p3).1;
-    let q_pair =
-        discrete::constrained_maximum_entropy_distributions(&p3, None, Some(2), 10_000, 1e-8)?;
-    let mi_disc_qpair = discrete::mutual_information(&[0, 1], &[2], &q_pair).1;
-
-    let ic3_est = if mi_disc_p > 1e-9 && mi_x01_y > 0.0 {
-        let frac = ((mi_disc_p - mi_disc_qpair) / mi_disc_p).clamp(0.0, 1.0);
-        frac * mi_x01_y
-    } else {
-        0.0
-    };
-    let mi_q_pair = mi_x01_y - ic3_est;
-    let edge_k = mi_q_pair - mi_x1_y;
-
-    let unq0 = edge_b.min(edge_i).min(edge_k);
-    let red = mi_x0_y - unq0;
-    let unq1 = mi_x1_y - red;
-    let syn = mi_x01_y - mi_x1_y - unq0;
-
-    Ok(IDepResult {
-        unq0,
-        unq1,
-        red,
-        syn,
-    })
+    let loss = discrete::binned_dependency_loss(&q_arr.view(), n0, n1, mi_x01_y)?;
+    IDepResult::from_sampled_edges(mi_x0_y, mi_x1_y, observed, edge_i, loss)
 }
 
 // =========================================================================
-// NEW: Alpha-Synergy Decomposition for KNN
+// Alpha-synergy decomposition for KNN
 // =========================================================================
 
 pub fn alpha_synergistic_entropy(
@@ -1107,75 +1125,14 @@ pub fn alpha_synergistic_entropy(
     p: f64,
     seed: u64,
 ) -> Result<(Array2<f64>, f64), String> {
-    if !matches!(definition, "min" | "max" | "avg") {
-        return Err("The optional definitions are 'min', 'max', or 'avg'.".into());
-    }
-    let idxs_ = resolve_idxs(idxs, data.nrows());
-    let n = idxs_.len();
-    if num_samples == Some(0) {
-        return Err("num_samples must be positive".into());
-    }
-    if alpha == 0 || alpha > n {
-        return Err(format!("alpha must be in 1..={}, got {}", n, alpha));
-    }
-    let n_samples = data.ncols();
-    let (h_whole, avg_whole) = differential_entropy(data, k, Some(&idxs_), p, 0.0, 0);
-    if alpha == n {
-        return Ok((h_whole, avg_whole));
-    }
-
-    let local_all: Vec<usize> = (0..n).collect();
-    let subsets: Vec<Vec<usize>> = match num_samples {
-        None => combinations(&local_all, alpha),
-        Some(ns) => {
-            let mut rng = ChaCha8Rng::seed_from_u64(seed);
-            let mut seen: FxHashSet<Vec<usize>> = FxHashSet::default();
-            for _ in 0..ns {
-                let mut pool = local_all.clone();
-                pool.shuffle(&mut rng);
-                let mut sub = pool[..alpha].to_vec();
-                sub.sort_unstable();
-                seen.insert(sub);
-            }
-            seen.into_iter().collect()
-        }
-    };
-    let num_src = subsets.len() as f64;
-    let init = match definition {
-        "min" => f64::INFINITY,
-        "max" => f64::NEG_INFINITY,
-        _ => 0.0,
-    };
-    let mut agg = Array2::<f64>::from_elem((1, n_samples), init);
-
-    for sub in &subsets {
-        let src_set: FxHashSet<usize> = sub.iter().copied().collect();
-        let comp_idxs: Vec<usize> = (0..n)
-            .filter(|i| !src_set.contains(i))
-            .map(|i| idxs_[i])
-            .collect();
-        let (h_comp, _) = differential_entropy(data, k, Some(&comp_idxs), p, 0.0, 0);
-        for t in 0..n_samples {
-            let h_cond = h_whole[[0, t]] - h_comp[[0, t]];
-            match definition {
-                "min" => {
-                    if h_cond < agg[[0, t]] {
-                        agg[[0, t]] = h_cond;
-                    }
-                }
-                "max" => {
-                    if h_cond > agg[[0, t]] {
-                        agg[[0, t]] = h_cond;
-                    }
-                }
-                _ => {
-                    agg[[0, t]] += h_cond / num_src;
-                }
-            }
-        }
-    }
-    let avg = agg.iter().sum::<f64>() / (n_samples as f64);
-    Ok((agg, avg))
+    let selected = resolve_idxs(idxs, data.nrows());
+    check_query(data, k, p, &[&selected])?;
+    let ids = &selected;
+    let spectrum = Spectrum::new(ids, data.ncols(), num_samples, definition, seed)?;
+    spectrum.alpha(alpha, |s| {
+        checked_estimate(differential_entropy(data, k, Some(s), p, 0.0, 0))
+            .map(|r| crate::spectra::scores(r.0))
+    })
 }
 
 pub fn partial_entropy_spectra(
@@ -1187,117 +1144,14 @@ pub fn partial_entropy_spectra(
     p: f64,
     seed: u64,
 ) -> Result<(Array2<f64>, Vec<f64>), String> {
-    let idxs_ = resolve_idxs(idxs, data.nrows());
-    let n = idxs_.len();
-    let n_samples = data.ncols();
-    let mut spectra = Array2::<f64>::zeros((n, n_samples));
-    let mut cum = vec![0.0; n_samples];
-    let mut avg_spec = Vec::with_capacity(n);
-
-    for alpha in 1..=n {
-        let (syn_a, _) = alpha_synergistic_entropy(
-            data,
-            k,
-            Some(&idxs_),
-            alpha,
-            num_samples,
-            definition,
-            p,
-            seed.wrapping_add(alpha as u64),
-        )?;
-        let mut s_sum = 0.0;
-        for t in 0..n_samples {
-            let val = syn_a[[0, t]] - cum[t];
-            spectra[[alpha - 1, t]] = val;
-            cum[t] = syn_a[[0, t]];
-            s_sum += val;
-        }
-        avg_spec.push(s_sum / (n_samples as f64));
-    }
-    Ok((spectra, avg_spec))
-}
-
-fn spectra_from_source_map(
-    n: usize,
-    n_samples: usize,
-    sources: &FxHashMap<Vec<usize>, Array2<f64>>,
-    num_samples: Option<usize>,
-    definition: &str,
-    seed: u64,
-) -> Result<(Array2<f64>, Vec<f64>), String> {
-    if !matches!(definition, "min" | "max" | "avg") {
-        return Err("The optional definitions are 'min', 'max', or 'avg'.".into());
-    }
-    let full: Vec<usize> = (0..n).collect();
-    if num_samples == Some(0) {
-        return Err("num_samples must be positive".into());
-    }
-    let h_whole = &sources[&full];
-    let mut spectra = Array2::<f64>::zeros((n, n_samples));
-    let mut cum = vec![0.0; n_samples];
-    let mut avg_spec = Vec::with_capacity(n);
-
-    for alpha in 1..=n {
-        let syn_a = if alpha == n {
-            h_whole.clone()
-        } else {
-            let subsets: Vec<Vec<usize>> = match num_samples {
-                None => combinations(&full, alpha),
-                Some(ns) => {
-                    let mut rng = ChaCha8Rng::seed_from_u64(seed.wrapping_add(alpha as u64));
-                    let mut seen: FxHashSet<Vec<usize>> = FxHashSet::default();
-                    for _ in 0..ns {
-                        let mut pool = full.clone();
-                        pool.shuffle(&mut rng);
-                        let mut sub = pool[..alpha].to_vec();
-                        sub.sort_unstable();
-                        seen.insert(sub);
-                    }
-                    seen.into_iter().collect()
-                }
-            };
-            let num_src = subsets.len() as f64;
-            let init = match definition {
-                "min" => f64::INFINITY,
-                "max" => f64::NEG_INFINITY,
-                _ => 0.0,
-            };
-            let mut agg = Array2::<f64>::from_elem((1, n_samples), init);
-            for sub in &subsets {
-                let src_set: FxHashSet<usize> = sub.iter().copied().collect();
-                let comp: Vec<usize> = (0..n).filter(|i| !src_set.contains(i)).collect();
-                let h_comp = &sources[&comp];
-                for t in 0..n_samples {
-                    let h_cond = h_whole[[0, t]] - h_comp[[0, t]];
-                    match definition {
-                        "min" => {
-                            if h_cond < agg[[0, t]] {
-                                agg[[0, t]] = h_cond;
-                            }
-                        }
-                        "max" => {
-                            if h_cond > agg[[0, t]] {
-                                agg[[0, t]] = h_cond;
-                            }
-                        }
-                        _ => {
-                            agg[[0, t]] += h_cond / num_src;
-                        }
-                    }
-                }
-            }
-            agg
-        };
-        let mut s_sum = 0.0;
-        for t in 0..n_samples {
-            let val = syn_a[[0, t]] - cum[t];
-            spectra[[alpha - 1, t]] = val;
-            cum[t] = syn_a[[0, t]];
-            s_sum += val;
-        }
-        avg_spec.push(s_sum / (n_samples as f64));
-    }
-    Ok((spectra, avg_spec))
+    let selected = resolve_idxs(idxs, data.nrows());
+    check_query(data, k, p, &[&selected])?;
+    let ids = &selected;
+    let spectrum = Spectrum::new(ids, data.ncols(), num_samples, definition, seed)?;
+    spectrum.entropy(|s| {
+        checked_estimate(differential_entropy(data, k, Some(s), p, 0.0, 0))
+            .map(|r| crate::spectra::scores(r.0))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1314,30 +1168,15 @@ pub fn partial_kullback_leibler_spectra(
     if posterior_data.nrows() != prior_data.nrows() {
         return Err("Posterior and prior data must have the same number of variables.".into());
     }
-    let idxs_ = resolve_idxs(idxs, posterior_data.nrows());
-    let n = idxs_.len();
-    let n_samples = posterior_data.ncols();
-    let post_sub = subrows(posterior_data, &idxs_);
-    let prior_sub = subrows(prior_data, &idxs_);
-
-    let local_all: Vec<usize> = (0..n).collect();
-    let mut src_post = FxHashMap::default();
-    let mut src_prior = FxHashMap::default();
-    for s in powerset_nonempty(&local_all) {
-        let ps = subrows(&post_sub.view(), &s);
-        let qs = subrows(&prior_sub.view(), &s);
-        let (hp, hq) = wkv_local_entropies_subset(&ps.view(), &qs.view(), k, p)?;
-        src_post.insert(s.clone(), hp);
-        src_prior.insert(s, hq);
-    }
-
-    let (pr_s, pr_a) =
-        spectra_from_source_map(n, n_samples, &src_prior, num_samples, definition, seed)?;
-    let (po_s, po_a) =
-        spectra_from_source_map(n, n_samples, &src_post, num_samples, definition, seed)?;
-    let diff_s = pr_s - po_s;
-    let diff_a: Vec<f64> = pr_a.iter().zip(po_a.iter()).map(|(a, b)| a - b).collect();
-    Ok((diff_s, diff_a))
+    let ids = resolve_idxs(idxs, posterior_data.nrows());
+    check_query(posterior_data, k, p, &[&ids])?;
+    let spectrum = Spectrum::new(&ids, posterior_data.ncols(), num_samples, definition, seed)?;
+    spectrum.divergence(|s| {
+        let post = subrows(posterior_data, s);
+        let prior = subrows(prior_data, s);
+        wkv_local_entropies_subset(&post.view(), &prior.view(), k, p)
+            .map(|(hp, hq)| (crate::spectra::scores(hp), crate::spectra::scores(hq)))
+    })
 }
 
 pub fn partial_total_correlation_spectra(
@@ -1349,31 +1188,14 @@ pub fn partial_total_correlation_spectra(
     p: f64,
     seed: u64,
 ) -> Result<(Array2<f64>, Vec<f64>), String> {
-    let idxs_ = resolve_idxs(idxs, data.nrows());
-    let n = idxs_.len();
-    let n_samples = data.ncols();
-    let (post_s, post_a) =
-        partial_entropy_spectra(data, k, Some(&idxs_), num_samples, definition, p, seed)?;
-
-    // Independent product-of-marginals prior: h_prior(S) = sum_{i in S} h(x_i)
-    let marg_1d: Vec<Array2<f64>> = idxs_
-        .iter()
-        .map(|&idx| differential_entropy(data, k, Some(&[idx]), p, 0.0, 0).0)
-        .collect();
-    let full: Vec<usize> = (0..n).collect();
-    let mut prior_sources = FxHashMap::default();
-    for s in powerset_nonempty(&full) {
-        let mut h = Array2::<f64>::zeros((1, n_samples));
-        for &i in &s {
-            h += &marg_1d[i];
-        }
-        prior_sources.insert(s, h);
-    }
-    let (pr_s, pr_a) =
-        spectra_from_source_map(n, n_samples, &prior_sources, num_samples, definition, seed)?;
-    let diff_s = pr_s - post_s;
-    let diff_a: Vec<f64> = pr_a.iter().zip(post_a.iter()).map(|(a, b)| a - b).collect();
-    Ok((diff_s, diff_a))
+    let selected = resolve_idxs(idxs, data.nrows());
+    check_query(data, k, p, &[&selected])?;
+    let ids = &selected;
+    let spectrum = Spectrum::new(ids, data.ncols(), num_samples, definition, seed)?;
+    spectrum.total_correlation(|s| {
+        checked_estimate(differential_entropy(data, k, Some(s), p, 0.0, 0))
+            .map(|r| crate::spectra::scores(r.0))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1387,121 +1209,18 @@ pub fn partial_information_spectra(
     p: f64,
     seed: u64,
 ) -> Result<(Array2<f64>, Vec<f64>), String> {
-    if !matches!(definition, "min" | "max" | "avg") {
-        return Err("The optional definitions are 'min', 'max', or 'avg'.".into());
-    }
-    let n = inputs.len();
-    let n_samples = data.ncols();
-    let (uncond_s, _) =
-        partial_entropy_spectra(data, k, Some(inputs), num_samples, definition, p, seed)?;
-
-    let mut joint = Vec::with_capacity(n + target.len());
-    joint.extend_from_slice(inputs);
-    joint.extend_from_slice(target);
-    let (h_joint, _) = differential_entropy(data, k, Some(&joint), p, 0.0, 0);
-    let (h_target, _) = differential_entropy(data, k, Some(target), p, 0.0, 0);
-
-    let full: Vec<usize> = (0..n).collect();
-    let mut cond_s = Array2::<f64>::zeros((n, n_samples));
-    let mut cum = vec![0.0; n_samples];
-
-    for alpha in 1..=n {
-        let agg = if alpha == n {
-            &h_joint - &h_target
-        } else {
-            let subsets: Vec<Vec<usize>> = match num_samples {
-                None => combinations(&full, alpha),
-                Some(ns) => {
-                    let mut rng = ChaCha8Rng::seed_from_u64(seed.wrapping_add(alpha as u64));
-                    let mut seen: FxHashSet<Vec<usize>> = FxHashSet::default();
-                    for _ in 0..ns {
-                        let mut pool = full.clone();
-                        pool.shuffle(&mut rng);
-                        let mut sub = pool[..alpha].to_vec();
-                        sub.sort_unstable();
-                        seen.insert(sub);
-                    }
-                    seen.into_iter().collect()
-                }
-            };
-            let num_src = subsets.len() as f64;
-            let init = match definition {
-                "min" => f64::INFINITY,
-                "max" => f64::NEG_INFINITY,
-                _ => 0.0,
-            };
-            let mut a_arr = Array2::<f64>::from_elem((1, n_samples), init);
-            for sub in &subsets {
-                let src_set: FxHashSet<usize> = sub.iter().copied().collect();
-                let mut comp_y: Vec<usize> = (0..n)
-                    .filter(|i| !src_set.contains(i))
-                    .map(|i| inputs[i])
-                    .collect();
-                comp_y.extend_from_slice(target);
-                let (h_comp_y, _) = differential_entropy(data, k, Some(&comp_y), p, 0.0, 0);
-                for t in 0..n_samples {
-                    let h_cond = h_joint[[0, t]] - h_comp_y[[0, t]];
-                    match definition {
-                        "min" => {
-                            if h_cond < a_arr[[0, t]] {
-                                a_arr[[0, t]] = h_cond;
-                            }
-                        }
-                        "max" => {
-                            if h_cond > a_arr[[0, t]] {
-                                a_arr[[0, t]] = h_cond;
-                            }
-                        }
-                        _ => {
-                            a_arr[[0, t]] += h_cond / num_src;
-                        }
-                    }
-                }
-            }
-            a_arr
-        };
-        for t in 0..n_samples {
-            let val = agg[[0, t]] - cum[t];
-            cond_s[[alpha - 1, t]] = val;
-            cum[t] = agg[[0, t]];
-        }
-    }
-
-    let ptw = uncond_s - cond_s;
-    let avg: Vec<f64> = (0..n)
-        .map(|i| ptw.row(i).iter().sum::<f64>() / (n_samples as f64))
-        .collect();
-    Ok((ptw, avg))
+    check_query(data, k, p, &[inputs, target])?;
+    let ids = inputs;
+    let spectrum = Spectrum::new(ids, data.ncols(), num_samples, definition, seed)?;
+    spectrum.information(target, |s| {
+        checked_estimate(differential_entropy(data, k, Some(s), p, 0.0, 0))
+            .map(|r| crate::spectra::scores(r.0))
+    })
 }
 
 // =========================================================================
 // Temporal: Sample Entropy, Cross Sample Entropy + NEW KSG Information Rates
 // =========================================================================
-
-/// Subtract the common offset before summing, then scale before squaring.
-/// A constant row represents the same standardized template at every time.
-pub(crate) fn standardize_templates(series: &mut [f64]) {
-    let origin = series[0];
-    let scale = series.iter().map(|&v| (v - origin).abs()).fold(0.0, f64::max);
-    if scale == 0.0 {
-        series.fill(0.0);
-        return;
-    }
-    for v in series.iter_mut() {
-        *v = if scale.is_finite() {
-            (*v - origin) / scale
-        } else {
-            // Opposite signs can make the range exceed the largest float.
-            *v / f64::MAX
-        };
-    }
-    let n = series.len() as f64;
-    let mean = series.iter().sum::<f64>() / n;
-    let std = (series.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n).sqrt();
-    for v in series {
-        *v = (*v - mean) / std;
-    }
-}
 
 pub fn sample_entropy(
     idx: usize,
@@ -1517,9 +1236,11 @@ pub fn sample_entropy(
     }
     let n = total - m;
     let mut series = data.row(idx).to_vec();
-    if normalize_r && r > 0.0 {
-        standardize_templates(&mut series);
-    }
+    let r = if normalize_r && r > 0.0 {
+        templates::sample_radius(&mut series, r)
+    } else {
+        r
+    };
 
     let mut embed_small = Vec::with_capacity(n * m);
     for i in 0..n {
@@ -1559,8 +1280,7 @@ pub fn cross_sample_entropy(
 
     let mut sx = data.row(idx_x).to_vec();
     let mut sy = data.row(idx_y).to_vec();
-    standardize_templates(&mut sx);
-    standardize_templates(&mut sy);
+    let ball = templates::cross_ball(&mut sx, &mut sy, r, norm);
 
     let mut ex_small = Vec::with_capacity(n * m);
     let mut ey_small = Vec::with_capacity(n * m);
@@ -1577,8 +1297,13 @@ pub fn cross_sample_entropy(
     let tree_y_small = KdTree::for_counts(ey_small, n, m, norm);
     let tree_y_big = KdTree::for_counts(ey_big, n, m + 1, norm);
 
-    let b = tree_y_small.count_neighbors_from_rows(&ex_small, n, r, norm);
-    let a = tree_y_big.count_neighbors_from_rows(&ex_big, n, r, norm);
+    let count = |tree: &KdTree, rows: &[f64]| match &ball {
+        templates::Metric::Raw => tree.count_neighbors_from_rows(rows, n, r, norm),
+        templates::Metric::Scaled(metric) => tree.count_rows(rows, n, r, metric),
+        templates::Metric::Fine(metric) => tree.count_rows(rows, n, r, metric),
+    };
+    let b = count(&tree_y_small, &ex_small);
+    let a = count(&tree_y_big, &ex_big);
 
     if a == 0 || b == 0 {
         f64::INFINITY
@@ -1617,14 +1342,13 @@ pub fn differential_entropy_rate(
     lag: usize,
     p: f64,
 ) -> Result<(Array2<f64>, f64), String> {
+    check_parameters(data.ncols().saturating_sub(lag), k, p)?;
+    check_query(data, k, p, &[idxs])?;
     let emb = delay_embed(idxs, data, lag)?;
-    if k == 0 || k >= emb.ncols() {
-        return Err("Require 1 <= k < n_samples - lag".into());
-    }
     let d = idxs.len();
     let present: Vec<usize> = (0..d).collect();
     let past: Vec<usize> = (d..d * (1 + lag)).collect();
-    Ok(conditional_entropy(&present, &past, k, &emb.view(), p))
+    checked_estimate(conditional_entropy(&present, &past, k, &emb.view(), p))
 }
 
 /// NEW: KSG Mutual Information Rate I_rate(X; Y) = h_rate(X) + h_rate(Y) - h_rate(X, Y).
@@ -1695,7 +1419,7 @@ fn delta_k_rate(
     let tc_whole_p = &sum_marg_p - &h_whole_p;
     let tc_whole_a = sum_marg_a - h_whole_a;
 
-    let coeff = (n as i64 - order_k) as f64;
+    let coeff = n as f64 - order_k as f64;
     let mut ptw = tc_whole_p * coeff;
     let mut avg = tc_whole_a * coeff;
 
@@ -1744,6 +1468,29 @@ pub fn o_information_rate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_donors_form_a_permutation_inside_each_class() {
+        // All three outer samples prefer the same neighbor, so
+        // resampling independently would duplicate an observation.
+        let pools = vec![
+            vec![1, 2, 3],
+            vec![0],
+            vec![0],
+            vec![0],
+            vec![5],
+            vec![4],
+            vec![6],
+        ];
+        for seed in 0..50 {
+            let mut rng = ChaCha8Rng::seed_from_u64(seed);
+            let mut donors = permuted_neighbors(&pools, &mut rng);
+            assert!((0..6).all(|i| donors[i] != i));
+            assert_eq!(donors[4..], [5, 4, 6]);
+            donors.sort_unstable();
+            assert_eq!(donors, (0..7).collect::<Vec<_>>());
+        }
+    }
 
     #[test]
     fn test_knn_matches_upstream_reference_values() {

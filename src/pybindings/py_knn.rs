@@ -7,25 +7,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
 fn check_knn(data: &PyReadonlyArray2<f64>, k: usize, p: f64, indices: &[&[usize]]) -> PyResult<()> {
-    let a = data.as_array();
-    if k == 0 || k >= a.ncols() || p.is_nan() || p < 1.0 {
-        return Err(err_to_py("Require 1 <= k < n_samples and p >= 1".into()));
-    }
-    if a.nrows() == 0 || a.iter().any(|x| !x.is_finite()) {
-        return Err(err_to_py(
-            "KNN requires finite data with at least one variable".into(),
-        ));
-    }
-    let mut seen = vec![false; a.nrows()];
-    for group in indices {
-        for &i in *group {
-            if i >= a.nrows() || seen[i] {
-                return Err(err_to_py("Select distinct, in-range variables".into()));
-            }
-            seen[i] = true;
-        }
-    }
-    Ok(())
+    knn::check_query(&data.as_array(), k, p, indices).map_err(err_to_py)
 }
 
 fn check_prior(
@@ -144,7 +126,6 @@ fn mutual_information<'py>(
     algorithm: usize,
     p: f64,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
-    check_knn(&data, k, p, &[&idxs_x, &idxs_y])?;
     let (ptw, avg) = knn::mutual_information(&idxs_x, &idxs_y, k, &data.as_array(), algorithm, p)
         .map_err(err_to_py)?;
     Ok((ptw.to_pyarray(py), avg))
@@ -163,6 +144,7 @@ fn conditional_mutual_information<'py>(
     check_knn(&data, k, p, &[&idxs_x, &idxs_y, &idxs_z])?;
     let (ptw, avg) =
         knn::conditional_mutual_information(&idxs_x, &idxs_y, &idxs_z, k, &data.as_array(), p);
+    knn::require_finite(avg).map_err(err_to_py)?;
     Ok((ptw.to_pyarray(py), avg))
 }
 
@@ -190,7 +172,6 @@ fn total_correlation<'py>(
     idxs: Option<Vec<usize>>,
     algorithm: usize,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
-    check_knn(&data, k, f64::INFINITY, &[idxs.as_deref().unwrap_or_default()])?;
     let (ptw, avg) =
         knn::total_correlation(&data.as_array(), k, idxs.as_deref(), algorithm).map_err(err_to_py)?;
     Ok((ptw.to_pyarray(py), avg))
@@ -210,6 +191,7 @@ fn dual_total_correlation<'py>(
         &[idxs.as_deref().unwrap_or_default()],
     )?;
     let (ptw, avg) = knn::dual_total_correlation(&data.as_array(), k, idxs.as_deref());
+    knn::require_finite(avg).map_err(err_to_py)?;
     Ok((ptw.to_pyarray(py), avg))
 }
 
@@ -227,6 +209,7 @@ fn s_information<'py>(
         &[idxs.as_deref().unwrap_or_default()],
     )?;
     let (ptw, avg) = knn::s_information(&data.as_array(), k, idxs.as_deref());
+    knn::require_finite(avg).map_err(err_to_py)?;
     Ok((ptw.to_pyarray(py), avg))
 }
 
@@ -244,6 +227,7 @@ fn o_information<'py>(
         &[idxs.as_deref().unwrap_or_default()],
     )?;
     let (ptw, avg) = knn::o_information(&data.as_array(), k, idxs.as_deref());
+    knn::require_finite(avg).map_err(err_to_py)?;
     Ok((ptw.to_pyarray(py), avg))
 }
 
@@ -260,7 +244,13 @@ fn description_complexity<'py>(
         f64::INFINITY,
         &[idxs.as_deref().unwrap_or_default()],
     )?;
+    if idxs.as_ref().is_some_and(Vec::is_empty) {
+        return Err(err_to_py(
+            "Description complexity needs at least one variable".into(),
+        ));
+    }
     let (ptw, avg) = knn::description_complexity(&data.as_array(), k, idxs.as_deref());
+    knn::require_finite(avg).map_err(err_to_py)?;
     Ok((ptw.to_pyarray(py), avg))
 }
 
@@ -272,8 +262,14 @@ fn co_information<'py>(
     idxs: Option<Vec<usize>>,
     p: f64,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
+    crate::core_math::check_subset_size(
+        idxs.as_ref().map_or(data.as_array().nrows(), Vec::len),
+        None,
+    )
+    .map_err(err_to_py)?;
     check_knn(&data, k, p, &[idxs.as_deref().unwrap_or_default()])?;
     let (ptw, avg) = knn::co_information(&data.as_array(), k, idxs.as_deref(), p);
+    knn::require_finite(avg).map_err(err_to_py)?;
     Ok((ptw.to_pyarray(py), avg))
 }
 
@@ -317,7 +313,7 @@ fn local_precompute_sources<'py>(
     p: f64,
 ) -> PyResult<Bound<'py, PyDict>> {
     check_knn(&data, k, p, &[])?;
-    let map = knn::local_precompute_sources(&data.as_array(), k, p);
+    let map = knn::checked_local_sources(&data.as_array(), k, p).map_err(err_to_py)?;
     let out = PyDict::new(py);
     for (s, v) in map {
         out.set_item(PyTuple::new(py, s.iter().copied())?, v.to_pyarray(py))?;

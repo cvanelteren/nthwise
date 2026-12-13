@@ -50,6 +50,14 @@ def load_lattice(num_inputs: int, num_target: int = 1) -> nx.DiGraph:
         `descendants`, `pi`, `total_information`, and `distance_from_top`
         attributes on every node.
     """
+    if num_inputs == num_target == 4:
+        # The 4 × 4 product has over 52 million ancestor pairs.
+        # Build directly from shared node references to avoid a second
+        # copy of the full incidence relation as Python integer lists.
+        from .product_lattice import construct_product_lattice
+
+        single = load_lattice(num_inputs)
+        return construct_product_lattice(single, single)
     if num_target == 1:
         raw = _core.lattices.build_single_lattice_py(num_inputs)
     else:

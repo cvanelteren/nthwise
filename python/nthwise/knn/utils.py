@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import numpy as np
-from numpy.typing import NDArray
 from scipy.spatial import cKDTree
 
 from .. import _core
+from .._typing import NDArray
 
 
 def _f64_2d(data: NDArray[np.floating]) -> NDArray[np.float64]:

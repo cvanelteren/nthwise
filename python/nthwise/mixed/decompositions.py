@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Callable, Iterable
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from ..utils.utils import _representational_complexity
 from .utils import _check_mixed
 
@@ -52,7 +53,7 @@ def partial_entropy_decomposition(
         c,
         list(inputs) if inputs is not None else None,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -96,7 +97,6 @@ def partial_information_decomposition(
         `redundancy_function="mmi"`, returns `avg` mapping each atom to its
         average PID value in nats.
     """
-    assert redundancy_function in {"ipm", "mmi"}
     d, c = _check_mixed(discrete_vars, continuous_vars, continuous_estimator)
     return _core.mixed.partial_information_decomposition(
         list(inputs),
@@ -105,7 +105,7 @@ def partial_information_decomposition(
         c,
         redundancy_function,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -150,7 +150,6 @@ def integrated_information_decomposition(
         `(1, n_samples)` and scalar averages in nats. When
         `redundancy_function="mmi"`, returns `avg` in nats.
     """
-    assert redundancy_function in {"ipm", "mmi"}
     d, c = _check_mixed(discrete_vars, continuous_vars, continuous_estimator)
     return _core.mixed.integrated_information_decomposition(
         list(inputs),
@@ -159,7 +158,7 @@ def integrated_information_decomposition(
         c,
         redundancy_function,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -214,7 +213,7 @@ def generalized_information_decomposition(
         dq,
         cq,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -255,9 +254,13 @@ def idep_partial_information_decomposition(
 ) -> dict[str, float]:
     """Compute two-predictor `I_dep` PID atoms in nats on `(n_d, n_samples)` and `(n_c, n_samples)` data.
 
-    All-discrete selections use the discrete dependency lattice. For selections
-    with continuous rows the constrained edges are approximated by conditional
-    resampling and quantile binning.
+    All-discrete selections use the discrete dependency lattice. A selection
+    fit by a single Gaussian uses the exact covariance completion. For other
+    selections the conditional-product estimate keeps the better predictor
+    by target MI paired with the target. It permutes the other predictor
+    within discrete target states, using nearby continuous target values
+    when present. The pairwise maximum-entropy approximation uses quantile
+    bins for continuous variables.
 
     Parameters
     ----------
@@ -286,7 +289,8 @@ def idep_partial_information_decomposition(
     atoms : dict[str, float]
         Dictionary with keys `unq0`, `unq1`, `red`, and `syn` in nats.
     """
-    assert len(inputs) == 2, "I_dep currently only supports 2 predictors"
+    if len(inputs) != 2:
+        raise ValueError("I_dep requires exactly two predictors.")
     d, c = _check_mixed(discrete_vars, continuous_vars, continuous_estimator)
     return _core.mixed.idep_partial_information_decomposition(
         list(inputs[0]),
@@ -295,7 +299,7 @@ def idep_partial_information_decomposition(
         d,
         c,
         continuous_estimator,
-        int(k),
+        k,
         n_bins,
-        int(seed),
+        seed,
     )

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 
 
 def _f64_2d(arr: NDArray[np.floating]) -> NDArray[np.float64]:
@@ -31,7 +32,12 @@ def check_cov(
         Covariance matrix of shape ``(d, d)``.
     """
     if cov is None:
-        return np.atleast_2d(np.cov(data, ddof=0))
+        x = _f64_2d(data)
+        if x.ndim != 2:
+            raise ValueError(
+                "Supply observations as a matrix with variables along rows."
+            )
+        return _core.gaussian.estimate_covariance(x)
     if cov.shape != (data.shape[0], data.shape[0]):
         raise AssertionError(
             "The data and given covariance matrix must have the same dimensionality"
@@ -48,7 +54,8 @@ def correlation_to_mutual_information(
     ----------
     cov : NDArray[np.floating]
         Pearson correlation matrix of shape ``(d, d)`` with off-diagonal
-        entries in ``(-1, 1)``.
+        entries in ``[-1, 1]``. Perfectly correlated or anticorrelated
+        nonconstant pairs have infinite mutual information.
 
     Returns
     -------
@@ -82,7 +89,17 @@ def copula_transform(
     r : NDArray[np.floating]
         Pearson correlation matrix of shape ``(d, d)`` estimated from ``z``.
     """
-    return _core.gaussian.copula_transform(_f64_2d(X))
+    data = _f64_2d(X)
+    if (
+        data.ndim != 2
+        or not data.shape[0]
+        or data.shape[1] < 2
+        or not np.isfinite(data).all()
+    ):
+        raise ValueError(
+            "Copula correlation requires at least two finite observations per variable."
+        )
+    return _core.gaussian.copula_transform(data)
 
 
 def covariance_to_correlation(cov: NDArray[np.floating]) -> NDArray[np.floating]:

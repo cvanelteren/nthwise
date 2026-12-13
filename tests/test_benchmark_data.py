@@ -63,7 +63,7 @@ def test_readme_figure_matches_default_website_view(theme):
         "".join(el.itertext()) for el in chart.iter("{http://www.w3.org/2000/svg}text")
     ]
     rows = json.loads((BENCH / "results_dit.json").read_text())["rows"]
-    assert f"Speedup vs dit ({len(rows)})" in labels
+    assert "Speedup vs dit" in labels
     ordered = sorted(rows, key=lambda row: row["speedup"], reverse=True)
     for row in ordered:
         value = row["speedup"]

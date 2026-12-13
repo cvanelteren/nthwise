@@ -50,7 +50,7 @@ def draw(dark):
     with uplt.rc.context(style):
         fig, ax = uplt.subplot(refwidth=4.9, refheight=len(rows) * 0.335)
         ax.format(
-            title=f"Speedup vs dit ({len(rows)})",
+            title="Speedup vs dit",
             titleloc="center",
             titlecolor=ink,
             ticklabelcolor=ink,

@@ -206,10 +206,6 @@ code {
 
 .formula {
   position: absolute;
-  font-family: var(--font-serif);
-  font-style: italic;
-  font-weight: 400;
-  letter-spacing: 0.01em;
   white-space: nowrap;
   color: var(--formula-indigo);
   opacity: 0;
@@ -220,12 +216,33 @@ code {
 .formula.warm {
   color: var(--formula-orange);
 }
-.formula sub, .formula sup {
-  font-size: 0.65em;
-  line-height: 0;
+.formula-omega {
+  top: 10%;
+  right: 6%;
+  font-size: 1.9rem;
 }
-.formula .rm {
-  font-style: normal;
+.formula-pid {
+  top: 25%;
+  left: 2%;
+  font-size: 1.45rem;
+}
+
+@media (max-width: 1000px) {
+  .formula:not(.formula-omega, .formula-pid) {
+    display: none;
+  }
+  .formula-pid, .formula-omega {
+    inset-inline: 0;
+    text-align: center;
+    font-size: min(5vw, 1.4rem);
+  }
+  .formula-pid {
+    top: 4%;
+  }
+  .formula-omega {
+    top: auto;
+    bottom: 3%;
+  }
 }
 
 @keyframes floatFocus {
@@ -477,6 +494,16 @@ h2 {
 .d3-stage {
   width: 100%;
   min-height: 280px;
+}
+.d3-stage .task-label {
+  white-space: nowrap;
+  line-height: 24px;
+  font-weight: 500;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.d3-bench math {
+  font-size: 1.15em;
 }
 .d3-stage svg text {
   font-family: var(--font-sans);

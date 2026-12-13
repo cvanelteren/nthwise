@@ -1,6 +1,18 @@
 ---
 import { BENCH_DIT, BENCH_SYNTROPY, cpuRun } from '../data/benchmarks';
+import { typst } from '../data/math';
 const payload = JSON.stringify({ dit: BENCH_DIT, syntropy: BENCH_SYNTROPY });
+
+function measureLabel(name: string) {
+  const [measure] = name.split(' (');
+  const match = /^(PID|PED|PhiID) ([Iih])_([a-z]+)$/.exec(measure);
+  return {
+    measure,
+    title: match ? match[1].replace('PhiID', 'ΦID') + ' ' : measure,
+    math: match ? typst(`${match[2]}_"${match[3]}"`) : '',
+    params: name.slice(measure.length),
+  };
+}
 ---
 
 <div class="d3-bench" id="d3-bench" data-bench={payload}>
@@ -45,16 +57,19 @@ const payload = JSON.stringify({ dit: BENCH_DIT, syntropy: BENCH_SYNTROPY });
           </tr>
         </thead>
         <tbody>
-          {[...BENCH_DIT, ...BENCH_SYNTROPY].map((row) => (
-            <tr>
-              <th scope="row">{row.name}</th>
-              <td>{row.baseline}</td>
-              <td data-label="nthwise (ms)">{Number(row.rustMs.toPrecision(4))}<small>{row.rustRange}</small></td>
-              <td data-label={`${row.baseline} (ms)`}>{Number(row.pythonMs.toPrecision(4))}<small>{row.pythonRange}</small></td>
-              <td data-label="Speedup">{row.speedup.toFixed(2)}×</td>
-              <td data-label="Max. difference">{row.maxDiff === 0 ? '0' : row.maxDiff.toExponential(2)}</td>
-            </tr>
-          ))}
+          {[...BENCH_DIT, ...BENCH_SYNTROPY].map((row) => {
+            const label = measureLabel(row.name);
+            return (
+              <tr>
+                <th scope="row"><span data-measure={label.measure}>{label.title}<Fragment set:html={label.math} /></span>{label.params}</th>
+                <td>{row.baseline}</td>
+                <td data-label="nthwise (ms)">{Number(row.rustMs.toPrecision(4))}<small>{row.rustRange}</small></td>
+                <td data-label={`${row.baseline} (ms)`}>{Number(row.pythonMs.toPrecision(4))}<small>{row.pythonRange}</small></td>
+                <td data-label="Speedup">{row.speedup.toFixed(2)}×</td>
+                <td data-label="Max. difference">{row.maxDiff === 0 ? '0' : row.maxDiff.toExponential(2)}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
@@ -75,6 +90,16 @@ const payload = JSON.stringify({ dit: BENCH_DIT, syntropy: BENCH_SYNTROPY });
     const tabs = root.querySelectorAll<HTMLButtonElement>('.d3-tab');
     let mode: Row['baseline'] | 'runtime' = 'dit';
 
+    // Reuse the static table's MathML for the live chart and tooltip.
+    const labels = new Map(Array.from(root.querySelectorAll<HTMLElement>('[data-measure]'),
+      (label) => [label.dataset.measure!, label] as const));
+    const setName = (node: Element, name: string, suffix = '') => {
+      const [measure] = name.split(' (');
+      const label = labels.get(measure);
+      if (label) node.replaceChildren(label.cloneNode(true), name.slice(measure.length) + suffix);
+      else node.textContent = name + suffix;
+    };
+
     const fmtMs = (v: number) => `${Number(v.toPrecision(3))} ms`;
     const fmtRatio = (v: number) => `${v.toFixed(v < 2 ? 2 : 1)}×`;
     const fmtDiff = (v: number) => (v === 0 ? '0 (exact)' : v.toExponential(2));
@@ -82,7 +107,7 @@ const payload = JSON.stringify({ dit: BENCH_DIT, syntropy: BENCH_SYNTROPY });
 
     const showTip = (row: SVGGElement, d: Row, event?: PointerEvent) => {
       tooltip.innerHTML = `
-        <div class="tip-title">${d.name}</div>
+        <div class="tip-title"></div>
         <div class="tip-sub">${d.group}</div>
         <div class="tip-grid">
           <span>nthwise</span><strong>${fmtMs(d.rustMs)}</strong>
@@ -90,6 +115,7 @@ const payload = JSON.stringify({ dit: BENCH_DIT, syntropy: BENCH_SYNTROPY });
           <span>Speedup</span><strong class="tip-accent">${fmtRatio(d.speedup)}</strong>
           <span>Max. difference</span><strong>${fmtDiff(d.maxDiff)}</strong>
         </div>`;
+      setName(tooltip.querySelector('.tip-title')!, d.name);
       const box = root.getBoundingClientRect();
       const bounds = row.getBoundingClientRect();
       const w = tooltip.offsetWidth;
@@ -179,21 +205,21 @@ const payload = JSON.stringify({ dit: BENCH_DIT, syntropy: BENCH_SYNTROPY });
       row.append('rect').attr('x', -left).attr('width', width).attr('height', rowH)
         .attr('fill', 'transparent');
 
-      const name = row.append('text').attr('x', compact ? 2 - left : -14).attr('y', labelY)
-        .attr('dy', '0.35em').attr('text-anchor', compact ? 'start' : 'end')
-        .attr('fill', 'var(--text)').attr('font-size', compact ? 12 : 13)
-        .attr('font-weight', 500);
+      // HTML inside the SVG allows native math layout, including subscripts.
+      const available = compact ? width - 65 : left - 16;
+      const name = row.append('foreignObject')
+        .attr('x', 2 - left).attr('y', labelY - 12)
+        .attr('width', available).attr('height', 24)
+        .append<HTMLDivElement>('xhtml:div').attr('class', 'task-label')
+        .style('text-align', compact ? 'left' : 'right')
+        .style('font-size', compact ? '12px' : '13px');
       name.each(function (d) {
         const suffix = runtime ? ` — ${d.baseline}` : '';
         const short = d.name.replace(/ \((.*)\)/, (_, params) =>
           params.includes('→') ? ` (${params.split(',')[0]})` : '');
-        const available = compact ? width - 65 : left - 16;
-        this.textContent = d.name + suffix;
-        if (this.getComputedTextLength() > available) this.textContent = short + suffix;
-        if (this.getComputedTextLength() > available) {
-          this.setAttribute('textLength', String(available));
-          this.setAttribute('lengthAdjust', 'spacingAndGlyphs');
-        }
+        setName(this, d.name, suffix);
+        if (this.scrollWidth > available) setName(this, short, suffix);
+        if (this.scrollWidth > available) this.style.fontSize = `${12 * available / this.scrollWidth}px`;
       });
 
       const motion = animate && !matchMedia('(prefers-reduced-motion: reduce)').matches;

@@ -8,6 +8,8 @@ Each task uses the same fixed input for nthwise and its reference library. We ti
 
 For each task we divide the median reference time by the median nthwise time. A speedup of 2× means nthwise took half the time. The headline number for a library is the median of its task ratios. This gives each task equal weight. The [separate comparison across revisions](revisions/README.md) sums task times to show the cost of running the suite.
 
+The [README figure](../assets/benchmarks_cpu.svg) plots each task’s median runtime in the reference library against its runtime in nthwise. The solid guides show equal time, 10× and 100× speedups. We fit the dotted line by least squares on the base-10 logarithms of the paired times, with the reference time on the horizontal axis. Pearson’s *r* measures how closely the two log runtimes vary together across tasks. The distance below the equal-time line shows the speedup. Two four-input PID estimates nearly coincide in the dit panel, as do sample entropy and differential entropy in the syntropy panel.
+
 We compare the last results of both batches in every round and report the largest absolute difference in the units of the measure. The scripts reject mismatched shapes, missing atoms, nonfinite results and differences over `1e-10`, allowing `1e-6` for iterative proportional fitting. Those thresholds check the chosen fixtures. They do not bound the error on other inputs.
 
 - For the Gaussian O-information rate, both calculations average every bin of the two-sided periodic spectrum. We use syntropy’s spectrum because its scalar integral omits the wraparound interval.

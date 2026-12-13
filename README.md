@@ -14,6 +14,7 @@
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/rust-1.85+-FD5F00?style=flat&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
   <a href="https://github.com/cvanelteren/nthwise/pulls"><img src="https://img.shields.io/badge/PRs-welcome-FD5F00?style=flat&logo=github" alt="PRs Welcome" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/cvanelteren/nthwise.svg?style=flat&color=808080" alt="License: MIT" /></a>
+  <a href="#references-and-citation"><img src="https://img.shields.io/badge/DOI-reserved-536277?style=flat&labelColor=290C56" alt="Zenodo DOI reserved" /></a>
 </p>
 
 `nthwise` is a fast multivariate information theory library in Rust with Python bindings. It estimates Shannon measures, higher-order interactions, partial information decompositions, and dynamical information flows on discrete, continuous, and mixed data.
@@ -30,8 +31,10 @@ The [interactive charts](https://cvanelteren.github.io/nthwise/#speedups) show e
 On an AMD Ryzen 9 4900HS with 16 Rayon threads, the median speedup for nthwise 0.3.0 was **65.4×** across 9 comparisons with dit 2.4 and **26.7×** across 13 comparisons with syntropy. Each ratio compares median times over 20 rounds after warmup. The largest absolute difference was 8.97e-08.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_cpu.png" alt="CPU speedups for each task compared with dit and syntropy. The table below gives the timings." width="100%" />
+  <img src="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_cpu.png" alt="Median CPU times for nthwise versus dit and syntropy on log scales. Every task falls below the equal-time line. The table below gives all timings." width="100%" />
 </p>
+
+Each square compares the same task in both libraries. Below the equal-time line, nthwise took less time. The lighter lines mark 10× and 100× speedups. The dotted line and Pearson’s *r* describe the linear fit and correlation of the log runtimes. Some tasks have nearly identical timings and overlap.
 
 <details>
 <summary>CPU timings and numerical differences from 2026-12-12 (UTC)</summary>
@@ -149,9 +152,24 @@ Local builds take the package version from `Cargo.toml`. When publishing a tagge
 
 ## References and citation
 
+If you publish results computed with nthwise, please cite the version you used and the original papers describing the measures.
+
+Zenodo has reserved the DOI below for 0.3.1. It will resolve once the archive is public.
+
+> van Elteren, Casper (2026). *nthwise: High-Speed Multivariate Information Theory in Rust and Python* (version 0.3.1). Zenodo. `10.5281/zenodo.25145877`
+
+The [citation file](CITATION.cff) contains the metadata. Starting with 0.3.1, the Python helper returns a citation for the installed version and works offline.
+
+```python
+import nthwise
+
+print(nthwise.cite())        # BibTeX
+print(nthwise.cite("text"))  # Plain text
+```
+
 The [project paper](paper/paper.md) describes the library and its original benchmarks.
 
-`nthwise` implements methods from the papers below and follows API patterns from [`syntropy`](https://github.com/thosvarley/syntropy) and [`dit`](https://github.com/dit/dit). Cite the matching papers when you use these measures:
+`nthwise` implements methods from the papers below and follows API patterns from [`syntropy`](https://github.com/thosvarley/syntropy) and [`dit`](https://github.com/dit/dit).
 
 ```bibtex
 @article{vanelteren2022dynamic,

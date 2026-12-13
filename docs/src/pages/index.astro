@@ -5,6 +5,7 @@ import SpeedupChart from '../components/SpeedupChart.astro';
 import RevisionBenchmark from '../components/RevisionBenchmark.astro';
 import GpuBenchmark from '../components/GpuBenchmark.astro';
 import { BENCH_DIT, BENCH_SYNTROPY, cpuRun } from '../data/benchmarks';
+import { typst } from '../data/math';
 import { MODULE_META, TUTORIAL_REGIMES } from '../data/apiReference';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
@@ -13,17 +14,17 @@ const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
 const quickCode = `import numpy as np
 import nthwise as nw
 
-# Discrete O-information and I_dep PID (bits)
+# Discrete O-information and dependency PID (bits)
 xor = {(0, 0, 0): 0.25, (0, 1, 1): 0.25, (1, 0, 1): 0.25, (1, 1, 0): 0.25}
 _, o_xor = nw.discrete.o_information(xor)
 pid_xor = nw.discrete.idep_partial_information_decomposition(((0,), (1,)), (2,), xor)
-print(f"XOR O-info: {o_xor:+.2f} bits | Synergy (I_dep): {pid_xor['syn']:.2f} bits")
+print(f"XOR O-info: {o_xor:+.2f} bits | Synergy: {pid_xor['syn']:.2f} bits")
 
 # Closed-form Gaussian connected information (nats)
 cov = np.array([[1.0, 0.7, 0.49], [0.7, 1.0, 0.7], [0.49, 0.7, 1.0]])
 print("Markov Connected Info:", [round(x, 4) for x in nw.gaussian.connected_information(cov)])`;
 
-const quickOut = `XOR O-info: -1.00 bits | Synergy (I_dep): 1.00 bits
+const quickOut = `XOR O-info: -1.00 bits | Synergy: 1.00 bits
 Markov Connected Info: [0.6733, 0.0]`;
 ---
 
@@ -32,46 +33,46 @@ Markov Connected Info: [0.6733, 0.0]`;
   <section class="hero-stage">
     <div class="formula-field" aria-hidden="true">
       <span class="formula" style="top: 8%; left: 5%; font-size: 1.75rem; --dur: 28s; --delay: -11s; --dx: 38px; --dy: -22px; --s0: 0.86; --s1: 1.28; --s2: 0.9; --peak: 0.28; --rot: -2.5deg;">
-        H(X) = &minus;&sum;<sub>x</sub> p(x) log<sub>2</sub> p(x)
+        <Fragment set:html={typst('H(X) = -sum_x p(x) log_2 p(x)')} />
       </span>
-      <span class="formula warm" style="top: 10%; right: 6%; font-size: 1.9rem; --dur: 31s; --delay: -14s; --dx: -36px; --dy: 24px; --s0: 0.84; --s1: 1.3; --s2: 0.88; --peak: 0.27; --rot: 2deg;">
-        &Omega;(X) = <span class="rm">TC</span>(X) &minus; <span class="rm">DTC</span>(X)
+      <span class="formula warm formula-omega" style="--dur: 31s; --delay: -14s; --dx: -36px; --dy: 24px; --s0: 0.84; --s1: 1.3; --s2: 0.88; --peak: 0.27; --rot: 2deg;">
+        <Fragment set:html={typst('Omega (X) = "TC"(X) - "DTC"(X)')} />
       </span>
-      <span class="formula" style="top: 25%; left: 2%; font-size: 1.45rem; --dur: 34s; --delay: -4s; --dx: 32px; --dy: 28px; --s0: 0.85; --s1: 1.22; --s2: 0.9; --peak: 0.24; --rot: 1.5deg;">
-        I(S<sub>1</sub>, S<sub>2</sub>; T) = R + U<sub>1</sub> + U<sub>2</sub> + S
+      <span class="formula formula-pid" style="--dur: 34s; --delay: -4s; --dx: 32px; --dy: 28px; --s0: 0.85; --s1: 1.22; --s2: 0.9; --peak: 0.24; --rot: 1.5deg;">
+        <Fragment set:html={typst('I(S_1, S_2; T) = R + U_1 + U_2 + S')} />
       </span>
       <span class="formula" style="top: 26%; right: 3%; font-size: 1.65rem; --dur: 27s; --delay: -22s; --dx: -34px; --dy: -24px; --s0: 0.84; --s1: 1.28; --s2: 0.92; --peak: 0.27; --rot: -2deg;">
-        &mu;<sub>i</sub> = &int;<sub>0</sub><sup>&infin;</sup> (I(s<sub>i</sub><sup>&tau;</sup> : S<sup>&tau;+t</sup>) &minus; &omega;<sub>i</sub>) dt
+        <Fragment set:html={typst('mu_i = integral_0^oo (I(s_i^tau : S^(tau+t)) - omega_i) "d" t')} />
       </span>
       <span class="formula warm" style="top: 47%; left: 3%; font-size: 1.85rem; --dur: 29s; --delay: -13s; --dx: 34px; --dy: -26px; --s0: 0.85; --s1: 1.32; --s2: 0.9; --peak: 0.29; --rot: -1.5deg;">
-        &omega;<sub>i</sub> = lim<sub>t&rarr;&infin;</sub> I(s<sub>i</sub><sup>&tau;</sup> : S<sup>&tau;+t</sup>)
+        <Fragment set:html={typst('omega_i = lim_(t -> oo) I(s_i^tau : S^(tau+t))')} />
       </span>
       <span class="formula" style="top: 49%; right: 3%; font-size: 1.4rem; --dur: 32s; --delay: -6s; --dx: -30px; --dy: 24px; --s0: 0.86; --s1: 1.24; --s2: 0.92; --peak: 0.24; --rot: 2deg;">
-        I(X<sub>i</sub>; X<sub>k</sub> | E<sub>i&rarr;k</sub>) &approx; I(X<sub>i</sub>; X<sub>k</sub> | Z<sub>i&rarr;k</sub>)
+        <Fragment set:html={typst('I(X_i; X_k | E_(i -> k)) approx I(X_i; X_k | Z_(i -> k))')} />
       </span>
       <span class="formula" style="top: 68%; left: 5%; font-size: 1.55rem; --dur: 26s; --delay: -19s; --dx: 40px; --dy: 18px; --s0: 0.84; --s1: 1.26; --s2: 0.88; --peak: 0.26; --rot: 1.8deg;">
-        I<sup>(k)</sup> = H(P<sup>(k&minus;1)</sup>) &minus; H(P<sup>(k)</sup>)
+        <Fragment set:html={typst('I^((k)) = H(P^((k - 1))) - H(P^((k)))')} />
       </span>
       <span class="formula warm" style="top: 69%; right: 6%; font-size: 1.7rem; --dur: 30s; --delay: -12s; --dx: -34px; --dy: -20px; --s0: 0.85; --s1: 1.28; --s2: 0.9; --peak: 0.28; --rot: -2deg;">
-        r<sub>i</sub> = max &mu;<sub>i</sub><sup>*</sup> &minus; max &omega;<sub>i</sub><sup>*</sup>
+        <Fragment set:html={typst('r_i = max mu_i^∗ - max omega_i^∗')} />
       </span>
       <span class="formula" style="bottom: 7%; left: 12%; font-size: 1.32rem; --dur: 35s; --delay: -15s; --dx: 28px; --dy: -24px; --s0: 0.86; --s1: 1.2; --s2: 0.9; --peak: 0.23; --rot: -1deg;">
-        I<sub>KSG</sub> = &psi;(k) + &psi;(N) &minus; &lang;&psi;(n<sub>x</sub> + 1) + &psi;(n<sub>y</sub> + 1)&rang;
+        <Fragment set:html={typst('I_"KSG" = psi (k) + psi (N) - ⟨psi (n_x + 1) + psi (n_y + 1)⟩')} />
       </span>
       <span class="formula" style="bottom: 8%; right: 11%; font-size: 1.42rem; --dur: 25s; --delay: -2s; --dx: -26px; --dy: 20px; --s0: 0.86; --s1: 1.24; --s2: 0.9; --peak: 0.25; --rot: 1deg;">
-        D<sub>KL</sub>(P &#8741; Q) = &sum;<sub>x</sub> p(x) log (p(x) / q(x))
+        <Fragment set:html={typst('D_"KL"(P ∥ Q) = sum_x p(x) log frac(p(x), q(x))')} />
       </span>
       <span class="formula warm" style="top: 14%; left: 37%; font-size: 1.3rem; --dur: 33s; --delay: -24s; --dx: 24px; --dy: 18px; --s0: 0.86; --s1: 1.22; --s2: 0.92; --peak: 0.22; --rot: 1deg;">
-        h(X) = &frac12; log ((2&pi;e)<sup>d</sup> |&Sigma;|)
+        <Fragment set:html={typst('h(X) = frac(1,2) log ((2 pi e)^d |Sigma|)')} />
       </span>
       <span class="formula" style="bottom: 16%; left: 42%; font-size: 1.32rem; --dur: 27s; --delay: -8s; --dx: -24px; --dy: -18px; --s0: 0.85; --s1: 1.22; --s2: 0.9; --peak: 0.23; --rot: -1deg;">
-        S(X) = <span class="rm">TC</span>(X) + <span class="rm">DTC</span>(X)
+        <Fragment set:html={typst('S(X) = "TC"(X) + "DTC"(X)')} />
       </span>
       <span class="formula" style="top: 37%; left: 16%; font-size: 1.38rem; --dur: 36s; --delay: -27s; --dx: 30px; --dy: -20px; --s0: 0.84; --s1: 1.25; --s2: 0.9; --peak: 0.22; --rot: -1.2deg;">
-        <span class="rm">TC</span>(X) = &sum;<sub>i</sub> H(X<sub>i</sub>) &minus; H(X)
+        <Fragment set:html={typst('"TC"(X) = sum_i H(X_i) - H(X)')} />
       </span>
       <span class="formula warm" style="top: 38%; right: 16%; font-size: 1.35rem; --dur: 32s; --delay: -20s; --dx: -28px; --dy: 22px; --s0: 0.85; --s1: 1.24; --s2: 0.92; --peak: 0.22; --rot: 1.4deg;">
-        log p(x) = log p<sub>Z</sub>(f(x)) + log |det J<sub>f</sub>(x)|
+        <Fragment set:html={typst('log p(x) = log p_Z(f(x)) + log |det J_f(x)|')} />
       </span>
     </div>
 
@@ -163,8 +164,8 @@ Markov Connected Info: [0.6733, 0.0]`;
     <div class="prose-measure">
       <h2>A brief example</h2>
       <p class="lead">
-        Exact discrete decompositions return bits. Continuous covariance and sample estimators
-        return nats.
+        For XOR, the <Fragment set:html={typst('I_"dep"')} /> decomposition assigns one bit
+        to synergy. The Gaussian example reports connected information in nats.
       </p>
       <NotebookCell
         index={1}

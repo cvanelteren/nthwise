@@ -1,55 +1,148 @@
-"""Plot the measured CPU speedups with UltraPlot in the ultraplot-dev environment."""
+"""Plot paired CPU runtimes using UltraPlot in the ultraplot-dev environment."""
 
 import json
-import math
 from pathlib import Path
+from statistics import median
 
+import numpy as np
 import ultraplot as uplt
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "assets" / "benchmarks_cpu"
 
-# Keep input sizes in the tables. Distinguish tasks that share an estimator.
+# Text offsets in points. Keep the labels attached to the measured coordinates.
 LABELS = {
-    "PID I_min (3->1, 18 atoms)": r"PID $I_{\mathrm{min}}$, 3 inputs",
-    "PID I_min (4->1, 166 atoms)": r"PID $I_{\mathrm{min}}$, 4 inputs",
-    "PID I_mmi": "PID, minimum MI",
-    "PID I_sx": "PID, shared exclusion",
-    "PID I_pm": "PID, pointwise",
-    "PID I_dep": "PID, dependency",
-    "TSE Complexity": "TSE complexity",
-    "Connected Info": "Connected information",
-    "O-Information": "O-information",
-    "Simulated Annealing": "Simulated annealing",
-    "O-Info Rate": "O-information rate",
-    "PED": "Gaussian PED",
-    "PED h_sx": "Discrete PED",
-    "PhiID i_sx": "Integrated information",
-    "Lempel-Ziv TC": "Lempel–Ziv total correlation",
-    "O-Information KSG": "KSG O-information",
-    "Mutual Info KSG-1": "KSG mutual information",
-    "KL Divergence WKV": "KL divergence",
-    "Differential Entropy": "Differential entropy",
-    "Sample Entropy": "Sample entropy",
-    "Mutual Info KNN": "Mixed mutual information",
+    "dit": {
+        "PID I_dep (3 vars, IPF)": (r"PID $I_{\rm dep}$", 15, -6, "left"),
+        "PID I_pm (3->1, 18 atoms)": (r"PID $I_{\rm pm}$", 15, -7, "left"),
+        "PID I_mmi (4->1, 166 atoms)": (r"PID $I_{\rm mmi}$", 12, 17, "left"),
+        "O-Information (6 vars)": ("O-information", 0, 45, "center"),
+    },
+    "syntropy": {
+        "PED (4 vars x 10k)": ("Gaussian PED", -48, -23, "right"),
+        "O-Information KSG (3 x 30k)": ("KSG O-information", 18, 33, "right"),
+        "Mutual Info KSG-1 (30k)": ("KSG MI", 0, -32, "center"),
+        "PhiID i_sx (4 vars, 16 atoms)": (r"$\Phi$ID $i_{\rm sx}$", 7, 23, "left"),
+        "Simulated Annealing (8 vars)": ("Annealing", 12, -12, "left"),
+    },
 }
 
 
-def label(row):
-    name = row["name"]
-    return LABELS.get(name) or LABELS.get(name.split(" (")[0], name)
+def draw(ax, run, color, xlim, ylim):
+    rows = run["rows"]
+    x = np.array([row["python_ms"] for row in rows])
+    y = np.array([row["rust_ms"] for row in rows])
+    if not (
+        (xlim[0] < x.min() <= x.max() < xlim[1])
+        and (ylim[0] < y.min() <= y.max() < ylim[1])
+    ):
+        raise ValueError(
+            f"Adjust the plot limits to include all {run['baseline']} tasks."
+        )
+    u, v = np.log10(x), np.log10(y)
+    r = np.corrcoef(u, v)[0, 1]
+    slope, intercept = np.polyfit(u, v, 1)
+
+    # A fixed speedup s corresponds to y = x/s. Fit only over measured times.
+    for factor, label in ((1, "Equal time"), (10, "10×"), (100, "100×")):
+        ref = np.array([max(xlim[0], ylim[0] * factor), min(xlim[1], ylim[1] * factor)])
+        ink = "#655e71" if factor == 1 else "#736b7e"
+        ax.plot(
+            ref,
+            ref / factor,
+            lw=1.1 if factor == 1 else 0.65,
+            color=ink if factor == 1 else "#d7d1dc",
+            zorder=1,
+        )
+        pos = ref[0] * (ref[1] / ref[0]) ** (0.08 if factor == 1 else 0.055)
+        ax.annotate(
+            label,
+            (pos, pos / factor),
+            xytext=(0, 4),
+            textcoords="offset points",
+            rotation=45,
+            rotation_mode="anchor",
+            va="bottom",
+            color=ink,
+            fontsize=9,
+        )
+
+    ends = np.array([u.min(), u.max()])
+    ax.plot(
+        10**ends,
+        10 ** (intercept + slope * ends),
+        color=color,
+        linestyle=":",
+        lw=2,
+        zorder=2,
+    )
+    ax.scatter(
+        x,
+        y,
+        s=35,
+        marker="s",
+        facecolor=color,
+        edgecolor="white",
+        linewidth=0.6,
+        zorder=3,
+    )
+    ratio = median(x / y)
+    ax.text(
+        0.03,
+        0.965,
+        f"{ratio:.1f}× median speedup",
+        transform=ax.transAxes,
+        va="top",
+        fontsize=11,
+        weight="bold",
+        color=color,
+    )
+    ax.text(
+        0.03,
+        0.89,
+        f"$r$ = {r:.2f}  —  {len(x)} tasks",
+        transform=ax.transAxes,
+        va="top",
+        fontsize=9.5,
+        color="#544f60",
+    )
+
+    by_name = {row["name"]: row for row in rows}
+    for key, (label, dx, dy, alignment) in LABELS[run["baseline"]].items():
+        row = by_name[key]
+        speedup = row["python_ms"] / row["rust_ms"]
+        value = (
+            f"{speedup:.0f}"
+            if speedup >= 100
+            else f"{speedup:.1f}"
+            if speedup >= 10
+            else f"{speedup:.2f}"
+        )
+        right_edge = alignment == "right" and dx > 0
+        ax.annotate(
+            f"{label}  {value}×",
+            (row["python_ms"], row["rust_ms"]),
+            xytext=(dx, dy),
+            textcoords="offset points",
+            va="center",
+            ha=alignment,
+            fontsize=9.5,
+            zorder=4,
+            bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.4},
+            arrowprops={
+                "arrowstyle": "-",
+                "color": color,
+                "lw": 0.8,
+                "shrinkB": 4,
+                "relpos": (0.96, 0.0) if right_edge else (0.5, 0.5),
+            },
+        )
 
 
 def main():
     data = [
         json.loads((ROOT / "benchmarks" / f"results{suffix}.json").read_text())
         for suffix in ("_dit", "")
-    ]
-    values = [r["speedup"] for run in data for r in run["rows"]]
-    lo = min(1, min(values)) / 1.15
-    hi = max(1, max(values)) * 1.15
-    ticks = [
-        10**n for n in range(math.ceil(math.log10(lo)), math.floor(math.log10(hi)) + 1)
     ]
     ink = "#292138"
     style = {
@@ -59,54 +152,39 @@ def main():
         "xtick.color": ink,
         "ytick.color": ink,
         "axes.edgecolor": ink,
-        "grid.color": "#ded9e3",
         "svg.fonttype": "none",
         "svg.hashsalt": OUT.name,
     }
+    # Equal log spans keep all fixed-ratio guides at 45 degrees.
+    xlim = (0.4, 8000)
+    ylim = (0.016, 320)
     with uplt.rc.context(style):
         fig, axs = uplt.subplots(
-            ncols=2, refwidth=3.12, refaspect=1, share=False, span=False
+            ncols=2, refwidth=3.78, refaspect=1, share=True, span=False
         )
-        for ax, run, color in zip(axs, data, ("#0072b2", "#bb4e00")):
-            rows = sorted(run["rows"], key=lambda row: row["speedup"])
-            for i, row in enumerate(rows):
-                v = row["speedup"]
-                ax.plot([1, v], [i, i], lw=1.6, color=color, alpha=0.65)
-                ax.plot([v], [i], marker="s", markersize=5, color=color)
-                # Put the label inside the plot on either side of the endpoint.
-                right = v < hi / ((hi / lo) ** 0.21)
-                ax.annotate(
-                    f"{v:.1f}×" if v >= 2 else f"{v:.2f}×",
-                    (v, i),
-                    xytext=(6 if right else -6, 0),
-                    textcoords="offset points",
-                    va="center",
-                    ha="left" if right else "right",
-                    fontsize=9,
-                    bbox={"facecolor": "white", "pad": 0.25, "edgecolor": "none"},
-                )
-            ax.format(
-                title=f"Compared with {run['baseline']}",
-                titleloc="left",
-                xlabel="Speedup (log scale)",
-                xscale="log",
-                xlim=(lo, hi),
-                xticks=ticks,
-                xticklabels=[f"{t:g}×" for t in ticks],
-                ylim=(-0.6, len(rows) - 0.4),
-                yticks=range(len(rows)),
-                yticklabels=[label(row) for row in rows],
-                xminorlocator="null",
-                yticklen=0,
-                xgrid=True,
-                ygrid=False,
-                gridlinewidth=0.55,
-                xspineloc="bottom",
-                yspineloc="left",
-            )
+        axs.format(
+            ylabel="nthwise time (ms)",
+            bottomlabels=[f"{d['baseline']} time (ms)" for d in data],
+            xscale="log",
+            yscale="log",
+            xlim=xlim,
+            ylim=ylim,
+            xticks=[1, 10, 100, 1000],
+            xticklabels=["1", "10", "100", "1,000"],
+            yticks=[0.1, 1, 10, 100],
+            yticklabels=["0.1", "1", "10", "100"],
+            xminorlocator="null",
+            yminorlocator="null",
+            grid=False,
+            xspineloc="bottom",
+            yspineloc="left",
+        )
+        for ax, run, color in zip(axs, data, ("#0067a1", "#b74700")):
+            draw(ax, run, color, xlim, ylim)
+
         fig.save(
             OUT.with_suffix(".png"),
-            dpi=180,
+            dpi=190,
             facecolor="white",
             metadata={"Software": "UltraPlot"},
         )

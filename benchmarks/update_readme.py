@@ -42,9 +42,17 @@ def section():
         '<p align="center">',
         (
             '  <img src="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_cpu.png" '
-            'alt="CPU speedups for each task compared with dit and syntropy. The table below gives the timings." width="100%" />'
+            'alt="Median CPU times for nthwise versus dit and syntropy on log scales. '
+            'Every task falls below the equal-time line. The table below gives all timings." width="100%" />'
         ),
         "</p>",
+        "",
+        (
+            "Each square compares the same task in both libraries. Below the equal-time line, "
+            "nthwise took less time. The lighter lines mark 10× and 100× speedups. "
+            "The dotted line and Pearson’s *r* describe the linear fit and correlation "
+            "of the log runtimes. Some tasks have nearly identical timings and overlap."
+        ),
         "",
         "<details>",
         f"<summary>CPU timings and numerical differences from {' to '.join(dates)} (UTC)</summary>",

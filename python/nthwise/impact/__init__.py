@@ -19,9 +19,10 @@ from __future__ import annotations
 from operator import index
 from typing import Any, Iterable, Mapping, Sequence
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
-from ..utils.utils import _integer_lags
+from .._typing import NDArray
+from ..utils.utils import _integer_labels, _integer_lags
 from ..discrete.utils import encode_2d_array
 
 
@@ -35,16 +36,19 @@ def _f64_2d(arr: NDArray[np.floating]) -> NDArray[np.float64]:
 
 def _f64_3d(arr: NDArray[np.floating]) -> NDArray[np.float64]:
     a = np.asarray(arr, dtype=np.float64)
-    assert a.ndim == 3, "Expected a 3D probability tensor of shape (n_lags, n_nodes, n_states)."
+    if a.ndim != 3:
+        raise ValueError(
+            "Expected a 3D probability tensor of shape (n_lags, n_nodes, n_states)."
+        )
     return np.ascontiguousarray(a, dtype=np.float64)
 
 
 def _i64_1d(arr: Sequence[int] | NDArray[np.integer]) -> NDArray[np.int64]:
-    return np.ascontiguousarray(np.asarray(arr, dtype=np.int64).ravel(), dtype=np.int64)
+    return _integer_labels(arr).ravel()
 
 
 def _i64_2d(arr: NDArray[np.integer]) -> NDArray[np.int64]:
-    return np.ascontiguousarray(np.atleast_2d(np.asarray(arr, dtype=np.int64)), dtype=np.int64)
+    return np.atleast_2d(_integer_labels(arr))
 
 
 def fit_decay_curve(
@@ -58,6 +62,9 @@ def fit_decay_curve(
     Extracts integrated transient information (`impact`) and persistent floor
     (`asymptotic`). The floor has the units of the observations. The area
     has those units times time. The discrete horizons sum unit time steps.
+    Exponential fits resolve transients that decay by at least
+    1 - exp(-1.5) over the observed window. Slower variation can enter
+    the estimated floor. A short or noisy curve may admit several fits.
 
     Parameters
     ----------
@@ -186,10 +193,15 @@ def exact_markov_information_decay(
         `(n_states, n_states)` where entry `[u, v]` is `P(S^{t+1}=v | S^t=u)`.
     state_table : NDArray[np.integer]
         Integer array of shape `(n_states, n_nodes)` giving each node's
-        discrete state in every system configuration.
+        discrete state in every system configuration. Each transition
+        matrix index identifies a distinct system state. Identical rows
+        here make those states indistinguishable to the observed nodes
+        while preserving the full system state in the MI calculation.
     initial_dist : Sequence[float] or NDArray[np.floating] or None, default=None
         Optional initial state distribution of shape `(n_states,)`. Defaults
-        to the stationary distribution of `transition_matrix`.
+        to a stationary distribution of `transition_matrix`. When several
+        closed classes exist, the default weights each class by the
+        probability of reaching it from a uniform start.
     lags : Iterable[int] or None, default=None
         Non-negative integer lags to evaluate. Defaults to `range(30)`.
     mode : str, default="node_to_system"
@@ -235,10 +247,12 @@ def exact_markov_information_impact(
         `(n_states, n_states)`.
     state_table : NDArray[np.integer]
         Integer array of shape `(n_states, n_nodes)` mapping each global state
-        to per-node discrete states.
+        to per-node discrete states. Each transition matrix index remains
+        a distinct system state even if two rows of this table are equal.
     initial_dist : Sequence[float] or NDArray[np.floating] or None, default=None
         Optional initial state distribution of shape `(n_states,)`. Defaults
-        to the stationary distribution.
+        to a stationary distribution weighted by absorption probabilities
+        from a uniform start.
     lags : Iterable[int] or None, default=None
         Non-negative integer lags to evaluate. Defaults to `range(30)`.
     mode : str, default="node_to_system"
@@ -298,7 +312,10 @@ def partitioned_information_impact(
 
     Estimates empirical lagged mutual information within each macrostate
     partition and fits decay curves following van Elteren, Quax, and Sloot
-    (2024, Eqs. 3 and 4).
+    (2024, Eqs. 3 and 4). Every lag uses the same starting times
+    `0 <= t < n_samples - max(lags)`, grouped by `partition[t]`.
+    The unpartitioned estimator uses all `n_samples - lag` pairs at each
+    lag, so even a single partition can give a different curve.
 
     Parameters
     ----------
@@ -357,7 +374,7 @@ def partitioned_information_impact(
         model,
         horizon,
         bool(bias_correction),
-        int(min_samples),
+        min_samples,
     )
 
 

@@ -892,7 +892,9 @@ gives the calculation. The external test was left intact.
 The numerical comparisons in the benchmark scripts used the same
 inputs as the published tables. Results here are absolute differences
 in the task's own units. They describe the corrected implementation.
-The timings, plots and stored JSON in the repository remain historical.
+The [historical timings](https://github.com/cvanelteren/nthwise/tree/v0.2.0/benchmarks)
+are preserved at v0.2.0. The [current benchmarks](benchmarks/README.md)
+use the optimized implementation.
 
 | Script | Tasks | Maximum absolute differences |
 |---|---:|---|
@@ -951,12 +953,12 @@ The release wheel was also built with `maturin build --locked --release`
 and tested from an unpacked wheel directory. The offline build used
 cached Cargo and Lake dependencies. The lock files specify the source
 revisions. To repeat the benchmark comparisons without changing the
-historical results and then run the upstream compatibility check on Linux
+stored results and then run the upstream compatibility check on Linux
 with the local extension built in place, use
 
 ```sh
 work=$(mktemp -d)
-cp benchmarks/compare_bench.py benchmarks/compare_dit.py "$work/"
+cp benchmarks/_measure.py benchmarks/compare_bench.py benchmarks/compare_dit.py "$work/"
 python "$work/compare_dit.py"
 python "$work/compare_bench.py"
 cp -R "$SYNTROPY_UPSTREAM_DIR/tests" "$work/"

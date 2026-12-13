@@ -22,7 +22,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run Rust unit tests
-        run: cargo test --release
+        run: cargo test --locked --release
+      - name: Test the optional sample entropy counter
+        run: cargo test --locked --features gpu gpu::tests
       - name: Check rustdoc (zero warnings)
         env:
           RUSTDOCFLAGS: "-D warnings"
@@ -68,6 +70,8 @@ jobs:
           cache-dependency-path: docs/package-lock.json
       - name: Install docs dependencies
         run: npm --prefix docs ci
+      - name: Check that the README uses the recorded timings
+        run: python3 benchmarks/update_readme.py --check
       - name: Build Astro site
         env:
           ASTRO_TELEMETRY_DISABLED: "1"

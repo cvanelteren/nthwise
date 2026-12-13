@@ -24,56 +24,67 @@ The [measure audit](MEASURE_AUDIT.md) gives equations, paper references, correct
 
 ## Benchmarks
 
+The [interactive charts](https://cvanelteren.github.io/nthwise/#speedups) show each task and both run times. The [benchmark notes](benchmarks/README.md) describe the inputs and how to repeat the measurements.
+
+<!-- start generated CPU benchmarks -->
+On an AMD Ryzen 9 4900HS with 16 Rayon threads, the median speedup for nthwise 0.3.0 was **65.4×** across 9 comparisons with dit 2.4 and **26.7×** across 13 comparisons with syntropy. Each ratio compares median times over 20 rounds after warmup. The largest absolute difference was 8.97e-08.
+
 <p align="center">
-  <img src="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_speedup.png" alt="nthwise CPU speedups over dit and syntropy" width="100%" />
+  <img src="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_cpu.png" alt="CPU speedups for each task compared with dit and syntropy. The table below gives the timings." width="100%" />
 </p>
 
-We benchmarked `nthwise` against [`dit`](https://github.com/dit/dit) (v2.4) and [`syntropy`](https://github.com/thosvarley/syntropy) on the same inputs. The figure, timings and differences below reflect the [original dit results](benchmarks/results_dit.json) and [original syntropy results](benchmarks/results.json). These predate the estimator corrections. See the [current numerical comparisons](MEASURE_AUDIT.md#verification) for the audited revision.
-
-- Against `dit` (9 discrete and PID tasks), `nthwise` runs 32.5x to 490.1x faster. Closed-form measures agree within `7.77e-16` bits, and iterative proportional fitting (IPF) measures agree within `8.95e-8` bits.
-- Against `syntropy` (13 discrete, Gaussian, KNN, and mixed tasks), `nthwise` runs 1.3x to 311.4x faster. Every result agrees within `2.62e-14`.
-- At network scale, full 8-variable `ePID` (56 ordered pairs, 25,000 samples, ACIB compression) runs in 88.6 ms. Discrete Information Impact on 10 variables (20,000 samples, 16 lags) runs in 72.8 ms.
-
-The [experimental GPU benchmark](benchmarks/GPU.md#when-does-the-gpu-save-time) compares sample entropy on the same counting algorithm across devices. The largest savings came from reusing a GPU for long signals.
-
 <details>
-<summary>Full benchmark tables (dit and syntropy)</summary>
+<summary>CPU timings and numerical differences from 2026-12-12 (UTC)</summary>
 
-### Comparison with `dit` (v2.4)
+Compared with [dit 2.4](benchmarks/results_dit.json)
 
-| Task | nthwise (ms) | dit (ms) | Speedup | Max abs diff |
+| Task | nthwise (ms) | dit (ms) | Speedup | Max. absolute difference |
 |---|---:|---:|---:|---:|
-| PID `I_pm` (3->1, 18 atoms) | 0.23 | 111.28 | 490.1x | `2.14e-16` |
-| Connected Info (4 vars, IPF) | 0.05 | 16.56 | 327.9x | `8.95e-08` |
-| PID `I_dep` (3 vars, IPF) | 0.04 | 13.28 | 313.3x | `5.75e-08` |
-| PID `I_sx` (3->1, 18 atoms) | 0.26 | 62.33 | 242.9x | `3.40e-16` |
-| PID `I_min` (3->1, 18 atoms) | 0.11 | 7.20 | 66.1x | `1.39e-17` |
-| PID `I_min` (4->1, 166 atoms) | 2.49 | 139.81 | 56.1x | `5.55e-17` |
-| PID `I_mmi` (4->1, 166 atoms) | 2.90 | 147.57 | 50.9x | `1.67e-16` |
-| O-Information (6 vars) | 0.15 | 5.41 | 36.9x | `0.00e+00` |
-| TSE Complexity (6 vars) | 0.32 | 10.25 | 32.5x | `7.77e-16` |
+| PID I_dep (3 vars, IPF) | 0.0310 | 18.8635 | 608.98× | 2.93e-12 |
+| PID I_pm (3 → 1, 18 atoms) | 0.2525 | 124.6372 | 493.59× | 2.02e-16 |
+| Connected Info (4 vars, IPF) | 0.0429 | 19.1590 | 446.40× | 1.29e-10 |
+| PID I_sx (3 → 1, 18 atoms) | 0.2285 | 74.6117 | 326.55× | 2.29e-16 |
+| PID I_min (3 → 1, 18 atoms) | 0.1225 | 8.0104 | 65.38× | 2.22e-16 |
+| PID I_min (4 → 1, 166 atoms) | 3.2406 | 165.0144 | 50.92× | 2.49e-16 |
+| PID I_mmi (4 → 1, 166 atoms) | 3.4879 | 169.3466 | 48.55× | 2.42e-16 |
+| O-Information (6 vars) | 0.1646 | 7.7863 | 47.31× | 2.78e-16 |
+| TSE Complexity (6 vars) | 0.3446 | 14.5002 | 42.08× | 6.66e-16 |
 
-### Comparison with `syntropy`
+Compared with [syntropy f6ca750](benchmarks/results.json)
 
-| Estimator | Task | nthwise (ms) | syntropy (ms) | Speedup | Max abs diff |
-|---|---|---:|---:|---:|---:|
-| Gaussian | Simulated Annealing (8 vars) | 0.10 | 29.88 | 311.4x | `0.00e+00` |
-| Discrete | PhiID `i_sx` (4 vars, 16 atoms) | 0.24 | 12.98 | 53.8x | `3.67e-16` |
-| Gaussian | O-Info Rate (3 x 500k CSD) | 24.37 | 1140.93 | 46.8x | `4.16e-17` |
-| Discrete | PED `h_sx` (4 vars, 166 atoms) | 3.08 | 129.14 | 41.9x | `7.36e-16` |
-| KNN | O-Information KSG (3 x 30k) | 74.09 | 1760.97 | 23.8x | `1.57e-15` |
-| Discrete | Connected Info (4 vars, IPF) | 0.05 | 1.14 | 22.4x | `4.44e-16` |
-| Discrete | Lempel-Ziv TC (3 x 8k) | 0.91 | 19.31 | 21.2x | `0.00e+00` |
-| KNN | Mutual Info KSG-1 (30k) | 25.15 | 501.22 | 19.9x | `2.83e-15` |
-| KNN | Sample Entropy (20k, m=2) | 17.21 | 190.07 | 11.0x | `0.00e+00` |
-| KNN | KL Divergence WKV (3 x 30k) | 23.87 | 145.05 | 6.1x | `7.77e-16` |
-| KNN | Differential Entropy (3 x 30k) | 13.59 | 77.49 | 5.7x | `3.11e-15` |
-| Mixed | Mutual Info KNN (25k) | 16.80 | 89.27 | 5.3x | `2.62e-14` |
-| Gaussian | PED (4 vars x 10k) | 85.41 | 110.17 | 1.3x | `9.77e-15` |
+| Task | nthwise (ms) | syntropy (ms) | Speedup | Max. absolute difference |
+|---|---:|---:|---:|---:|
+| Simulated Annealing (8 vars) | 0.1480 | 49.6485 | 335.52× | 0 |
+| PhiID i_sx (4 vars, 16 atoms) | 0.2296 | 12.7028 | 55.33× | 3.76e-16 |
+| O-Information KSG (3 × 30k) | 60.9223 | 3171.5695 | 52.06× | 1.57e-15 |
+| Mutual Info KSG-1 (30k) | 18.3871 | 853.8024 | 46.43× | 2.83e-15 |
+| O-Info Rate (3 × 500k CSD) | 49.0262 | 2007.4323 | 40.95× | 9.71e-17 |
+| PED h_sx (4 vars, 166 atoms) | 5.1509 | 140.0909 | 27.20× | 7.36e-16 |
+| Connected Info (4 vars, IPF) | 0.0405 | 1.0810 | 26.67× | 8.97e-08 |
+| Lempel-Ziv TC (3 × 8k) | 1.0973 | 27.8438 | 25.38× | 0 |
+| Sample Entropy (20k, m=2) | 19.9949 | 267.3321 | 13.37× | 0 |
+| Differential Entropy (3 × 30k) | 20.7659 | 275.9532 | 13.29× | 4.00e-15 |
+| KL Divergence WKV (3 × 30k) | 37.7248 | 425.7955 | 11.29× | 3.89e-16 |
+| Mutual Info KNN (25k) | 28.5294 | 158.4141 | 5.55× | 2.58e-14 |
+| PED (4 vars × 10k) | 105.6866 | 152.9580 | 1.45× | 8.44e-15 |
 
-Run `python benchmarks/compare_dit.py` and `python benchmarks/compare_bench.py` to rebuild the JSON tables. Run `python benchmarks/plot_benchmarks.py` with `ultraplot` to redraw the chart.
+Standalone tasks without a reference implementation in this suite
+
+| Task | nthwise (ms) |
+|---|---:|
+| ePID network (8 × 25k) | 132.78 |
+| Information impact (10 × 20k, 16 lags) | 261.22 |
 
 </details>
+<!-- end generated CPU benchmarks -->
+
+In a [separate comparison with v0.2.0](benchmarks/revisions/README.md), the sum of median times for 21 CPU tasks fell from 362.1 to 220.1 ms. The optimized code ran faster on 17 of those tasks. The five nearest-neighbor tasks accounted for most of the savings.
+
+### GPU sample entropy
+
+The [optional GPU counter](https://cvanelteren.github.io/nthwise/tutorials/gpu/) computes sample entropy and cross-sample entropy for one-dimensional signals with length-two templates and the maximum norm. The standard installation uses the CPU.
+
+For a 100,000-sample signal, the RTX 2060 Max-Q took 15.4 ms after setup and the CPU took 29.9 ms with the same algorithm. Including setup, the GPU first finished ahead after 19 signals of that length in the [batch experiment](benchmarks/GPU.md#when-does-the-gpu-save-time). For a single short signal, use the CPU.
 
 ## Supported measures
 
@@ -110,14 +121,17 @@ Run `python benchmarks/compare_dit.py` and `python benchmarks/compare_bench.py` 
 
 ## Installation and testing
 
-Install from PyPI, or build from source with Rust (1.85+) and `maturin`:
+Install from PyPI or build from a checkout with Rust and `maturin` in an activated virtual environment.
 
 ```bash
 # Install from PyPI
 pip install nthwise
 
 # Or build from source in release mode
-maturin develop --release
+maturin develop --release --locked
+
+# To enable the experimental GPU counter in a source build
+maturin develop --release --locked --features python,gpu --bindings pyo3
 
 # Run Rust unit tests
 cargo test --release
@@ -131,9 +145,11 @@ python tests/check_measure_coverage.py -q -rs
 
 The verification suite includes independent finite-law, density, distance and spectral calculations. Comparisons with `dit` and `syntropy` run when available. The [verification notes](MEASURE_AUDIT.md#verification) explain the difference from the upstream Chao–Shen test.
 
+Local builds take the package version from `Cargo.toml`. When publishing a tagged release such as `v1.2.3`, the [PyPI workflow](.github/workflows/publish-pypi.yml) sets the Cargo version and lockfile in the build checkout from the tag. Maturin uses that version for the source archive and wheels. In Python, `nthwise.__version__` reads the installed distribution metadata.
+
 ## References and citation
 
-A Zenodo release and DOI for `nthwise` will follow with `v0.1.0` (draft note in [paper/paper.md](paper/paper.md)).
+The [project paper](paper/paper.md) describes the library and its original benchmarks.
 
 `nthwise` implements methods from the papers below and follows API patterns from [`syntropy`](https://github.com/thosvarley/syntropy) and [`dit`](https://github.com/dit/dit). Cite the matching papers when you use these measures:
 

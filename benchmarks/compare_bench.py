@@ -12,17 +12,17 @@ Usage:
 from __future__ import annotations
 
 import importlib.metadata as _im
-import json
 import os
 import pathlib
+import subprocess
 import sys
-import time
-import numpy as np
 
 import nthwise as ft
 import nthwise.discrete.distributions as dd
-import nthwise.gaussian.temporal as ft_gt
 import nthwise.gaussian.optimization as ft_go
+import nthwise.gaussian.temporal as ft_gt
+import numpy as np
+from _measure import compare
 
 UPSTREAM_DIR_ENV = os.environ.get("SYNTROPY_UPSTREAM_DIR")
 
@@ -78,26 +78,6 @@ def load_upstream():
         _im.version = orig_version
 
 
-def bench(fn, repeats: int = 3):
-    out = fn()  # warm-up
-    times = []
-    for _ in range(repeats):
-        t0 = time.perf_counter()
-        out = fn()
-        times.append(time.perf_counter() - t0)
-    return min(times), out
-
-
-def max_diff(a, b) -> float:
-    if isinstance(a, dict):
-        return max(max_diff(a[k], b[k]) for k in a)
-    if isinstance(a, (list, tuple)):
-        return max(max_diff(x, y) for x, y in zip(a, b))
-    arr_a = np.asarray(a)
-    arr_b = np.asarray(b)
-    return float(np.max(np.abs(np.real(arr_a) - np.real(arr_b))))
-
-
 def main():
     up = load_upstream()
     rng = np.random.default_rng(42)
@@ -117,7 +97,10 @@ def main():
     n_mix = 25_000
     d_mix = rng.integers(0, 3, size=(1, n_mix))
     c_mix = np.vstack(
-        [d_mix[0] + rng.standard_normal(n_mix), -0.5 * d_mix[0] + rng.standard_normal(n_mix)]
+        [
+            d_mix[0] + rng.standard_normal(n_mix),
+            -0.5 * d_mix[0] + rng.standard_normal(n_mix),
+        ]
     )
 
     cases = [
@@ -126,14 +109,16 @@ def main():
             "Connected Info (4 vars, IPF)",
             lambda: ft.discrete.connected_information(dd.RANDOM_DIST_4),
             lambda: up.discrete.connected_information(dd.RANDOM_DIST_4),
-            5,
         ),
         (
             "Discrete",
             "PED h_sx (4 vars, 166 atoms)",
-            lambda: ft.discrete.partial_entropy_decomposition(dd.RANDOM_DIST_4, "hsx")[1],
-            lambda: up.discrete.partial_entropy_decomposition(dd.RANDOM_DIST_4, "hsx")[1],
-            3,
+            lambda: ft.discrete.partial_entropy_decomposition(dd.RANDOM_DIST_4, "hsx")[
+                1
+            ],
+            lambda: up.discrete.partial_entropy_decomposition(dd.RANDOM_DIST_4, "hsx")[
+                1
+            ],
         ),
         (
             "Discrete",
@@ -144,21 +129,22 @@ def main():
             lambda: up.discrete.integrated_information_decomposition(
                 (0, 1), (2, 3), dd.RANDOM_DIST_4, "isx"
             )[1],
-            5,
         ),
         (
             "Discrete",
             "Lempel-Ziv TC (3 x 8k)",
             lambda: ft.discrete.lempel_ziv_total_correlation(seq_lz),
             lambda: up.discrete.lempel_ziv_total_correlation(seq_lz),
-            3,
         ),
         (
             "Gaussian",
             "PED (4 vars x 10k)",
-            lambda: ft.gaussian.partial_entropy_decomposition(data6, (0, 1, 2, 3), emp_cov6)[1],
-            lambda: up.gaussian.partial_entropy_decomposition(data6, (0, 1, 2, 3), emp_cov6)[1],
-            3,
+            lambda: ft.gaussian.partial_entropy_decomposition(
+                data6, (0, 1, 2, 3), emp_cov6
+            )[1],
+            lambda: up.gaussian.partial_entropy_decomposition(
+                data6, (0, 1, 2, 3), emp_cov6
+            )[1],
         ),
         (
             "Gaussian",
@@ -166,10 +152,11 @@ def main():
             lambda: ft_gt.o_information_rate((0, 1, 2), ts_csd, nperseg=2048)[1],
             # Compare the same periodic quadrature over all two-sided FFT
             # bins. Upstream's returned scalar omits the wraparound interval.
-            lambda: np.real(up.gaussian.temporal.o_information_rate(
-                (0, 1, 2), ts_csd, nperseg=2048
-            )[0]).mean(),
-            3,
+            lambda: np.real(
+                up.gaussian.temporal.o_information_rate(
+                    (0, 1, 2), ts_csd, nperseg=2048
+                )[0]
+            ).mean(),
         ),
         (
             "Gaussian",
@@ -180,80 +167,70 @@ def main():
             lambda: up.gaussian.optimization.simulated_annealing(
                 np.eye(8), up.gaussian.optimization.neg_o_information, 3, seed=0
             )[1],
-            1,
         ),
         (
             "KNN",
             "Differential Entropy (3 x 30k)",
             lambda: ft.knn.differential_entropy(data_knn, k=5)[1],
             lambda: up.knn.differential_entropy(data_knn, k=5)[1],
-            3,
         ),
         (
             "KNN",
             "Mutual Info KSG-1 (30k)",
             lambda: ft.knn.mutual_information((0,), (1,), k=5, data=data_knn)[1],
             lambda: up.knn.mutual_information((0,), (1,), k=5, data=data_knn)[1],
-            3,
         ),
         (
             "KNN",
             "O-Information KSG (3 x 30k)",
             lambda: ft.knn.o_information(data_knn, k=5)[1],
             lambda: up.knn.o_information(data_knn, k=5)[1],
-            3,
         ),
         (
             "KNN",
             "KL Divergence WKV (3 x 30k)",
             lambda: ft.knn.kullback_leibler_divergence(data_knn, prior_knn, k=5)[1],
             lambda: up.knn.kullback_leibler_divergence(data_knn, prior_knn, k=5)[1],
-            3,
         ),
         (
             "KNN",
             "Sample Entropy (20k, m=2)",
             lambda: ft.knn.sample_entropy((0,), ts_sampen, m=2, r=0.2),
             lambda: up.knn.sample_entropy((0,), ts_sampen, m=2, r=0.2),
-            3,
         ),
         (
             "Mixed",
             "Mutual Info KNN (25k)",
-            lambda: ft.mixed.mutual_information(d_mix, c_mix, continuous_estimator="knn", k=5)[1],
-            lambda: up.mixed.mutual_information(d_mix, c_mix, continuous_estimator="knn", k=5)[1],
-            3,
+            lambda: ft.mixed.mutual_information(
+                d_mix, c_mix, continuous_estimator="knn", k=5
+            )[1],
+            lambda: up.mixed.mutual_information(
+                d_mix, c_mix, continuous_estimator="knn", k=5
+            )[1],
         ),
     ]
 
-    rows = []
-    print(
-        f"{'Estimator':<10} | {'Benchmark':<32} | {'Rust (ms)':>10} | {'Python (ms)':>11} | {'Speedup':>8} | {'Max Diff':>10}"
-    )
-    print("-" * 96)
-    for group, name, fn_rs, fn_up, reps in cases:
-        t_rs, out_rs = bench(fn_rs, repeats=reps)
-        t_up, out_up = bench(fn_up, repeats=reps)
-        diff = max_diff(out_rs, out_up)
-        speedup = t_up / t_rs if t_rs > 0 else float("inf")
-        rows.append(
-            {
-                "group": group,
-                "name": name,
-                "label": f"{group}: {name}",
-                "rust_ms": round(t_rs * 1e3, 4),
-                "python_ms": round(t_up * 1e3, 4),
-                "speedup": round(speedup, 2),
-                "max_diff": diff,
-            }
-        )
-        print(
-            f"{group:<10} | {name:<32} | {t_rs*1e3:>10.2f} | {t_up*1e3:>11.2f} | {speedup:>7.1f}x | {diff:>10.2e}"
-        )
-
-    out_path = pathlib.Path(__file__).parent / "results.json"
-    out_path.write_text(json.dumps(rows, indent=2) + "\n")
-    print(f"\nSaved benchmark results to {out_path}")
+    # Standalone network tasks have no counterpart in the baseline suite.
+    rng = np.random.default_rng(42)
+    ep = rng.integers(0, 3, size=(8, 25_000), dtype=np.int64)
+    binary = rng.integers(0, 2, size=(10, 20_000), dtype=np.int64)
+    extra = [
+        ("Discrete", "ePID network (8 x 25k)", lambda: ft.epid.epid_network(ep)),
+        (
+            "Discrete",
+            "Information impact (10 x 20k, 16 lags)",
+            lambda: ft.discrete.information_impact(binary, lags=range(16)),
+        ),
+    ]
+    if UPSTREAM_DIR_ENV and (pathlib.Path(UPSTREAM_DIR_ENV) / ".git").exists():
+        version = subprocess.check_output(
+            ["git", "-C", UPSTREAM_DIR_ENV, "rev-parse", "HEAD"], text=True
+        ).strip()
+    elif UPSTREAM_DIR_ENV:
+        version = "unversioned"
+    else:
+        version = _im.version("syntropyx")
+    compare("results.json", "syntropy", version, cases, extra)
 
 
 if __name__ == "__main__":

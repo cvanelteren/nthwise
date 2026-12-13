@@ -1,0 +1,122 @@
+---
+import { median, sum } from 'd3';
+import run from '../../../benchmarks/revisions/ryzen-4900hs.json';
+
+// Each row is a separate timed workload. The extra network test is outside the total.
+const measurements = Object.entries(run.samples).map(([name, rounds]) => ({
+  name,
+  times: run.labels.map((_, i) => median(rounds, (round) => round[i])!),
+}));
+const main = measurements.filter((row) => !row.name.startsWith('Extra /'));
+const knn = main.filter((row) => row.name.startsWith('KNN /'));
+const epid = measurements.filter((row) => row.name === 'Extra / ePID 8x25k ternary');
+const [original, audited, optimized] = ['original', 'main', 'optimized'].map((key) => run.labels.indexOf(key));
+const faster = main.filter(({ times }) => times[optimized] < times[audited]).length;
+
+function subtotal(label: string, tasks: typeof main) {
+  const values = [original, audited, optimized].map((i) => sum(tasks, (row) => row.times[i]));
+  const saved = (baseline: number) => (100 * (1 - values[2] / baseline)).toFixed(1);
+  return { label, ms: values.map((n) => n.toFixed(1)), sinceOriginal: saved(values[0]), sinceAudit: saved(values[1]) };
+}
+
+const total = subtotal(`All ${main.length} tasks`, main);
+const rows = [total, subtotal(`${knn.length} nearest-neighbor tasks`, knn), subtotal('ePID network (separate)', epid)];
+---
+
+<details id="cpu-revisions">
+  <summary>How much faster is the CPU code than v0.2.0?</summary>
+  <p>
+    On a Ryzen 9 4900HS with {run.threads} threads, the sum of the median times fell from
+    {total.ms[1]} to {total.ms[2]} ms. That saves {total.sinceAudit}% against v0.2.0
+    and {total.sinceOriginal}% against the original code. The optimized version took
+    less time on {faster} of {main.length} tasks. Most of the savings came from nearest-neighbor searches.
+  </p>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="CPU times by revision">
+    <table>
+      <thead>
+        <tr>
+          <th>Workload</th>
+          <th>Original (ms)</th>
+          <th>v0.2.0 (ms)</th>
+          <th>Optimized (ms)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row) => (
+          <tr>
+            <th scope="row">{row.label}</th>
+            {row.ms.map((time) => <td>{time}</td>)}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+  <p>
+    This separate test ran each task {run.rounds} times per build. We counted the
+    connected information task once, since both comparison suites include it.
+    The original code predates the estimator corrections. We checked the optimized
+    results against v0.2.0.
+    <a href="https://github.com/cvanelteren/nthwise/tree/main/benchmarks/revisions">See the timings and revisions</a>.
+  </p>
+</details>
+
+<style>
+  details {
+    margin-top: 1.25rem;
+    scroll-margin-top: 6rem;
+  }
+  summary {
+    cursor: pointer;
+    color: var(--accent-ink);
+    font-weight: 600;
+  }
+  p {
+    max-width: 75ch;
+    margin: 0.8rem 0;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.94rem;
+    font-variant-numeric: tabular-nums;
+  }
+  th, td {
+    padding: 0.6rem 0.8rem;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+    text-align: right;
+  }
+  th:first-child {
+    text-align: left;
+  }
+  tbody th {
+    font-weight: 500;
+  }
+  @media (max-width: 720px) {
+    table, thead, tbody {
+      display: block;
+    }
+    tr {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    th, td {
+      padding: 0.4rem 0.15rem;
+      font-size: 0.84rem;
+      white-space: normal;
+    }
+    thead th:first-child {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+    tbody th {
+      grid-column: 1 / -1;
+      border: 0;
+      padding-bottom: 0;
+      color: var(--text-muted);
+    }
+  }
+</style>

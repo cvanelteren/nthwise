@@ -1,9 +1,9 @@
 export interface ApiEntry {
   id: string;
-  module: 'discrete' | 'gaussian' | 'knn' | 'neural' | 'mixed' | 'impact' | 'epid';
+  module: 'discrete' | 'gaussian' | 'knn' | 'gpu' | 'neural' | 'mixed' | 'impact' | 'epid';
   name: string;
   signature: string;
-  units: 'bits' | 'nats' | 'bits or nats' | 'dimensionless';
+  units: 'bits' | 'nats' | 'bits or nats' | 'dimensionless' | 'device';
   summary: string;
   params: string;
   returns: string;
@@ -48,6 +48,13 @@ export const MODULE_META: Record<
     summary: 'Rust KD-tree estimators for continuous nonlinear data, including KSG mutual information, WKV KL divergence, and PID.',
     tutorial: 'tutorials/knn',
   },
+  gpu: {
+    title: 'Sample entropy on the GPU',
+    badge: 'nthwise.gpu',
+    units: 'nats',
+    summary: 'Build the optional GPU counter and reuse it across long signals for sample entropy and cross-sample entropy.',
+    tutorial: 'tutorials/gpu',
+  },
   neural: {
     title: 'Normalizing flows',
     badge: 'nthwise.neural',
@@ -84,7 +91,7 @@ export const TUTORIAL_REGIMES: TutorialRegime[] = [
   {
     name: 'Continuous estimation and normalizing flows',
     description: 'Estimate multivariate interactions from continuous signals with closed-form covariance, KD-tree nearest neighbors, or pure-Rust flows.',
-    modules: ['gaussian', 'knn', 'neural'],
+    modules: ['gaussian', 'knn', 'gpu', 'neural'],
   },
   {
     name: 'Mixed variables',
@@ -318,6 +325,48 @@ export const API_ENTRIES: ApiEntry[] = [
     summary: 'Computes sample entropy, delay-embedded KSG rates, and non-parametric information impact.',
     params: 'data: array of shape (d, n_samples), lags: iterable of int or None, k: int',
     returns: 'dict or float',
+  },
+
+  // ---- GPU ----
+  {
+    id: 'gpu-devices',
+    module: 'gpu',
+    name: 'devices',
+    signature: 'nthwise.gpu.devices()',
+    units: 'device',
+    summary: 'List the available Vulkan or Metal GPUs. The standard CPU build returns an empty list.',
+    params: 'None',
+    returns: 'List of device names',
+  },
+  {
+    id: 'gpu-counter',
+    module: 'gpu',
+    name: 'TemplateCounter',
+    signature: 'nthwise.gpu.TemplateCounter(device=None)',
+    units: 'device',
+    summary: 'Create a reusable counter. The optional gpu feature is required, including for the CPU comparison.',
+    params: 'Use a name from gpu.devices(), "cpu" for the same algorithm with Rayon or None to prefer a discrete GPU.',
+    returns: 'A counter with a device property. An unavailable backend raises RuntimeError.',
+  },
+  {
+    id: 'gpu-sample-entropy',
+    module: 'gpu',
+    name: 'sample_entropy',
+    signature: 'counter.sample_entropy(data, r=0.2, normalize_r=True)',
+    units: 'nats',
+    summary: 'Count matching templates of length two and three under the maximum norm, excluding self-matches.',
+    params: 'One series of shape (N,). Set normalize_r=False to give the tolerance r in input units.',
+    returns: 'Sample entropy as a float, or infinity if no length-three templates match.',
+  },
+  {
+    id: 'gpu-cross-sample-entropy',
+    module: 'gpu',
+    name: 'cross_sample_entropy',
+    signature: 'counter.cross_sample_entropy(x, y, r=0.2)',
+    units: 'nats',
+    summary: 'Count matches across two series, including templates starting at the same position.',
+    params: 'Two series of shape (N,). The counter standardizes each series separately before applying tolerance r.',
+    returns: 'Cross-sample entropy as a float, or infinity if no length-three templates match.',
   },
 
   // ---- NEURAL ----

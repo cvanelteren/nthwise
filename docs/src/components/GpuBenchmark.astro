@@ -1,5 +1,6 @@
 ---
-const assets = import.meta.env.BASE_URL.replace(/\/$/, '') + '/benchmarks';
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const assets = base + '/benchmarks';
 const plots = [
   {
     name: 'sample-length',
@@ -20,6 +21,7 @@ const plots = [
       <strong>15.4&nbsp;ms</strong> per 100,000-sample signal, compared with
       <strong>29.9&nbsp;ms</strong> on the CPU. On our laptop, setup paid off after
       about 20 such signals or 360 signals of 20,000 samples each.
+      <a href={`${base}/tutorials/gpu/`}>Try the GPU counter</a>.
     </p>
   </div>
   <figure>
@@ -32,8 +34,8 @@ const plots = [
       ))}
     </div>
     <figcaption>
-      Above 1× the GPU was faster. All devices used the same experimental algorithm.
-      The CPU remains the default.
+      Above 1× the GPU was faster. Both CPU and GPU used the same experimental
+      counting algorithm. The standard installation uses the CPU and a KD-tree.
     </figcaption>
   </figure>
   <details>

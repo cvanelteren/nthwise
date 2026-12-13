@@ -2,7 +2,9 @@
 import Layout from '../layouts/Layout.astro';
 import NotebookCell from '../components/NotebookCell.astro';
 import SpeedupChart from '../components/SpeedupChart.astro';
+import RevisionBenchmark from '../components/RevisionBenchmark.astro';
 import GpuBenchmark from '../components/GpuBenchmark.astro';
+import { BENCH_DIT, BENCH_SYNTROPY, cpuRun } from '../data/benchmarks';
 import { MODULE_META, TUTORIAL_REGIMES } from '../data/apiReference';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
@@ -89,6 +91,7 @@ Markov Connected Info: [0.6733, 0.0]`;
         </div>
         <a class="editorial-link" href={href('/tutorials')}>Tutorials</a>
         <a class="editorial-link" href={href('/api')}>API reference</a>
+        <a class="editorial-link" href="#gpu-sample-entropy">GPU benchmarks</a>
       </div>
     </div>
   </section>
@@ -96,22 +99,23 @@ Markov Connected Info: [0.6733, 0.0]`;
   <!-- Speedups immediately below the hero -->
   <section class="page-band" id="speedups">
     <div class="prose-measure">
-      <h2>Measured speedups</h2>
+      <h2>CPU benchmarks</h2>
       <p class="lead">
-        We benchmarked nthwise against dit (v2.4) and syntropy on the same inputs and checked
-        numerical agreement on every task. The timings and numerical differences below predate
-        the estimator corrections. The <a href="https://github.com/cvanelteren/nthwise/blob/main/MEASURE_AUDIT.md#verification">measure audit</a>
-        reports the updated comparisons.
+        For nthwise {cpuRun.version}, the median speedup was <strong>{cpuRun.ditMedian}×</strong>
+        across {BENCH_DIT.length} comparisons with dit {cpuRun.ditVersion} and
+        <strong>{cpuRun.syntropyMedian}×</strong> across {BENCH_SYNTROPY.length} comparisons
+        with syntropy. Select a task to see how long each library took.
       </p>
       <p>
-        Against dit, nthwise ran 32.5x to 490.1x faster across nine discrete and PID tasks.
-        Closed-form outputs agreed within 7.77e-16 bits, and iterative proportional fitting agreed
-        within 8.95e-8 bits. Against syntropy, nthwise ran 1.3x to 311.4x faster across thirteen
-        discrete, Gaussian, KNN, and mixed tasks with agreement within 2.62e-14.
+        We ran both libraries on the same inputs and compared the results after every round.
+        The largest absolute difference was {cpuRun.maxDiff}. Each bar divides the other
+        library’s median time by the nthwise median over {cpuRun.rounds} rounds after warmup.
+        A value of 2× means nthwise took half the time.
       </p>
     </div>
 
     <SpeedupChart />
+    <RevisionBenchmark />
     <GpuBenchmark />
   </section>
 

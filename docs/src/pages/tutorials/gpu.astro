@@ -1,0 +1,95 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import NotebookCell from '../../components/NotebookCell.astro';
+import ApiCard from '../../components/ApiCard.astro';
+import { API_ENTRIES } from '../../data/apiReference';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const entries = API_ENTRIES.filter((e) => e.module === 'gpu');
+
+const build = `git clone https://github.com/cvanelteren/nthwise.git
+cd nthwise
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install "maturin>=1.7,<2" numpy scipy networkx
+maturin develop --release --locked --features python,gpu --bindings pyo3`;
+
+const run = `import numpy as np
+from nthwise import gpu
+
+print(gpu.devices())
+counter = gpu.TemplateCounter()
+print(counter.device)`;
+
+const measure = `x, y = np.random.default_rng(42).standard_normal((2, 100_000))
+sample = counter.sample_entropy(x, r=0.2)
+cross = counter.cross_sample_entropy(x, y, r=0.2)
+print(f"Sample entropy {sample:.5f} nats")
+print(f"Cross-sample entropy {cross:.5f} nats")`;
+
+const check = `from nthwise import knn
+
+data = np.vstack([x, y])
+assert sample == knn.sample_entropy((0,), data, m=2, r=0.2)
+assert cross == knn.cross_sample_entropy((0,), (1,), data, m=2, r=0.2)`;
+---
+
+<Layout title="Sample entropy on the GPU" showSidebar={true} currentPath="/tutorials/gpu">
+  <p class="page-meta">Experimental — nthwise.gpu — nats</p>
+  <h1>Sample entropy on the GPU</h1>
+  <p class="lead">
+    If you process many long signals, you can reuse one GPU counter across the batch.
+    For a single signal, setting up the GPU can take longer than the calculation.
+    See <a href={`${base}/#gpu-sample-entropy`}>how signal length and batch size affected run time</a>.
+  </p>
+
+  <h2>Build the optional extension</h2>
+  <p>
+    The standard Python package runs on the CPU. To try the GPU version, install Rust
+    and use the following commands in a Unix shell. The extension uses Vulkan or Metal
+    through wgpu. We tested Vulkan on NVIDIA and AMD hardware under Linux.
+    We have yet to test Metal on macOS.
+  </p>
+  <NotebookCell index={1} title="Build from source" lang="bash" code={build} />
+
+  <h2>Choose a device once</h2>
+  <p>
+    Run the Python cells in the same session. The default counter prefers a discrete
+    GPU. To choose another device, pass a name from <code>gpu.devices()</code> to
+    <code>gpu.TemplateCounter</code>. An empty list means the build or the system
+    has no GPU available. With the optional extension, <code>gpu.TemplateCounter("cpu")</code>
+    lets you try the same algorithm on the CPU.
+  </p>
+  <NotebookCell index={2} title="Select a GPU" code={run} />
+
+  <h2>Compare two signals</h2>
+  <p>
+    Sample entropy measures how often two matching sequences of observations still
+    match when you include the next observation. The counter takes the negative natural
+    logarithm of that fraction. It compares pairs of consecutive values, then checks the
+    third value. Here each value can differ by at most 0.2 standard deviations.
+    Cross-sample entropy compares sequences from two different signals.
+  </p>
+  <NotebookCell index={3} title="Reuse the counter" code={measure}
+    output={`Sample entropy 2.18327 nats
+Cross-sample entropy 2.18409 nats`} />
+  <p>
+    The CPU sorts each signal and finds the range of ranks within the tolerance.
+    The GPU counts matches inside those ranges. The CPU makes the distance comparisons
+    in double precision, including values on the boundary.
+    The <a href="https://github.com/cvanelteren/nthwise/blob/main/benchmarks/GPU.md#algorithm">algorithm notes</a>
+    explain the counting rules.
+  </p>
+  <NotebookCell index={4} title="Check against the default KD-tree" code={check} />
+  <p>
+    The GPU counter accepts one-dimensional signals, a template length of two and
+    the maximum norm. For another template length or norm, use <code>nthwise.knn</code>.
+  </p>
+
+  <h2>API lookup</h2>
+  {entries.map((entry) => <ApiCard entry={entry} />)}
+  <div class="pager">
+    <a href={`${base}/tutorials/knn/`}>Previous — Nearest neighbors</a>
+    <a href={`${base}/tutorials/neural/`}>Next — Normalizing flows</a>
+  </div>
+</Layout>

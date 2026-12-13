@@ -84,6 +84,12 @@ const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
           <td>Nonlinear continuous samples with KD-tree KSG and WKV estimators</td>
         </tr>
         <tr>
+          <td><a href={href('/tutorials/gpu')}>nthwise.gpu</a></td>
+          <td>One or two (N,) float arrays</td>
+          <td>nats</td>
+          <td>Sample entropy and cross-sample entropy with the optional GPU counter</td>
+        </tr>
+        <tr>
           <td><a href={href('/tutorials/neural')}>nthwise.neural</a></td>
           <td>data (N, d) float array</td>
           <td>nats</td>

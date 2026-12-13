@@ -6,16 +6,52 @@ const LEAF_SIZE: usize = 16;
 // Keep nearest-neighbor leaves small to limit candidate comparisons.
 const COUNT_LEAF_SIZE: usize = 48;
 
-/// Inputs are absolute coordinate differences. Scaling by the largest
-/// entry keeps the powers representable even when the norm is very large
-/// or very small. Avoid the extra pass for ordinary Euclidean distances.
+/// KSG distinguishes a point on the boundary from a point one ulp
+/// inside it. The same multiset of nonnegative powers must therefore
+/// give the same radius in any order, including in the leaf scans.
 #[inline]
-fn lp_norm(mut values: impl ExactSizeIterator<Item = f64> + Clone, p: f64) -> f64 {
+fn sum_powers(mut values: impl ExactSizeIterator<Item = f64>) -> f64 {
+    match values.len() {
+        0..=2 => values.sum(),
+        3 => {
+            let a = values.next().unwrap();
+            let b = values.next().unwrap();
+            let c = values.next().unwrap();
+            // A query inside one of the box intervals leaves at most
+            // two nonzero terms. Their sum is already order independent.
+            if a == 0.0 || b == 0.0 || c == 0.0 {
+                return a + b + c;
+            }
+            let (lo, hi) = (a.min(b), a.max(b));
+            crate::core_math::compensated_sum([lo.min(c), hi.min(c).max(lo), hi.max(c)])
+        }
+        _ => {
+            let mut short = [0.0; 16];
+            let mut long;
+            let terms = if values.len() <= short.len() {
+                &mut short[..values.len()]
+            } else {
+                long = vec![0.0; values.len()];
+                long.as_mut_slice()
+            };
+            for (term, x) in terms.iter_mut().zip(values) {
+                *term = x;
+            }
+            terms.sort_unstable_by(f64::total_cmp);
+            crate::core_math::compensated_sum(terms.iter().copied())
+        }
+    }
+}
+
+/// Inputs are absolute coordinate differences. Avoid the scaling pass
+/// for ordinary Euclidean distances.
+#[inline]
+pub(crate) fn lp_norm(mut values: impl ExactSizeIterator<Item = f64> + Clone, p: f64) -> f64 {
     if values.len() <= 1 {
         return values.next().unwrap_or(0.0);
     }
     if p == 1.0 {
-        return values.sum();
+        return sum_powers(values);
     }
     if p == 2.0 {
         // Avoid a second scan for a two-coordinate projection, including
@@ -30,7 +66,7 @@ fn lp_norm(mut values: impl ExactSizeIterator<Item = f64> + Clone, p: f64) -> f6
             }
             return scaled_norm(values, p);
         }
-        let squares: f64 = values.clone().map(|x| x * x).sum();
+        let squares = sum_powers(values.clone().map(|x| x * x));
         if squares.is_normal() {
             return squares.sqrt();
         }
@@ -39,17 +75,44 @@ fn lp_norm(mut values: impl ExactSizeIterator<Item = f64> + Clone, p: f64) -> f6
 }
 
 #[inline(never)]
-fn scaled_norm(values: impl Iterator<Item = f64> + Clone, p: f64) -> f64 {
-    let largest = values.clone().fold(0.0_f64, f64::max);
-    if p.is_infinite() || largest == 0.0 || !largest.is_finite() {
+fn scaled_norm(values: impl ExactSizeIterator<Item = f64> + Clone, p: f64) -> f64 {
+    let (largest, active) = values.clone().fold((0.0_f64, 0usize), |(high, count), v| {
+        (high.max(v), count + usize::from(v != 0.0))
+    });
+    // A one-axis distance is identical to its scalar projection.
+    // Taking a noninteger power and its inverse can shift that tie.
+    if p.is_infinite() || active <= 1 || !largest.is_finite() {
         return largest;
     }
-    let scaled = values.map(|x| x / largest);
     if p == 2.0 {
-        largest * scaled.map(|x| x * x).sum::<f64>().sqrt()
-    } else {
-        largest * scaled.map(|x| x.powf(p)).sum::<f64>().powf(1.0 / p)
+        // Scaling by a coordinate can round equal squared lengths in
+        // opposite directions. KSG counts points strictly inside a ball.
+        let unit = crate::core_math::binary_unit(largest);
+        return unit * sum_powers(values.map(|x| (x / unit).powi(2))).sqrt();
     }
+    // Choose an even binary exponent so equal sums of integer or
+    // half-integer powers stay equal. Scaled values are below four.
+    // For very large p, keep every power bounded by one instead.
+    let unit = if p <= 256.0 && largest.is_normal() {
+        let base = crate::core_math::binary_unit(largest);
+        if (base.to_bits() >> 52) & 1 == 0 {
+            base * 0.5
+        } else {
+            base
+        }
+    } else {
+        largest
+    };
+    let sum = sum_powers(values.map(|x| (x / unit).powf(p)));
+    let root = sum.powf(1.0 / p);
+    // Correct rounding of 1/p, e.g. 216^(1/3) just below 6, for
+    // comparisons with a one-dimensional marginal.
+    let root = if p <= 256.0 {
+        root + (sum - root.powf(p)) * (root / sum / p)
+    } else {
+        root
+    };
+    unit * root
 }
 
 /// KSG-2 must measure each projected boundary with exactly the norm
@@ -62,8 +125,21 @@ pub(crate) fn lp_distance(a: &[f64], b: &[f64], p: f64) -> f64 {
 /// Point distances and both bounds of a search box must use the same norm.
 /// Dispatch once per batch so the common max norm needs no general Lp
 /// arithmetic or runtime metric checks while traversing the tree.
-trait Norm: Copy + Sync {
+pub(crate) trait Norm: Copy + Sync {
     fn norm(self, dim: usize, diff: impl Fn(usize) -> f64) -> f64;
+
+    /// Signed distance along one axis, also used to locate the
+    /// query relative to the endpoints of a search box.
+    #[inline]
+    fn gap(self, q: f64, target: f64) -> f64 {
+        q - target
+    }
+
+    /// Enlarge a bound if the pointwise test retains extra precision.
+    #[inline]
+    fn bound(self, d: f64, _dim: usize, _upper: bool) -> f64 {
+        d
+    }
 
     // A fixed-stride scan can handle a whole leaf at once. All other
     // cases use the pointwise distance, including scaled finite norms.
@@ -74,7 +150,7 @@ trait Norm: Copy + Sync {
 
     #[inline]
     fn distance(self, a: &[f64], b: &[f64]) -> f64 {
-        self.norm(a.len(), |i| (a[i] - b[i]).abs())
+        self.norm(a.len(), |i| self.gap(a[i], b[i]).abs())
     }
 }
 
@@ -170,8 +246,8 @@ fn count_max_norm<const D: usize, const STRICT: bool>(
     total
 }
 
-/// Use the same sum of squares and square root as lp_norm. In two or
-/// three dimensions an underflowing sum implies every coordinate is
+/// Use the same norm as lp_norm at the boundary. In two or three
+/// dimensions an underflowing sum implies every coordinate is
 /// smaller than sqrt(MIN_POSITIVE) in magnitude. An overflowing sum
 /// requires at least one coordinate larger than sqrt(MAX) / 2. Between
 /// the bounds below both outcomes lie safely away from the boundary.
@@ -188,13 +264,24 @@ fn count_euclidean<const D: usize, const STRICT: bool>(
     if !(radius > 2.0 * f64::MIN_POSITIVE.sqrt() && radius < 0.5 * f64::MAX.sqrt()) {
         return None;
     }
+    let limit = radius * radius;
     for pt in points.chunks_exact(D) {
-        let mut squares = 0.0;
-        for axis in 0..D {
+        let squares = (0..D).map(|axis| {
             let d = q[axis] - pt[axis];
-            squares += d * d;
+            d * d
+        });
+        if D == 3 {
+            // Both sums start from identical nonnegative rounded
+            // squares. Two additions, the rounded root and squaring
+            // the radius cost only a few ulps. Away from this band
+            // all orders agree, so skip sorting and compensation.
+            let fast = squares.clone().sum::<f64>();
+            if (fast - limit).abs() > 8.0 * f64::EPSILON * limit {
+                total += usize::from(fast < limit);
+                continue;
+            }
         }
-        let d = squares.sqrt();
+        let d = sum_powers(squares).sqrt();
         total += usize::from(if STRICT { d < radius } else { d <= radius });
     }
     Some(total)
@@ -398,8 +485,8 @@ impl KdTree {
     #[inline]
     fn bbox_min_dist(q: &[f64], bmin: &[f64], bmax: &[f64], metric: impl Norm) -> f64 {
         metric.norm(q.len(), |d| {
-            let left = bmin[d] - q[d];
-            let right = q[d] - bmax[d];
+            let left = -metric.gap(q[d], bmin[d]);
+            let right = metric.gap(q[d], bmax[d]);
             let gap = if left > right { left } else { right };
             if gap > 0.0 { gap } else { 0.0 }
         })
@@ -410,8 +497,8 @@ impl KdTree {
         metric.norm(q.len(), |d| {
             // For an ordered interval the farther endpoint is always
             // given by max(q - min, max - q), even outside the interval.
-            let left = q[d] - bmin[d];
-            let right = bmax[d] - q[d];
+            let left = metric.gap(q[d], bmin[d]);
+            let right = -metric.gap(q[d], bmax[d]);
             if left > right { left } else { right }
         })
     }
@@ -674,11 +761,11 @@ impl KdTree {
                 ..
             } => {
                 let min_d = Self::bbox_min_dist(q, bbox_min, bbox_max, metric);
-                if !inside(min_d) {
+                if !inside(metric.bound(min_d, q.len(), false)) {
                     return 0;
                 }
                 let max_d = Self::bbox_max_dist(q, bbox_min, bbox_max, metric);
-                if inside(max_d) {
+                if inside(metric.bound(max_d, q.len(), true)) {
                     return *count;
                 }
                 self.count_ball_node::<STRICT>(*left, q, radius, metric)
@@ -829,9 +916,6 @@ impl KdTree {
         r: f64,
         p: f64,
     ) -> u64 {
-        if r.is_nan() || r < 0.0 || n_queries == 0 || self.n_points == 0 {
-            return 0;
-        }
         if p.is_infinite() {
             self.count_rows(query_rows, n_queries, r, Chebyshev)
         } else {
@@ -839,7 +923,16 @@ impl KdTree {
         }
     }
 
-    fn count_rows(&self, query_rows: &[f64], n_queries: usize, r: f64, metric: impl Norm) -> u64 {
+    pub(crate) fn count_rows(
+        &self,
+        query_rows: &[f64],
+        n_queries: usize,
+        r: f64,
+        metric: impl Norm,
+    ) -> u64 {
+        if r.is_nan() || r < 0.0 || n_queries == 0 || self.n_points == 0 {
+            return 0;
+        }
         let dim = self.dim;
         (0..n_queries)
             .into_par_iter()
@@ -981,6 +1074,40 @@ mod tests {
                     assert_eq!(
                         KdTree::marginal_counts(&points.view(), &eps, strict, p),
                         expected
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn euclidean_leaf_matches_the_reported_distance_on_both_sides_of_every_tie() {
+        let query = [0.0; 3];
+        for exponent in [-550, -508, -330, 0, 330, 508, 550] {
+            let unit = 2.0_f64.powi(exponent);
+            let mut pts = Vec::new();
+            for i in 1..=12 {
+                let a = unit * i as f64 / 16.0;
+                let b = unit * 2.0_f64.powi(-26);
+                for row in [[a, b, b], [b, a, b], [b, b, a], [a, a, a]] {
+                    pts.extend(row);
+                }
+            }
+            let distances: Vec<_> = pts
+                .chunks_exact(3)
+                .map(|p| lp_distance(&query, p, 2.0))
+                .collect();
+            let tree = KdTree::for_counts(pts, distances.len(), 3, 2.0);
+            for d in &distances {
+                for bits in d.to_bits() - 3..=d.to_bits() + 3 {
+                    let r = f64::from_bits(bits);
+                    assert_eq!(
+                        tree.count_ball_node::<true>(tree.root, &query, r, Lp(2.0)),
+                        distances.iter().filter(|&&v| v < r).count()
+                    );
+                    assert_eq!(
+                        tree.count_ball_node::<false>(tree.root, &query, r, Lp(2.0)),
+                        distances.iter().filter(|&&v| v <= r).count()
                     );
                 }
             }

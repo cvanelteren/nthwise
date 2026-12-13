@@ -7,7 +7,7 @@
 
 mod compute;
 
-use crate::knn::standardize_templates;
+use crate::knn::max_gap;
 use rayon::prelude::*;
 
 pub use compute::devices;
@@ -114,12 +114,7 @@ impl Matches {
         let n = x.len() - 2;
         let mut x = x.to_vec();
         let mut other = y.map(<[f64]>::to_vec);
-        if normalize {
-            standardize_templates(&mut x);
-            if let Some(z) = &mut other {
-                standardize_templates(z);
-            }
-        }
+        let (r, gap) = max_gap(&mut x, other.as_deref_mut(), r, normalize);
         let target = other.as_deref().unwrap_or(&x);
         let order = ordered_indices(&x);
         let second = other.as_deref().map(ordered_indices);
@@ -146,10 +141,10 @@ impl Matches {
         let mut bounds = vec![[0u32; 2]; x.len()];
         let (mut lo, mut hi) = (0, 0);
         for &i in &order {
-            while lo < target.len() && x[i] - target[target_order[lo]] > r {
+            while lo < target.len() && gap(x[i], target[target_order[lo]]) > r {
                 lo += 1;
             }
-            while hi < target.len() && target[target_order[hi]] - x[i] <= r {
+            while hi < target.len() && -gap(x[i], target[target_order[hi]]) <= r {
                 hi += 1;
             }
             bounds[i] = [lo as u32, hi as u32];

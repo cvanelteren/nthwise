@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from .utils import _f64_2d
 
 
@@ -46,17 +47,16 @@ def alpha_synergistic_entropy(
     avg : float
         Mean order-alpha synergistic entropy in nats across all samples.
     """
-    assert definition in {"min", "max", "avg"}
     ns = None if num_samples == -1 else num_samples
     return _core.knn.alpha_synergistic_entropy(
         _f64_2d(data),
-        int(k),
+        k,
         list(idxs) if idxs is not None else None,
-        int(alpha),
+        alpha,
         ns,
         definition,
         float(p),
-        int(seed),
+        seed,
     )
 
 
@@ -96,16 +96,15 @@ def partial_entropy_spectra(
     avg : list[float]
         Mean partial entropy in nats at each order ``1..m``.
     """
-    assert definition in {"min", "max", "avg"}
     ns = None if num_samples == -1 else num_samples
     return _core.knn.partial_entropy_spectra(
         _f64_2d(data),
-        int(k),
+        k,
         list(idxs) if idxs is not None else None,
         ns,
         definition,
         float(p),
-        int(seed),
+        seed,
     )
 
 
@@ -148,17 +147,16 @@ def partial_kullback_leibler_spectra(
     avg : list[float]
         Mean partial KL divergence in nats at each order ``1..m``.
     """
-    assert definition in {"min", "max", "avg"}
     ns = None if num_samples == -1 else num_samples
     return _core.knn.partial_kullback_leibler_spectra(
         _f64_2d(posterior_data),
         _f64_2d(prior_data),
-        int(k),
+        k,
         list(idxs) if idxs is not None else None,
         ns,
         definition,
         float(p),
-        int(seed),
+        seed,
     )
 
 
@@ -197,16 +195,15 @@ def partial_total_correlation_spectra(
     avg : list[float]
         Mean partial total correlation in nats at each order ``1..m``.
     """
-    assert definition in {"min", "max", "avg"}
     ns = None if num_samples == -1 else num_samples
     return _core.knn.partial_total_correlation_spectra(
         _f64_2d(data),
-        int(k),
+        k,
         list(idxs) if idxs is not None else None,
         ns,
         definition,
         float(p),
-        int(seed),
+        seed,
     )
 
 
@@ -248,15 +245,14 @@ def partial_information_spectra(
     avg : list[float]
         Mean partial mutual information in nats at each order ``1..m``.
     """
-    assert definition in {"min", "max", "avg"}
     ns = None if num_samples == -1 else num_samples
     return _core.knn.partial_information_spectra(
         list(inputs),
         list(target),
         _f64_2d(data),
-        int(k),
+        k,
         ns,
         definition,
         float(p),
-        int(seed),
+        seed,
     )

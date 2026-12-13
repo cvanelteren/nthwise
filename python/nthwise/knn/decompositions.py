@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Callable, Iterable
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from ..utils.utils import _representational_complexity
 from .utils import _f64_2d
 
@@ -32,7 +33,7 @@ def local_precompute_sources(
         Mapping from each nonempty tuple of row indices to its pointwise differential
         entropy array in nats of shape ``(1, n_samples)``.
     """
-    return _core.knn.local_precompute_sources(_f64_2d(data), int(k), float(p))
+    return _core.knn.local_precompute_sources(_f64_2d(data), k, float(p))
 
 
 def partial_entropy_decomposition(
@@ -64,7 +65,7 @@ def partial_entropy_decomposition(
     """
     return _core.knn.partial_entropy_decomposition(
         _f64_2d(data),
-        int(k),
+        k,
         list(inputs) if inputs is not None else None,
         float(p),
     )
@@ -106,14 +107,13 @@ def partial_information_decomposition(
         and mean atom values in nats. For ``"mmi"``, returns ``avg`` alone in nats.
         Atom keys use local input indices ``0..len(inputs) - 1``.
     """
-    assert redundancy_function in {"ipm", "mmi"}
     return _core.knn.partial_information_decomposition(
         list(inputs),
         list(target),
         _f64_2d(data),
-        int(k),
+        k,
         redundancy_function,
-        int(algorithm),
+        algorithm,
         float(p),
     )
 
@@ -154,14 +154,13 @@ def integrated_information_decomposition(
         ``(1, n_samples)`` and mean atom values in nats. For ``"mmi"``, returns ``avg`` alone in nats.
         Product-atom keys pair input and target antichains in local indices.
     """
-    assert redundancy_function in {"ipm", "mmi"}
     return _core.knn.integrated_information_decomposition(
         list(inputs),
         list(target),
         _f64_2d(data),
-        int(k),
+        k,
         redundancy_function,
-        int(algorithm),
+        algorithm,
         float(p),
     )
 
@@ -201,7 +200,7 @@ def generalized_information_decomposition(
         list(inputs),
         _f64_2d(posterior_data),
         _f64_2d(prior_data),
-        int(k),
+        k,
         float(p),
     )
 
@@ -238,8 +237,11 @@ def idep_partial_information_decomposition(
 ) -> dict[str, float]:
     """Estimate two-source I_dep in nats on data of shape (d, n_samples).
 
-    The conditional-independence edge uses local donor resampling. The
-    pairwise maximum-entropy edge is calibrated from a quantile-binned law.
+    The conditional-product estimate keeps the predictor with higher
+    estimated target MI paired with the target. It averages over three
+    local permutations of the other predictor without replacement.
+    Equal MI is resolved by predictor indices. The pairwise maximum-entropy
+    estimate uses the fraction of MI lost in a quantile-binned model.
 
     Parameters
     ----------
@@ -268,15 +270,16 @@ def idep_partial_information_decomposition(
         Dictionary with keys ``"unq0"``, ``"unq1"``, ``"red"``, and ``"syn"`` for
         unique, redundant, and synergistic information in nats.
     """
-    assert len(inputs) == 2, "I_dep currently only supports 2 predictors"
+    if len(inputs) != 2:
+        raise ValueError("I_dep requires exactly two predictors.")
     return _core.knn.idep_partial_information_decomposition(
         list(inputs[0]),
         list(inputs[1]),
         list(target),
         _f64_2d(data),
-        int(k),
-        int(algorithm),
+        k,
+        algorithm,
         float(p),
         n_bins,
-        int(seed),
+        seed,
     )

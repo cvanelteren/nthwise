@@ -6,8 +6,9 @@ Includes sample entropies, KSG information rates, information decay, and informa
 from __future__ import annotations
 
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from ..utils.utils import _integer_lags
 from .utils import _f64_2d
 
@@ -21,6 +22,10 @@ def sample_entropy(
     norm: float = np.inf,
 ) -> float:
     """Estimate sample entropy in nats for one row of time-series data of shape (d, n_samples).
+
+    Both counts use the same ``n_samples - m`` starting positions and
+    exclude self matches. Distances equal to the tolerance count. When
+    normalizing, the population SD is rounded before multiplying by ``r``.
 
     Parameters
     ----------
@@ -47,7 +52,7 @@ def sample_entropy(
     if len(idx) != 1:
         raise ValueError("sample_entropy requires exactly one row")
     return _core.knn.sample_entropy(
-        int(idx[0]), _f64_2d(data), int(m), float(r), bool(normalize_r), float(norm)
+        idx[0], _f64_2d(data), m, float(r), bool(normalize_r), float(norm)
     )
 
 
@@ -60,6 +65,11 @@ def cross_sample_entropy(
     norm: float = np.inf,
 ) -> float:
     """Estimate cross-sample entropy in nats between two rows of data of shape (d, n_samples).
+
+    Standardize each row by its own population SD. A constant row
+    maps to zeros. Compare every pair of extendible templates, including
+    equal starting positions. Distances equal to ``r`` count. With
+    ``r=0``, equality uses the exact binary values of the observations.
 
     Parameters
     ----------
@@ -85,7 +95,7 @@ def cross_sample_entropy(
     if len(idx_x) != 1 or len(idx_y) != 1:
         raise ValueError("cross_sample_entropy requires one row per series")
     return _core.knn.cross_sample_entropy(
-        int(idx_x[0]), int(idx_y[0]), _f64_2d(data), int(m), float(r), float(norm)
+        idx_x[0], idx_y[0], _f64_2d(data), m, float(r), float(norm)
     )
 
 
@@ -119,7 +129,7 @@ def differential_entropy_rate(
         Mean differential entropy rate ``H(X_t | X_{t-1}, ..., X_{t-lag})`` in nats.
     """
     return _core.knn.differential_entropy_rate(
-        list(idxs), _f64_2d(data), int(k), int(lag), float(p)
+        list(idxs), _f64_2d(data), k, lag, float(p)
     )
 
 
@@ -156,7 +166,7 @@ def mutual_information_rate(
         Mean mutual information rate between ``X`` and ``Y`` in nats.
     """
     return _core.knn.mutual_information_rate(
-        list(idxs_x), list(idxs_y), _f64_2d(data), int(k), int(lag), float(p)
+        list(idxs_x), list(idxs_y), _f64_2d(data), k, lag, float(p)
     )
 
 
@@ -189,9 +199,7 @@ def total_correlation_rate(
     avg : float
         Mean total correlation rate in nats across all embedded time steps.
     """
-    return _core.knn.total_correlation_rate(
-        list(idxs), _f64_2d(data), int(k), int(lag), float(p)
-    )
+    return _core.knn.total_correlation_rate(list(idxs), _f64_2d(data), k, lag, float(p))
 
 
 def dual_total_correlation_rate(
@@ -224,7 +232,7 @@ def dual_total_correlation_rate(
         Mean dual total correlation rate in nats across all embedded time steps.
     """
     return _core.knn.dual_total_correlation_rate(
-        list(idxs), _f64_2d(data), int(k), int(lag), float(p)
+        list(idxs), _f64_2d(data), k, lag, float(p)
     )
 
 
@@ -257,9 +265,7 @@ def s_information_rate(
     avg : float
         Mean S-information rate in nats across all embedded time steps.
     """
-    return _core.knn.s_information_rate(
-        list(idxs), _f64_2d(data), int(k), int(lag), float(p)
-    )
+    return _core.knn.s_information_rate(list(idxs), _f64_2d(data), k, lag, float(p))
 
 
 def o_information_rate(
@@ -291,9 +297,7 @@ def o_information_rate(
     avg : float
         Mean O-information rate in nats across all embedded time steps.
     """
-    return _core.knn.o_information_rate(
-        list(idxs), _f64_2d(data), int(k), int(lag), float(p)
-    )
+    return _core.knn.o_information_rate(list(idxs), _f64_2d(data), k, lag, float(p))
 
 
 def information_decay(
@@ -315,7 +319,8 @@ def information_decay(
     lags : list[int] | tuple[int, ...] | NDArray[np.integer] | None, default=None
         Non-negative integer lag steps to evaluate. Uses ``range(1, 16)`` when ``None``.
     k : int, default=5
-        Number of nearest neighbors for KSG mutual information.
+        Number of nearest neighbors for KSG mutual information. Every lag
+        must leave at least `k + 1` aligned observations.
     target_idxs : tuple[int, ...] | None, default=None
         Row indices of individual target nodes to evaluate. Uses all rows when ``None``.
     source_idxs : tuple[int, ...] | None, default=None
@@ -337,11 +342,11 @@ def information_decay(
     return _core.impact.knn_information_decay(
         _f64_2d(data),
         lag_list,
-        int(k),
+        k,
         list(target_idxs) if target_idxs is not None else None,
         list(source_idxs) if source_idxs is not None else None,
         mode,
-        int(algorithm),
+        algorithm,
         float(p),
     )
 
@@ -367,7 +372,8 @@ def information_impact(
     lags : list[int] | tuple[int, ...] | NDArray[np.integer] | None, default=None
         Non-negative integer lag steps to evaluate. Uses ``range(1, 16)`` when ``None``.
     k : int, default=5
-        Number of nearest neighbors for KSG mutual information.
+        Number of nearest neighbors for KSG mutual information. Every lag
+        must leave at least `k + 1` aligned observations.
     target_idxs : tuple[int, ...] | None, default=None
         Row indices of individual target nodes to evaluate. Uses all rows when ``None``.
     source_idxs : tuple[int, ...] | None, default=None
@@ -400,13 +406,13 @@ def information_impact(
     return _core.impact.knn_information_impact(
         _f64_2d(data),
         lag_list,
-        int(k),
+        k,
         list(target_idxs) if target_idxs is not None else None,
         list(source_idxs) if source_idxs is not None else None,
         mode,
         model,
         horizon,
-        int(algorithm),
+        algorithm,
         float(p),
     )
 
@@ -431,7 +437,8 @@ def asymptotic_information(
     lags : list[int] | tuple[int, ...] | NDArray[np.integer] | None, default=None
         Non-negative integer lag steps to evaluate. Uses ``range(1, 16)`` when ``None``.
     k : int, default=5
-        Number of nearest neighbors for KSG mutual information.
+        Number of nearest neighbors for KSG mutual information. Every lag
+        must leave at least `k + 1` aligned observations.
     target_idxs : tuple[int, ...] | None, default=None
         Row indices of individual target nodes to evaluate. Uses all rows when ``None``.
     source_idxs : tuple[int, ...] | None, default=None

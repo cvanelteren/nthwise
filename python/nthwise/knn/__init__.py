@@ -1,6 +1,9 @@
 """K-nearest-neighbor (KNN) information theory estimators for continuous data in nats.
 
-Re-exports Shannon, multivariate, decomposition, alpha-synergy, and temporal functions.
+Density and KSG estimates require positive finite joint neighbor radii.
+Coincident observations can violate this condition. A positive radius with
+tied neighbors uses strict counts in KSG-1 and inclusive projected counts
+in KSG-2. Empty groups contribute zero entropy and mutual information.
 """
 
 from .shannon import (

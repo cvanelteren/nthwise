@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Callable, Iterable
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from ..utils.utils import _representational_complexity
 from .shannon import mutual_information
 from .utils import _f64_2d
@@ -27,9 +28,39 @@ def unpack_atom(atom: Atom) -> set[int]:
         Set of all variable indices appearing across the sources in ``atom``.
     """
     varset: set[int] = set()
-    for s in {*atom}:
+    for s in atom:
         varset.update(set(s))
     return varset
+
+
+class _ExtendedSources(dict):
+    """Retain extra digits only for columns at risk of catastrophic cancellation."""
+
+    def __init__(self, values, columns, bits, extra):
+        super().__init__(values)
+        self._columns = columns
+        self._unit = 1 << bits
+        self._original = {k: v[0, columns].copy() for k, v in values.items()}
+        self._extended = {
+            k: [int.from_bytes(v, "little", signed=True) for v in row]
+            for k, row in extra.items()
+        }
+
+    def refine(self, score, left, right, joint):
+        def canonical(groups):
+            return tuple(tuple(sorted(set(g))) for g in groups)
+
+        a, b, pairs = map(canonical, (left, right, joint))
+        for i, t in enumerate(self._columns):
+            # A caller may have replaced or edited an entropy in the
+            # dictionary. Respect the supplied values for that column.
+            if any(self[k][0, t] != self._original[k][i] for k in a + b + pairs):
+                continue
+
+            def least(groups, i=i):
+                return min(self._extended[k][i] for k in groups)
+
+            score[0, t] = (least(a) + least(b) - least(pairs)) / self._unit
 
 
 def local_precompute_sources(
@@ -50,9 +81,22 @@ def local_precompute_sources(
     dict[tuple[int, ...], NDArray[np.floating]]
         Mapping from each nonempty sorted variable index tuple to its local
         differential entropy array of shape ``(1, n_samples)`` in nats.
+        For extreme observations the returned dictionary retains extra
+        digits of the affected scores. Pass it directly to the redundancy
+        helper to avoid losing those digits. A plain dictionary copy keeps
+        only the rounded arrays.
     """
     c_arg = _f64_2d(cov) if cov is not None else None
-    return _core.gaussian.local_precompute_sources(_f64_2d(data), c_arg)
+    array = _f64_2d(data)
+    values = _core.gaussian.local_precompute_sources(array, c_arg)
+    mask = np.zeros(array.shape[1], dtype=bool)
+    for h in values.values():
+        mask |= ~np.isfinite(h[0]) | (np.abs(h[0]) > 65536)
+    if not mask.any():
+        return values
+    columns = np.flatnonzero(mask)
+    bits, extra = _core.gaussian._extended_sources(array, columns.tolist(), c_arg)
+    return _ExtendedSources(values, columns, bits, extra)
 
 
 def hmin_differential_redundancy(
@@ -74,11 +118,9 @@ def hmin_differential_redundancy(
         Pointwise minimum differential entropy across sources in ``atom``,
         with shape ``(1, n_samples)`` in nats.
     """
-    N = sources[tuple(sorted(atom[0]))].shape[1]
-    h_min = np.repeat(np.inf, N)
-    for source in atom:
-        h_min = np.minimum(h_min, sources[tuple(sorted(source))])
-    return h_min
+    return np.minimum.reduce(
+        [sources[tuple(sorted(set(g)))] for g in atom], dtype=np.float64
+    )
 
 
 def mmi_differential_redundancy(
@@ -113,7 +155,7 @@ def mmi_differential_redundancy(
         Minimum mutual information redundancy in nats.
     """
     mn = np.inf
-    if single_target_flag is True:
+    if single_target_flag:
         atom_inputs = tuple(tuple(inputs[x] for x in a) for a in atom)
         for idxs_x in atom_inputs:
             mi = mutual_information(idxs_x=idxs_x, idxs_y=target, cov=cov)
@@ -169,22 +211,25 @@ def ipm_differential_redundancy(
     num_inputs = len(inputs)
     num_target = len(target)
     target_ = tuple(range(num_inputs, num_inputs + num_target))
-    if single_target_flag is True:
-        mn_inputs = hmin_differential_redundancy(atom=atom, sources=sources)
-        mn_target = sources[target_]
-        mn_joint = hmin_differential_redundancy(
-            tuple(x + target_ for x in atom), sources=sources
-        )
+    if single_target_flag:
+        left, right = atom, (target_,)
     else:
-        atom_inputs = atom[0]
-        atom_targets = tuple(tuple(target_[i] for i in x) for x in atom[1])
-        mn_inputs = hmin_differential_redundancy(atom=atom_inputs, sources=sources)
-        mn_target = hmin_differential_redundancy(atom=atom_targets, sources=sources)
-        mn_joint = np.repeat(np.inf, repeats=mn_inputs.shape[1])
-        for s1 in atom_inputs:
-            for s2 in atom_targets:
-                mn_joint = np.minimum(mn_joint, sources[tuple(sorted(s1 + s2))])
-    return mn_inputs + mn_target - mn_joint
+        left = atom[0]
+        right = tuple(tuple(target_[i] for i in g) for g in atom[1])
+    joint = tuple(tuple(a) + b for a in left for b in right)
+    x = hmin_differential_redundancy(left, sources)
+    y = hmin_differential_redundancy(right, sources)
+    z = hmin_differential_redundancy(joint, sources)
+    # TwoSum recovers the rounding error of the first difference. Take
+    # the difference first in case adding two large values would overflow.
+    with np.errstate(over="ignore", invalid="ignore"):
+        diff = x - z
+        hi = diff - x
+        lo = (x - (diff - hi)) - (z + hi)
+        score = (diff + y) + lo
+    if isinstance(sources, _ExtendedSources):
+        sources.refine(score, left, right, joint)
+    return score
 
 
 def partial_information_decomposition(
@@ -223,10 +268,6 @@ def partial_information_decomposition(
         pointwise array of shape ``(1, n_samples)`` in nats and ``avg`` maps
         each atom to its sample mean in nats.
     """
-    assert redundancy_function in {"ipm", "mmi"}
-    if redundancy_function == "ipm":
-        assert data is not None, "You must provide data for the ipm redundancy function."
-    assert len(inputs) in (2, 3, 4)
     d_arg = _f64_2d(data) if data is not None else None
     c_arg = _f64_2d(cov) if cov is not None else None
     return _core.gaussian.partial_information_decomposition(
@@ -269,11 +310,6 @@ def integrated_information_decomposition(
         product atom to a pointwise array of shape ``(1, n_samples)`` in nats
         and ``avg`` maps each product atom to its sample mean in nats.
     """
-    assert redundancy_function in {"ipm", "mmi"}
-    if redundancy_function == "ipm":
-        assert data is not None, "You must provide data for the ipm redundancy function."
-    assert len(inputs) in (2, 3, 4)
-    assert len(target) in (2, 3)
     d_arg = _f64_2d(data) if data is not None else None
     c_arg = _f64_2d(cov) if cov is not None else None
     return _core.gaussian.integrated_information_decomposition(
@@ -373,7 +409,7 @@ def representational_complexity(
 def idep_partial_information_decomposition(
     inputs: tuple[tuple[int, ...], tuple[int, ...]],
     target: tuple[int, ...],
-    cov: NDArray[np.floating] | None,
+    cov: NDArray[np.floating] | None = None,
     data: NDArray[np.floating] | None = None,
 ) -> dict[str, float]:
     """Compute bivariate Gaussian ``I_dep`` Partial Information Decomposition in nats from a ``(d, d)`` covariance matrix or ``(d, n_samples)`` data.
@@ -385,9 +421,10 @@ def idep_partial_information_decomposition(
         predictor may contain one or more variable indices.
     target : tuple[int, ...]
         Target variable index tuple.
-    cov : NDArray[np.floating] or None
-        Covariance matrix of shape ``(d, d)``, or ``None`` to estimate
-        population covariance from ``data``.
+    cov : NDArray[np.floating] or None, optional
+        Covariance matrix of shape ``(d, d)``. By default the model fits
+        the observations in ``data`` directly. This preserves differences
+        between channels that can disappear in a rounded covariance.
     data : NDArray[np.floating] or None, optional
         Data array of shape ``(d, n_samples)``. Required when ``cov`` is
         ``None``. Default is ``None``.
@@ -398,9 +435,8 @@ def idep_partial_information_decomposition(
         Dictionary with keys ``"unq0"``, ``"unq1"``, ``"red"``, and ``"syn"``
         giving unique, redundant, and synergistic information in nats.
     """
-    assert len(inputs) == 2, "I_dep currently only supports 2 predictors"
-    if cov is None:
-        assert data is not None, "You must provide something"
+    if len(inputs) != 2:
+        raise ValueError("I_dep requires exactly two predictors.")
     c_arg = _f64_2d(cov) if cov is not None else None
     d_arg = _f64_2d(data) if data is not None else None
     return _core.gaussian.idep_partial_information_decomposition(

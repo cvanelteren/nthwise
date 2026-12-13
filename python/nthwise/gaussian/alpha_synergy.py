@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from .utils import _f64_2d
 
 
@@ -49,7 +50,6 @@ def alpha_synergistic_entropy(
     avg : float
         Sample mean of ``ptw`` in nats.
     """
-    assert definition in {"min", "max", "avg"}
     c_arg = _f64_2d(cov) if cov is not None else None
     ns = None if num_samples == -1 else num_samples
     return _core.gaussian.alpha_synergistic_entropy(
@@ -101,7 +101,6 @@ def partial_entropy_spectra(
     avg : list[float]
         Sample mean partial entropy at each order ``1..n`` in nats.
     """
-    assert definition in {"min", "max", "avg"}
     c_arg = _f64_2d(cov) if cov is not None else None
     ns = None if num_samples == -1 else num_samples
     return _core.gaussian.partial_entropy_spectra(
@@ -153,7 +152,6 @@ def partial_kullback_leibler_spectra(
     avg : list[float]
         Sample mean partial KL divergence at each order ``1..n`` in nats.
     """
-    assert definition in {"min", "max", "avg"}
     ns = None if num_samples == -1 else num_samples
     return _core.gaussian.partial_kullback_leibler_spectra(
         _f64_2d(data),
@@ -204,7 +202,6 @@ def partial_total_correlation_spectra(
     avg : list[float]
         Sample mean partial total correlation at each order ``1..n`` in nats.
     """
-    assert definition in {"min", "max", "avg"}
     c_arg = _f64_2d(cov) if cov is not None else None
     ns = None if num_samples == -1 else num_samples
     return _core.gaussian.partial_total_correlation_spectra(
@@ -257,7 +254,6 @@ def partial_information_spectra(
         Sample mean partial information at each order ``1..len(inputs)`` in
         nats.
     """
-    assert definition in {"min", "max", "avg"}
     c_arg = _f64_2d(cov) if cov is not None else None
     ns = None if num_samples == -1 else num_samples
     return _core.gaussian.partial_information_spectra(

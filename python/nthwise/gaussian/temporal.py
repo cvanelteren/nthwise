@@ -9,8 +9,9 @@ channels. A singular estimated spectral matrix raises ``ValueError``.
 from __future__ import annotations
 
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from ..utils.utils import _integer_lags
 from .utils import _f64_2d
 
@@ -43,7 +44,7 @@ def construct_csd_tensor(
         sample spanning ``[-pi, pi)``.
     """
     return _core.gaussian.construct_csd_tensor(
-        list(idxs), _f64_2d(data), float(fs), int(nperseg)
+        list(idxs), _f64_2d(data), float(fs), nperseg
     )
 
 
@@ -77,7 +78,7 @@ def differential_entropy_rate(
         Integrated differential entropy rate in nats per sample.
     """
     return _core.gaussian.differential_entropy_rate(
-        list(idxs), _f64_2d(data), float(fs), int(nperseg)
+        list(idxs), _f64_2d(data), float(fs), nperseg
     )
 
 
@@ -115,7 +116,7 @@ def mutual_information_rate(
         per sample.
     """
     return _core.gaussian.mutual_information_rate(
-        list(idxs_x), list(idxs_y), _f64_2d(data), float(fs), int(nperseg)
+        list(idxs_x), list(idxs_y), _f64_2d(data), float(fs), nperseg
     )
 
 
@@ -149,7 +150,7 @@ def total_correlation_rate(
         Integrated total correlation rate in nats per sample.
     """
     return _core.gaussian.total_correlation_rate(
-        list(idxs), _f64_2d(data), float(fs), int(nperseg)
+        list(idxs), _f64_2d(data), float(fs), nperseg
     )
 
 
@@ -190,9 +191,7 @@ def k_wms_rate(
     avg : float
         Integrated ``k``-th order rate in nats per sample.
     """
-    return _core.gaussian.k_wms_rate(
-        list(idxs), int(k), _f64_2d(data), float(fs), int(nperseg)
-    )
+    return _core.gaussian.k_wms_rate(list(idxs), k, _f64_2d(data), float(fs), nperseg)
 
 
 def s_information_rate(
@@ -228,7 +227,7 @@ def s_information_rate(
         Integrated S-information rate in nats per sample.
     """
     return _core.gaussian.s_information_rate(
-        list(idxs), _f64_2d(data), float(fs), int(nperseg)
+        list(idxs), _f64_2d(data), float(fs), nperseg
     )
 
 
@@ -265,7 +264,7 @@ def dual_total_correlation_rate(
         Integrated dual total correlation rate in nats per sample.
     """
     return _core.gaussian.dual_total_correlation_rate(
-        list(idxs), _f64_2d(data), float(fs), int(nperseg)
+        list(idxs), _f64_2d(data), float(fs), nperseg
     )
 
 
@@ -302,7 +301,7 @@ def o_information_rate(
         Integrated O-information rate in nats per sample.
     """
     return _core.gaussian.o_information_rate(
-        list(idxs), _f64_2d(data), float(fs), int(nperseg)
+        list(idxs), _f64_2d(data), float(fs), nperseg
     )
 
 
@@ -321,7 +320,7 @@ def fftfreqs_hz(nperseg: int, fs: int) -> NDArray[np.floating]:
     NDArray[np.floating]
         1D array of FFT-shifted frequencies of shape ``(nperseg,)`` in Hz.
     """
-    return _core.gaussian.fftfreqs_hz(int(nperseg), float(fs))
+    return _core.gaussian.fftfreqs_hz(nperseg, float(fs))
 
 
 def information_decay(

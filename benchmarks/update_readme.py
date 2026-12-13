@@ -27,70 +27,12 @@ def section():
             raise ValueError(
                 f"Different {key} settings. Rerun both comparisons together."
             )
-    diff = max(r["max_diff"] for source in (dit, syntropy) for r in source["rows"])
-    dates = sorted({dit["date"], syntropy["date"]})
     cpu = dit["cpu"].removesuffix(" with Radeon Graphics")
-    rows = [
-        (
-            f"On an {cpu} with {dit['rayon_threads']} Rayon threads, the median speedup "
-            f"for nthwise {dit['nthwise']} was {summary(dit)} {dit['baseline_version']} "
-            f"and {summary(syntropy)}. Each ratio compares median times over "
-            f"{dit['rounds']} rounds after warmup. The largest absolute difference "
-            f"was {diff:.2e}."
-        ),
-        "",
-        '<p align="center">',
-        (
-            '  <img src="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_cpu.png" '
-            'alt="Median CPU times for nthwise versus dit and syntropy on log scales. '
-            'Every task falls below the equal-time line. The table below gives all timings." width="100%" />'
-        ),
-        "</p>",
-        "",
-        (
-            "Each square compares the same task in both libraries. Below the equal-time line, "
-            "nthwise took less time. The lighter lines mark 10× and 100× speedups. "
-            "The dotted line and Pearson’s *r* describe the linear fit and correlation "
-            "of the log runtimes. Some tasks have nearly identical timings and overlap."
-        ),
-        "",
-        "<details>",
-        f"<summary>CPU timings and numerical differences from {' to '.join(dates)} (UTC)</summary>",
-        "",
-    ]
-    for data, filename in ((dit, "results_dit.json"), (syntropy, "results.json")):
-        baseline = data["baseline"]
-        version = data["baseline_version"]
-        if len(version) == 40:
-            version = version[:7]
-        rows.extend(
-            [
-                f"Compared with [{baseline} {version}](benchmarks/{filename})",
-                "",
-                f"| Task | nthwise (ms) | {baseline} (ms) | Speedup | Max. absolute difference |",
-                "|---|---:|---:|---:|---:|",
-            ]
-        )
-        for row in sorted(data["rows"], key=lambda r: r["speedup"], reverse=True):
-            name = row["name"].replace("->", " → ").replace(" x ", " × ")
-            diff = f"{row['max_diff']:.2e}" if row["max_diff"] else "0"
-            rows.append(
-                f"| {name} | {row['rust_ms']:.4f} | {row['python_ms']:.4f} | "
-                f"{row['speedup']:.2f}× | {diff} |"
-            )
-        rows.append("")
-    rows.extend(
-        [
-            "Standalone tasks without a reference implementation in this suite",
-            "",
-            "| Task | nthwise (ms) |",
-            "|---|---:|",
-        ]
+    return (
+        f"On an {cpu} with {dit['rayon_threads']} threads, nthwise achieved a median "
+        f"speedup of {summary(dit)} and {summary(syntropy)}. "
+        f"Each bar compares median times over {dit['rounds']} rounds on identical inputs."
     )
-    for row in syntropy["standalone"]:
-        rows.append(f"| {row['name'].replace(' x ', ' × ')} | {row['rust_ms']:.2f} |")
-    rows.extend(["", "</details>"])
-    return "\n".join(rows)
 
 
 def main():

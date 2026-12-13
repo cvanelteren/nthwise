@@ -7,7 +7,6 @@ import statistics
 from pathlib import Path
 from xml.etree import ElementTree
 
-import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,17 +56,19 @@ def test_cpu_measurements(directory):
                 assert statistics.median(sample) == pytest.approx(row[median_key])
 
 
-def test_readme_figure_uses_paired_log_runtimes():
+def test_readme_figure_matches_default_website_view():
     chart = ElementTree.parse(ROOT / "assets/benchmarks_cpu.svg")
-    # Math text can be split into one SVG tspan per character.
-    labels = "".join("".join(chart.getroot().itertext()).split())
-    for filename in ("results_dit.json", "results.json"):
-        rows = json.loads((BENCH / filename).read_text())["rows"]
-        ref = np.array([row["python_ms"] for row in rows])
-        nth = np.array([row["rust_ms"] for row in rows])
-        r = np.corrcoef(np.log(ref), np.log(nth))[0, 1]
-        assert f"r={r:.2f}—{len(rows)}tasks" in labels
-        assert f"{np.median(ref / nth):.1f}×medianspeedup" in labels
+    labels = [
+        "".join(el.itertext()) for el in chart.iter("{http://www.w3.org/2000/svg}text")
+    ]
+    rows = json.loads((BENCH / "results_dit.json").read_text())["rows"]
+    assert f"Speedup vs dit ({len(rows)})" in labels
+    ordered = sorted(rows, key=lambda row: row["speedup"], reverse=True)
+    for row in ordered:
+        value = row["speedup"]
+        ratio = f"{value:.2f}×" if value < 2 else f"{value:.1f}×"
+        assert ratio in labels
+        assert f"({row['rust_ms']:.3g} ms)" in labels
 
 
 def test_revision_timings():

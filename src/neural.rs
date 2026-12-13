@@ -1,20 +1,19 @@
+use crate::core_math::CompensatedSum;
 use crate::core_math::{
-    binom, combinations, powerset_nonempty, quantile_discretize, LN_TWO_PI, LOG_2,
+    LN_TWO_PI, powerset_nonempty, quantile_discretize, row_center, tse_subsets,
 };
 use crate::discrete::{self, IDepResult};
-use crate::gaussian::{
-    hmin_differential_redundancy, ipm_differential_redundancy_phiid,
-    ipm_differential_redundancy_pid, ContinuousPhiIdOutput, ContinuousPidOutput,
-};
+use crate::gaussian::{ContinuousPhiIdOutput, ContinuousPidOutput};
 use crate::lattices::{
-    build_product_lattice, build_single_lattice, mobius_inversion_scalar, mobius_inversion_vec,
-    Atom,
+    Atom, HminSource, build_product_lattice, build_single_lattice, hmin_atoms, ipm_atoms,
+    mobius_inversion_scalar,
 };
+use crate::spectra::{Scores, Spectrum};
 use ndarray::{Array1, Array2, ArrayView2};
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 const NUM_WARP_KNOTS: usize = 4;
 
@@ -685,6 +684,8 @@ pub struct NormalizingFlow {
     pub x_std: Vec<f64>,
     pub c_mean: Vec<f64>,
     pub c_std: Vec<f64>,
+    x_correction: Vec<f64>,
+    c_correction: Vec<f64>,
     warps: Vec<MonotonicWarp>,
     mades: Vec<MadeLayer>,
 }
@@ -705,27 +706,63 @@ impl NormalizingFlow {
             x_std: vec![1.0; dim],
             c_mean: vec![0.0; dim_context],
             c_std: vec![1.0; dim_context],
+            x_correction: vec![0.0; dim],
+            c_correction: vec![0.0; dim_context],
             warps,
             mades,
         }
     }
 
     fn fit_normalizers(&mut self, data: &ArrayView2<f64>, context: Option<&ArrayView2<f64>>) {
-        let n = data.nrows();
-        let nf = n as f64;
+        // Keep the low part of each mean (TwoSum) for subtraction from
+        // new observations. Scale residuals before squaring to avoid
+        // overflow or underflow from the choice of measurement units.
+        fn fit(col: ndarray::ArrayView1<f64>, fallback: f64) -> (f64, f64, f64) {
+            let peak = col.iter().map(|v| v.abs()).fold(0.0, f64::max);
+            if peak.is_finite() && peak > 0.0 && !(1e-250..=1e250).contains(&peak) {
+                // Scale before subtracting the first sample. Two finite
+                // observations of opposite signs can differ by more
+                // than f64::MAX while their standard deviation is finite.
+                let unit = crate::core_math::binary_unit(peak);
+                let scaled = col.mapv(|v| v / unit);
+                let (mu, correction, std) = fit(scaled.view(), 0.0);
+                return (
+                    mu * unit,
+                    correction * unit,
+                    if std > 0.0 { std * unit } else { fallback },
+                );
+            }
+            let (mean, correction) = row_center(col);
+            let residual = |&v: &f64| (v - mean) - correction;
+            let scale = col.iter().map(|v| residual(v).abs()).fold(0.0, f64::max);
+            let std = if scale > 0.0 {
+                let ss = col
+                    .iter()
+                    .map(|v| (residual(v) / scale).powi(2))
+                    .sum::<f64>();
+                scale * (ss / col.len() as f64).sqrt()
+            } else {
+                fallback
+            };
+            (mean, correction, std)
+        }
+
         for j in 0..self.dim {
-            let mean = (0..n).map(|i| data[[i, j]]).sum::<f64>() / nf;
-            let var = (0..n).map(|i| (data[[i, j]] - mean).powi(2)).sum::<f64>() / nf;
-            self.x_mean[j] = mean;
-            self.x_std[j] = if var > 0.0 { var.sqrt() } else { 1e-6 };
+            (self.x_mean[j], self.x_correction[j], self.x_std[j]) = fit(data.column(j), 1e-6);
         }
         if let Some(c) = context {
             for j in 0..self.dim_context {
-                let mean = (0..n).map(|i| c[[i, j]]).sum::<f64>() / nf;
-                let var = (0..n).map(|i| (c[[i, j]] - mean).powi(2)).sum::<f64>() / nf;
-                self.c_mean[j] = mean;
-                self.c_std[j] = if var > 0.0 { var.sqrt() } else { 1.0 };
+                (self.c_mean[j], self.c_correction[j], self.c_std[j]) = fit(c.column(j), 1.0);
             }
+        }
+    }
+
+    fn normalize_value(x: f64, mean: f64, correction: f64, std: f64) -> f64 {
+        let diff = x - mean;
+        if diff.is_infinite() {
+            ((0.5 * x - 0.5 * mean) - 0.5 * correction) / (0.5 * std)
+        } else {
+            (diff - correction) / std
         }
     }
 
@@ -735,7 +772,12 @@ impl NormalizingFlow {
         let mut out = vec![0.0; n * d];
         for i in 0..n {
             for j in 0..d {
-                out[i * d + j] = (data[[i, j]] - self.x_mean[j]) / self.x_std[j];
+                out[i * d + j] = Self::normalize_value(
+                    data[[i, j]],
+                    self.x_mean[j],
+                    self.x_correction[j],
+                    self.x_std[j],
+                );
             }
         }
         out
@@ -747,7 +789,12 @@ impl NormalizingFlow {
         let mut out = vec![0.0; n * dc];
         for i in 0..n {
             for j in 0..dc {
-                out[i * dc + j] = (context[[i, j]] - self.c_mean[j]) / self.c_std[j];
+                out[i * dc + j] = Self::normalize_value(
+                    context[[i, j]],
+                    self.c_mean[j],
+                    self.c_correction[j],
+                    self.c_std[j],
+                );
             }
         }
         out
@@ -765,11 +812,9 @@ impl NormalizingFlow {
         let mut made_caches: Vec<MadeCache> = Vec::with_capacity(n_layers);
         let mut total_logdet = vec![0.0; n];
 
-        let norm_logdet: f64 = -self.x_std.iter().map(|s| s.ln()).sum::<f64>();
-        for v in &mut total_logdet {
-            *v = norm_logdet;
-        }
-
+        // The fixed standardization Jacobian has no trainable
+        // derivative. Include it in log_prob, but omit it here so the
+        // stopping criterion does not depend on physical units.
         let mut cur = x_norm.to_vec();
         for l in 0..n_layers {
             warp_inputs.push(cur.clone());
@@ -975,41 +1020,66 @@ impl NormalizingFlow {
         data: &ArrayView2<f64>,
         context: Option<&ArrayView2<f64>>,
     ) -> Array1<f64> {
+        Array1::from_iter(
+            self.surprisal_parts(data, context)
+                .into_iter()
+                .map(|x| -x.total()),
+        )
+    }
+
+    fn surprisal_parts(&self, data: &ArrayView2<f64>, context: Option<&ArrayView2<f64>>) -> Scores {
         let n = data.nrows();
-        let d = self.dim;
         let x_norm = self.normalize_x(data);
         let c_norm = context.map(|c| self.normalize_c(c));
+        self.standardized_scores(x_norm, c_norm, n)
+    }
 
-        let norm_logdet: f64 = -self.x_std.iter().map(|s| s.ln()).sum::<f64>();
-        let mut total_logdet = vec![norm_logdet; n];
+    // The returned densities include the Jacobian of the original units
+    // even when a caller already has samples in standardized coordinates.
+    fn standardized_scores(&self, x_norm: Vec<f64>, c_norm: Option<Vec<f64>>, n: usize) -> Scores {
+        let d = self.dim;
+        let mut normalizer = CompensatedSum::from(0.5 * (d as f64) * LN_TWO_PI);
+        for std in &self.x_std {
+            normalizer += std.ln();
+        }
+        let mut out = vec![normalizer; n];
         let mut cur = x_norm;
         for l in 0..self.warps.len() {
             let (after_warp, ld_w) = self.warps[l].forward(&cur, n);
-            for i in 0..n {
-                total_logdet[i] += ld_w[i];
-            }
             let (after_made, ld_m, _) = self.mades[l].forward(&after_warp, c_norm.as_deref(), n);
             for i in 0..n {
-                total_logdet[i] += ld_m[i];
+                out[i] += -ld_w[i];
+                out[i] += -ld_m[i];
             }
             cur = after_made;
         }
-
-        let const_base = -0.5 * (d as f64) * LN_TWO_PI;
-        let mut out = Array1::<f64>::zeros(n);
         for i in 0..n {
-            let mut sq = 0.0;
             for j in 0..d {
                 let z = cur[i * d + j];
-                sq += z * z;
+                out[i] += (0.5 * z) * z;
             }
-            out[i] = const_base - 0.5 * sq + total_logdet[i];
         }
         out
     }
 
     /// Draw `n_samples` exact samples from the flow (optionally conditioned on `context` of shape `n_samples x dim_context`).
     pub fn sample(
+        &self,
+        n_samples: usize,
+        context: Option<&ArrayView2<f64>>,
+        seed: u64,
+    ) -> Array2<f64> {
+        let mut out = self.standardized_samples(n_samples, context, seed);
+        for ((_, j), x) in out.indexed_iter_mut() {
+            *x = (*x * self.x_std[j] + self.x_correction[j]) + self.x_mean[j];
+        }
+        out
+    }
+
+    // Internal rankings, refits and density ratios can use standardized
+    // draws directly. Adding a large location and subtracting it later
+    // can quantize a smooth distribution into a handful of distinct rows.
+    fn standardized_samples(
         &self,
         n_samples: usize,
         context: Option<&ArrayView2<f64>>,
@@ -1025,13 +1095,7 @@ impl NormalizingFlow {
             cur = self.warps[l].inverse(&before_made, n_samples);
         }
 
-        let mut out = Array2::<f64>::zeros((n_samples, d));
-        for i in 0..n_samples {
-            for j in 0..d {
-                out[[i, j]] = cur[i * d + j] * self.x_std[j] + self.x_mean[j];
-            }
-        }
-        out
+        Array2::from_shape_vec((n_samples, d), cur).expect("flow inverse preserves shape")
     }
 
     /// Evaluate pointwise negative log-probability `-log p(x | context)` and its mean.
@@ -1040,10 +1104,7 @@ impl NormalizingFlow {
         data: &ArrayView2<f64>,
         context: Option<&ArrayView2<f64>>,
     ) -> (Array1<f64>, f64) {
-        let lp = self.log_prob(data, context);
-        let ptw = lp.mapv(|v| -v);
-        let avg = ptw.iter().sum::<f64>() / (ptw.len().max(1) as f64);
-        (ptw, avg)
+        score_summary(self.surprisal_parts(data, context))
     }
 }
 
@@ -1073,6 +1134,35 @@ fn resolve_cols(idxs: Option<&[usize]>, d: usize) -> Vec<usize> {
 // Shannon Measures (samples x features format, nats)
 // =========================================================================
 
+// Subtract densities at the same observation before averaging. A single
+// unlikely test row can otherwise erase every other row's information.
+fn score_summary(scores: Scores) -> (Array1<f64>, f64) {
+    let ptw = Array1::from_iter(scores.into_iter().map(CompensatedSum::total));
+    let avg = crate::core_math::compensated_sum(ptw.iter().copied()) / ptw.len().max(1) as f64;
+    (ptw, avg)
+}
+
+fn score_difference(mut a: Scores, b: Scores) -> (Array1<f64>, f64) {
+    for (x, y) in a.iter_mut().zip(b) {
+        *x += -y;
+    }
+    score_summary(a)
+}
+
+pub(crate) fn entropy_parts(
+    idxs: &[usize],
+    data: &ArrayView2<f64>,
+    eval: &ArrayView2<f64>,
+    flow_cfg: &FlowConfig,
+    train_cfg: &TrainConfig,
+) -> (Scores, NormalizingFlow) {
+    let mut flow = NormalizingFlow::new(idxs.len(), 0, flow_cfg);
+    let train_sub = subcols(data, idxs);
+    flow.train(&train_sub.view(), None, train_cfg);
+    let eval_sub = subcols(eval, idxs);
+    (flow.surprisal_parts(&eval_sub.view(), None), flow)
+}
+
 pub fn differential_entropy(
     idxs: &[usize],
     data: &ArrayView2<f64>,
@@ -1080,13 +1170,28 @@ pub fn differential_entropy(
     flow_cfg: &FlowConfig,
     train_cfg: &TrainConfig,
 ) -> (Array1<f64>, f64, NormalizingFlow) {
-    let mut flow = NormalizingFlow::new(idxs.len(), 0, flow_cfg);
-    let train_sub = subcols(data, idxs);
-    flow.train(&train_sub.view(), None, train_cfg);
-    let eval_src = data_test.unwrap_or(data);
-    let eval_sub = subcols(eval_src, idxs);
-    let (ptw, avg) = flow.evaluate(&eval_sub.view(), None);
+    let (parts, flow) = entropy_parts(idxs, data, data_test.unwrap_or(data), flow_cfg, train_cfg);
+    let (ptw, avg) = score_summary(parts);
     (ptw, avg, flow)
+}
+
+fn conditional_parts(
+    idxs_x: &[usize],
+    idxs_y: &[usize],
+    data: &ArrayView2<f64>,
+    data_test: Option<&ArrayView2<f64>>,
+    flow_cfg: &FlowConfig,
+    train_cfg: &TrainConfig,
+) -> (Scores, NormalizingFlow) {
+    let mut flow = NormalizingFlow::new(idxs_x.len(), idxs_y.len(), flow_cfg);
+    let train_x = subcols(data, idxs_x);
+    let train_y = subcols(data, idxs_y);
+    flow.train(&train_x.view(), Some(&train_y.view()), train_cfg);
+    let eval_src = data_test.unwrap_or(data);
+    let eval_x = subcols(eval_src, idxs_x);
+    let eval_y = subcols(eval_src, idxs_y);
+    let parts = flow.surprisal_parts(&eval_x.view(), Some(&eval_y.view()));
+    (parts, flow)
 }
 
 pub fn conditional_entropy(
@@ -1097,14 +1202,8 @@ pub fn conditional_entropy(
     flow_cfg: &FlowConfig,
     train_cfg: &TrainConfig,
 ) -> (Array1<f64>, f64, NormalizingFlow) {
-    let mut flow = NormalizingFlow::new(idxs_x.len(), idxs_y.len(), flow_cfg);
-    let train_x = subcols(data, idxs_x);
-    let train_y = subcols(data, idxs_y);
-    flow.train(&train_x.view(), Some(&train_y.view()), train_cfg);
-    let eval_src = data_test.unwrap_or(data);
-    let eval_x = subcols(eval_src, idxs_x);
-    let eval_y = subcols(eval_src, idxs_y);
-    let (ptw, avg) = flow.evaluate(&eval_x.view(), Some(&eval_y.view()));
+    let (parts, flow) = conditional_parts(idxs_x, idxs_y, data, data_test, flow_cfg, train_cfg);
+    let (ptw, avg) = score_summary(parts);
     (ptw, avg, flow)
 }
 
@@ -1116,10 +1215,9 @@ pub fn mutual_information(
     flow_cfg: &FlowConfig,
     train_cfg: &TrainConfig,
 ) -> (Array1<f64>, f64) {
-    let (ptw_x, avg_x, _) = differential_entropy(idxs_x, data, data_test, flow_cfg, train_cfg);
-    let (ptw_cond, avg_cond, _) =
-        conditional_entropy(idxs_x, idxs_y, data, data_test, flow_cfg, train_cfg);
-    (ptw_x - ptw_cond, avg_x - avg_cond)
+    let h = entropy_parts(idxs_x, data, data_test.unwrap_or(data), flow_cfg, train_cfg).0;
+    let cond = conditional_parts(idxs_x, idxs_y, data, data_test, flow_cfg, train_cfg).0;
+    score_difference(h, cond)
 }
 
 pub fn conditional_mutual_information(
@@ -1131,14 +1229,10 @@ pub fn conditional_mutual_information(
     flow_cfg: &FlowConfig,
     train_cfg: &TrainConfig,
 ) -> (Array1<f64>, f64) {
-    let (ptw_xz, avg_xz, _) =
-        conditional_entropy(idxs_x, idxs_z, data, data_test, flow_cfg, train_cfg);
-    let mut yz = Vec::with_capacity(idxs_y.len() + idxs_z.len());
-    yz.extend_from_slice(idxs_y);
-    yz.extend_from_slice(idxs_z);
-    let (ptw_xyz, avg_xyz, _) =
-        conditional_entropy(idxs_x, &yz, data, data_test, flow_cfg, train_cfg);
-    (ptw_xz - ptw_xyz, avg_xz - avg_xyz)
+    let xz = conditional_parts(idxs_x, idxs_z, data, data_test, flow_cfg, train_cfg).0;
+    let yz = [idxs_y, idxs_z].concat();
+    let xyz = conditional_parts(idxs_x, &yz, data, data_test, flow_cfg, train_cfg).0;
+    score_difference(xz, xyz)
 }
 
 pub fn kullback_leibler_divergence(
@@ -1153,15 +1247,70 @@ pub fn kullback_leibler_divergence(
     if flow_posterior.dim_context != 0 || flow_prior.dim_context != 0 || n_samples == 0 {
         return Err("KL sampling needs unconditional flows and a positive sample count".into());
     }
-    let samples = flow_posterior.sample(n_samples, None, seed);
-    let (ptw_p, avg_p) = flow_posterior.evaluate(&samples.view(), None);
-    let (ptw_q, avg_q) = flow_prior.evaluate(&samples.view(), None);
-    Ok((ptw_q - ptw_p, avg_q - avg_p))
+    let samples = flow_posterior.standardized_samples(n_samples, None, seed);
+    let mut other = samples.clone();
+    for (j, mut col) in other.columns_mut().into_iter().enumerate() {
+        let mut offset = CompensatedSum::from(flow_posterior.x_mean[j]);
+        offset += -flow_prior.x_mean[j];
+        offset += flow_posterior.x_correction[j];
+        offset += -flow_prior.x_correction[j];
+        let shift = offset.total() / flow_prior.x_std[j];
+        let scale = flow_posterior.x_std[j] / flow_prior.x_std[j];
+        col.mapv_inplace(|z| scale.mul_add(z, shift));
+    }
+    let p =
+        flow_posterior.standardized_scores(samples.into_raw_vec_and_offset().0, None, n_samples);
+    let q = flow_prior.standardized_scores(other.into_raw_vec_and_offset().0, None, n_samples);
+    Ok(score_difference(q, p))
 }
 
 // =========================================================================
 // Multivariate MI (Full Matrix)
 // =========================================================================
+
+/// Sum the selected marginal scores and subtract the joint score in
+/// one compensated pass. A held-out score can dwarf its neighbors.
+fn marginal_contrast<'a>(marg: impl IntoIterator<Item = &'a Scores>, mut joint: Scores) -> Scores {
+    for h in &mut joint {
+        *h = -*h;
+    }
+    for scores in marg {
+        for (total, &v) in joint.iter_mut().zip(scores) {
+            *total += v;
+        }
+    }
+    joint
+}
+
+// One total correlation for each leave-one-out set. Keep both parts
+// through the final subtraction in DTC, O-information and S-information.
+fn add_exclusion(sum: &mut Scores, marg: &[Scores], omit: usize, h: Scores) {
+    let others = marg
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != omit)
+        .map(|(_, v)| v);
+    for (s, x) in sum.iter_mut().zip(marginal_contrast(others, h)) {
+        *s += x;
+    }
+}
+
+fn delta_contrast(
+    tc: &[CompensatedSum],
+    exclusions: &[CompensatedSum],
+    coeff: f64,
+) -> (Array1<f64>, f64) {
+    score_summary(
+        tc.iter()
+            .zip(exclusions)
+            .map(|(&v, &s)| {
+                let mut x = v.times(CompensatedSum::from(coeff));
+                x += -s;
+                x
+            })
+            .collect(),
+    )
+}
 
 pub fn total_correlation(
     idxs: &[usize],
@@ -1171,17 +1320,28 @@ pub fn total_correlation(
     train_cfg: &TrainConfig,
 ) -> (Array1<f64>, f64) {
     let eval_n = data_test.unwrap_or(data).nrows();
-    if idxs.len() <= 1 {
+    if idxs.len() <= 1 || flow_cfg.num_layers == 0 {
         return (Array1::<f64>::zeros(eval_n), 0.0);
     }
-    let (h_joint, _, _) = differential_entropy(idxs, data, data_test, flow_cfg, train_cfg);
-    let mut tc = -h_joint;
-    for &i in idxs {
-        let (hi, _, _) = differential_entropy(&[i], data, data_test, flow_cfg, train_cfg);
-        tc += &hi;
-    }
-    let avg = tc.iter().sum::<f64>() / (tc.len() as f64);
+    let (tc, avg, _) = tc_with_joint_flow(idxs, data, data_test, flow_cfg, train_cfg);
     (tc, avg)
+}
+
+fn tc_with_joint_flow(
+    idxs: &[usize],
+    data: &ArrayView2<f64>,
+    data_test: Option<&ArrayView2<f64>>,
+    flow_cfg: &FlowConfig,
+    train_cfg: &TrainConfig,
+) -> (Array1<f64>, f64, NormalizingFlow) {
+    let eval = data_test.unwrap_or(data);
+    let (h_joint, flow) = entropy_parts(idxs, data, eval, flow_cfg, train_cfg);
+    let marg: Vec<_> = idxs
+        .iter()
+        .map(|&i| entropy_parts(&[i], data, eval, flow_cfg, train_cfg).0)
+        .collect();
+    let (tc, avg) = score_summary(marginal_contrast(&marg, h_joint));
+    (tc, avg, flow)
 }
 
 pub struct HigherOrderResult {
@@ -1204,45 +1364,43 @@ pub fn higher_order_information(
 ) -> HigherOrderResult {
     let n = idxs.len();
     let eval_n = data_test.unwrap_or(data).nrows();
-    let (h, _, _) = differential_entropy(idxs, data, data_test, flow_cfg, train_cfg);
-
-    let mut marg: Vec<Array1<f64>> = Vec::with_capacity(n);
-    let mut resid: Vec<Array1<f64>> = Vec::with_capacity(n);
-    for pos in 0..n {
-        let (hi, _, _) = differential_entropy(&[idxs[pos]], data, data_test, flow_cfg, train_cfg);
-        marg.push(hi);
-        let rem: Vec<usize> = (0..n).filter(|&j| j != pos).map(|j| idxs[j]).collect();
-        let (hr, _, _) = differential_entropy(&rem, data, data_test, flow_cfg, train_cfg);
-        resid.push(hr);
+    // With no flow layers the fitted joint is exactly a product of
+    // univariate normals. For two inputs TC = DTC and O = 0 identically.
+    if flow_cfg.num_layers == 0 || n <= 2 {
+        let (tc, avg) = total_correlation(idxs, data, data_test, flow_cfg, train_cfg);
+        return HigherOrderResult {
+            tc_avg: avg,
+            dtc_avg: avg,
+            sinfo_avg: 2.0 * avg,
+            oinfo_avg: 0.0,
+            dtc_ptw: tc.clone(),
+            sinfo_ptw: &tc * 2.0,
+            tc_ptw: tc,
+            oinfo_ptw: Array1::zeros(eval_n),
+        };
     }
-
-    let mut sum_marg = Array1::<f64>::zeros(eval_n);
-    for hi in &marg {
-        sum_marg += hi;
+    let eval = data_test.unwrap_or(data);
+    let h = |ids: &[usize]| entropy_parts(ids, data, eval, flow_cfg, train_cfg).0;
+    let marg: Vec<_> = idxs.iter().map(|&i| h(&[i])).collect();
+    let tc = marginal_contrast(&marg, h(idxs));
+    let mut resid = vec![CompensatedSum::default(); eval_n];
+    for i in 0..n {
+        let rem: Vec<_> = (0..n).filter(|&j| j != i).map(|j| idxs[j]).collect();
+        add_exclusion(&mut resid, &marg, i, h(&rem));
     }
-    let tc = &sum_marg - &h;
-
-    let mut resid_tcs = Array1::<f64>::zeros(eval_n);
-    for pos in 0..n {
-        let tc_r = &sum_marg - &marg[pos] - &resid[pos];
-        resid_tcs += &tc_r;
-    }
-
-    let nf = n as f64;
-    let oinfo = &tc * (2.0 - nf) + &resid_tcs;
-    let dtc = &tc * (nf - 1.0) - &resid_tcs;
-    let sinfo = &tc * nf - &resid_tcs;
-
-    let inv = 1.0 / (eval_n as f64);
+    let (dtc_ptw, dtc_avg) = delta_contrast(&tc, &resid, n as f64 - 1.0);
+    let (sinfo_ptw, sinfo_avg) = delta_contrast(&tc, &resid, n as f64);
+    let (minus_o, minus_o_avg) = delta_contrast(&tc, &resid, n as f64 - 2.0);
+    let (tc_ptw, tc_avg) = score_summary(tc);
     HigherOrderResult {
-        tc_avg: tc.iter().sum::<f64>() * inv,
-        tc_ptw: tc,
-        dtc_avg: dtc.iter().sum::<f64>() * inv,
-        dtc_ptw: dtc,
-        sinfo_avg: sinfo.iter().sum::<f64>() * inv,
-        sinfo_ptw: sinfo,
-        oinfo_avg: oinfo.iter().sum::<f64>() * inv,
-        oinfo_ptw: oinfo,
+        tc_ptw,
+        tc_avg,
+        dtc_ptw,
+        dtc_avg,
+        sinfo_ptw,
+        sinfo_avg,
+        oinfo_ptw: -minus_o,
+        oinfo_avg: -minus_o_avg,
     }
 }
 
@@ -1299,15 +1457,21 @@ pub fn co_information(
     flow_cfg: &FlowConfig,
     train_cfg: &TrainConfig,
 ) -> (Array1<f64>, f64) {
-    let eval_n = data_test.unwrap_or(data).nrows();
-    let mut co = Array1::<f64>::zeros(eval_n);
-    for s in powerset_nonempty(idxs) {
-        let sign = if s.len() % 2 == 1 { -1.0 } else { 1.0 };
-        let (hs, _, _) = differential_entropy(&s, data, data_test, flow_cfg, train_cfg);
-        co -= &(hs * sign);
+    let eval = data_test.unwrap_or(data);
+    if flow_cfg.num_layers == 0 && idxs.len() >= 2 {
+        return (Array1::zeros(eval.nrows()), 0.0);
     }
-    let avg = co.iter().sum::<f64>() / (eval_n as f64);
-    (co, avg)
+    if idxs.len() == 2 {
+        return total_correlation(idxs, data, data_test, flow_cfg, train_cfg);
+    }
+    let mut co = vec![CompensatedSum::default(); eval.nrows()];
+    for s in powerset_nonempty(idxs) {
+        let hs = entropy_parts(&s, data, eval, flow_cfg, train_cfg).0;
+        for (v, h) in co.iter_mut().zip(hs) {
+            *v += if s.len() % 2 == 1 { h } else { -h };
+        }
+    }
+    score_summary(co)
 }
 
 /// NEW: TSE Complexity for Neural estimator (caches 1D marginal entropies!).
@@ -1321,45 +1485,27 @@ pub fn tse_complexity(
     seed: u64,
 ) -> f64 {
     let n = idxs.len();
-    let h_marg: FxHashMap<usize, f64> = idxs
-        .iter()
-        .map(|&i| (i, differential_entropy(&[i], data, data_test, flow_cfg, train_cfg).1))
-        .collect();
-    let h_whole = differential_entropy(idxs, data, data_test, flow_cfg, train_cfg).1;
-    let tc_whole: f64 = idxs.iter().map(|i| h_marg[i]).sum::<f64>() - h_whole;
-
+    if flow_cfg.num_layers == 0 {
+        return 0.0;
+    }
+    let eval = data_test.unwrap_or(data);
+    let h = |ids: &[usize]| entropy_parts(ids, data, eval, flow_cfg, train_cfg).0;
+    let marg: FxHashMap<_, _> = idxs.iter().map(|&i| (i, h(&[i]))).collect();
+    let tc = |ids: &[usize]| {
+        let local = marginal_contrast(ids.iter().map(|i| &marg[i]), h(ids));
+        score_summary(local).1
+    };
+    let whole = tc(idxs);
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let mut sum_diff = 0.0;
-    for k in 1..n {
-        let null_tc = (k as f64 / n as f64) * tc_whole;
-        let b = binom(n, k);
-        let subsets: Vec<Vec<usize>> = if b > (num_samples as u128) {
-            let mut seen: FxHashSet<Vec<usize>> = FxHashSet::default();
-            for _ in 0..num_samples {
-                let mut pool = idxs.to_vec();
-                pool.shuffle(&mut rng);
-                let mut sub = pool[..k].to_vec();
-                sub.sort_unstable();
-                seen.insert(sub);
-            }
-            seen.into_iter().collect()
-        } else {
-            combinations(idxs, k)
-        };
-        let exp_tc: f64 = if k == 1 {
+    crate::core_math::compensated_sum((1..n).map(|k| {
+        let subsets = tse_subsets(idxs, k, num_samples, &mut rng);
+        let expected = if k == 1 {
             0.0
         } else {
-            let mut s = 0.0;
-            for sub in &subsets {
-                let h_sub = differential_entropy(sub, data, data_test, flow_cfg, train_cfg).1;
-                let tc_sub = sub.iter().map(|i| h_marg[i]).sum::<f64>() - h_sub;
-                s += tc_sub;
-            }
-            s / (subsets.len() as f64)
+            crate::core_math::compensated_sum(subsets.iter().map(|s| tc(s))) / subsets.len() as f64
         };
-        sum_diff += null_tc - exp_tc;
-    }
-    sum_diff
+        (k as f64 / n as f64) * whole - expected
+    }))
 }
 
 /// NEW: Connected Information for Neural estimator.
@@ -1376,6 +1522,7 @@ pub fn connected_information(
     n_bins: Option<usize>,
     seed: u64,
 ) -> Result<Vec<f64>, String> {
+    spectrum_data(data, data_test.unwrap_or(data), &[idxs])?;
     let n = idxs.len();
     let max_ord = maximum_order.unwrap_or(n);
     if max_ord < 2 || max_ord > n {
@@ -1384,33 +1531,17 @@ pub fn connected_information(
     if n_flow_samples == 0 || n_bins.is_some_and(|v| v < 2) {
         return Err("Require a positive sample count and at least two bins".into());
     }
-    let (_, h_joint, joint_flow) = differential_entropy(idxs, data, data_test, flow_cfg, train_cfg);
-    let h_marg_sum: f64 = idxs
-        .iter()
-        .map(|&i| differential_entropy(&[i], data, data_test, flow_cfg, train_cfg).1)
-        .sum();
-    let tc_native = h_marg_sum - h_joint;
+    if flow_cfg.num_layers == 0 {
+        return Ok(vec![0.0; max_ord - 1]);
+    }
+    let (_, tc_native, joint_flow) = tc_with_joint_flow(idxs, data, data_test, flow_cfg, train_cfg);
     if n == 2 {
         return Ok(vec![tc_native]);
     }
-
-    // Sample from the trained joint flow -> transpose to (n_vars, n_flow_samples) for copula IPF
-    let synth = joint_flow.sample(n_flow_samples, None, seed);
-    let synth_t = synth.t().to_owned();
-    let bins = n_bins.unwrap_or_else(|| {
-        ((n_flow_samples as f64 / 25.0).powf(1.0 / (n as f64)).floor() as usize).clamp(3, 8)
-    });
-    let q_arr = quantile_discretize(&synth_t.view(), bins);
-    let q_dist = discrete::construct_joint_distribution(&q_arr.view());
-    let ci_disc_bits = discrete::connected_information(&q_dist, Some(max_ord))?;
-    let tc_disc_nats = discrete::total_correlation(&q_dist).1 * LOG_2;
-
-    if tc_disc_nats > 1e-9 && tc_native > 0.0 {
-        let scale = tc_native / tc_disc_nats;
-        Ok(ci_disc_bits.into_iter().map(|v| v * LOG_2 * scale).collect())
-    } else {
-        Ok(ci_disc_bits.into_iter().map(|v| v * LOG_2).collect())
-    }
+    let synth = joint_flow.standardized_samples(n_flow_samples, None, seed);
+    discrete::calibrated_profile(n, n_flow_samples, max_ord, n_bins, tc_native, |bins| {
+        quantile_discretize(&synth.t(), bins)
+    })
 }
 
 // =========================================================================
@@ -1425,14 +1556,33 @@ pub fn local_precompute_sources(
 ) -> FxHashMap<Vec<usize>, Array2<f64>> {
     let d = data.ncols();
     let all_cols: Vec<usize> = (0..d).collect();
-    let eval_n = data_test.unwrap_or(data).nrows();
-    let mut out = FxHashMap::default();
-    for s in powerset_nonempty(&all_cols) {
-        let (ptw, _, _) = differential_entropy(&s, data, data_test, flow_cfg, train_cfg);
-        let row = Array2::from_shape_vec((1, eval_n), ptw.to_vec()).unwrap();
-        out.insert(s, row);
-    }
-    out
+    precompute_subsets(
+        powerset_nonempty(&all_cols),
+        data,
+        data_test,
+        flow_cfg,
+        train_cfg,
+    )
+    .into_iter()
+    .map(|(key, h)| (key, crate::spectra::row(h)))
+    .collect()
+}
+
+fn precompute_subsets(
+    subsets: Vec<Vec<usize>>,
+    data: &ArrayView2<f64>,
+    data_test: Option<&ArrayView2<f64>>,
+    flow_cfg: &FlowConfig,
+    train_cfg: &TrainConfig,
+) -> FxHashMap<Vec<usize>, Scores> {
+    let eval = data_test.unwrap_or(data);
+    subsets
+        .into_iter()
+        .map(|s| {
+            let h = entropy_parts(&s, data, eval, flow_cfg, train_cfg).0;
+            (s, h)
+        })
+        .collect()
 }
 
 pub fn partial_entropy_decomposition(
@@ -1443,35 +1593,21 @@ pub fn partial_entropy_decomposition(
     train_cfg: &TrainConfig,
 ) -> Result<(Vec<(Atom, Array1<f64>)>, Vec<(Atom, f64)>), String> {
     let idxs = resolve_cols(inputs, data.ncols());
+    crate::core_math::check_indices(data.ncols(), &[&idxs])?;
     let num_inputs = idxs.len();
     if !(2..=4).contains(&num_inputs) {
         return Err("PED supports 2, 3, or 4 inputs.".into());
     }
-    let sub_tr = subcols(data, &idxs);
-    let sub_te = data_test.map(|dt| subcols(dt, &idxs));
-    let sources = local_precompute_sources(
-        &sub_tr.view(),
-        sub_te.as_ref().map(|a| a.view()).as_ref(),
-        flow_cfg,
-        train_cfg,
-    );
-    let lattice = build_single_lattice(num_inputs)?;
-    let total: Vec<Vec<f64>> = lattice
-        .atoms
-        .iter()
-        .map(|atom| hmin_differential_redundancy(atom, &sources))
-        .collect();
-    let pi = mobius_inversion_vec(&lattice, &total);
-    let eval_n = sub_te.as_ref().map(|a| a.nrows()).unwrap_or(sub_tr.nrows());
-
-    let mut ptw = Vec::with_capacity(lattice.atoms.len());
-    let mut avg = Vec::with_capacity(lattice.atoms.len());
-    for (atom, vals) in lattice.atoms.into_iter().zip(pi.into_iter()) {
-        let mean = vals.iter().sum::<f64>() / (eval_n as f64);
-        ptw.push((atom.clone(), Array1::from_vec(vals)));
-        avg.push((atom, mean));
-    }
-    Ok((ptw, avg))
+    let eval = data_test.unwrap_or(data);
+    spectrum_data(data, eval, &[&idxs])?;
+    hmin_atoms(
+        &idxs,
+        |ids| {
+            let h = entropy_parts(ids, data, eval, flow_cfg, train_cfg).0;
+            Ok(HminSource::entropy(h))
+        },
+        Array1::from_vec,
+    )
 }
 
 pub fn partial_information_decomposition(
@@ -1483,6 +1619,10 @@ pub fn partial_information_decomposition(
     flow_cfg: &FlowConfig,
     train_cfg: &TrainConfig,
 ) -> Result<ContinuousPidOutput, String> {
+    if target.is_empty() {
+        return Err("PID requires at least one target variable".into());
+    }
+    crate::core_math::check_indices(data.ncols(), &[inputs, target])?;
     if redundancy_function != "ipm" && redundancy_function != "mmi" {
         return Err("The available redundancy functions are 'ipm' and 'mmi'.".into());
     }
@@ -1491,6 +1631,25 @@ pub fn partial_information_decomposition(
         return Err("PID supports 2, 3, or 4 inputs.".into());
     }
     let lattice = build_single_lattice(num_inputs)?;
+
+    if flow_cfg.num_layers == 0 {
+        let n = data_test.unwrap_or(data).nrows();
+        let avg = lattice
+            .atoms
+            .iter()
+            .cloned()
+            .map(|atom| (atom, 0.0))
+            .collect();
+        if redundancy_function == "mmi" {
+            return Ok(ContinuousPidOutput::Mmi(avg));
+        }
+        let local = lattice
+            .atoms
+            .into_iter()
+            .map(|atom| (atom, Array2::zeros((1, n))))
+            .collect();
+        return Ok(ContinuousPidOutput::Ipm(local, avg));
+    }
 
     if redundancy_function == "mmi" {
         let mut mi_cache: FxHashMap<Vec<usize>, f64> = FxHashMap::default();
@@ -1520,28 +1679,15 @@ pub fn partial_information_decomposition(
     joint.extend_from_slice(target);
     let sub_tr = subcols(data, &joint);
     let sub_te = data_test.map(|dt| subcols(dt, &joint));
-    let sources = local_precompute_sources(
+    let sources = precompute_subsets(
+        crate::core_math::pid_subsets(num_inputs, target.len()),
         &sub_tr.view(),
         sub_te.as_ref().map(|a| a.view()).as_ref(),
         flow_cfg,
         train_cfg,
     );
-    let total: Vec<Vec<f64>> = lattice
-        .atoms
-        .iter()
-        .map(|atom| ipm_differential_redundancy_pid(atom, num_inputs, target.len(), &sources))
-        .collect();
-    let pi = mobius_inversion_vec(&lattice, &total);
-    let eval_n = sub_te.as_ref().map(|a| a.nrows()).unwrap_or(sub_tr.nrows());
-
-    let mut ptw = Vec::with_capacity(lattice.atoms.len());
-    let mut avg = Vec::with_capacity(lattice.atoms.len());
-    for (atom, vals) in lattice.atoms.into_iter().zip(pi.into_iter()) {
-        let mean = vals.iter().sum::<f64>() / (eval_n as f64);
-        let arr = Array2::from_shape_vec((1, eval_n), vals).map_err(|e| e.to_string())?;
-        ptw.push((atom.clone(), arr));
-        avg.push((atom, mean));
-    }
+    let fixed = vec![(0..target.len()).collect()];
+    let (ptw, avg) = ipm_atoms(&lattice, &sources, num_inputs, |a| (a, &fixed))?;
     Ok(ContinuousPidOutput::Ipm(ptw, avg))
 }
 
@@ -1554,6 +1700,7 @@ pub fn integrated_information_decomposition(
     flow_cfg: &FlowConfig,
     train_cfg: &TrainConfig,
 ) -> Result<ContinuousPhiIdOutput, String> {
+    crate::core_math::check_indices(data.ncols(), &[inputs, target])?;
     if redundancy_function != "ipm" && redundancy_function != "mmi" {
         return Err("The available redundancy functions are 'ipm' and 'mmi'.".into());
     }
@@ -1568,6 +1715,25 @@ pub fn integrated_information_decomposition(
     let l1 = build_single_lattice(num_inputs)?;
     let l2 = build_single_lattice(num_target)?;
     let lattice = build_product_lattice(&l1, &l2);
+
+    if flow_cfg.num_layers == 0 {
+        let n = data_test.unwrap_or(data).nrows();
+        let avg = lattice
+            .atoms
+            .iter()
+            .cloned()
+            .map(|atom| (atom, 0.0))
+            .collect();
+        if redundancy_function == "mmi" {
+            return Ok(ContinuousPhiIdOutput::Mmi(avg));
+        }
+        let local = lattice
+            .atoms
+            .into_iter()
+            .map(|atom| (atom, Array2::zeros((1, n))))
+            .collect();
+        return Ok(ContinuousPhiIdOutput::Ipm(local, avg));
+    }
 
     if redundancy_function == "mmi" {
         let mut mi_cache: FxHashMap<(Vec<usize>, Vec<usize>), f64> = FxHashMap::default();
@@ -1608,28 +1774,14 @@ pub fn integrated_information_decomposition(
     joint.extend_from_slice(target);
     let sub_tr = subcols(data, &joint);
     let sub_te = data_test.map(|dt| subcols(dt, &joint));
-    let sources = local_precompute_sources(
+    let sources = precompute_subsets(
+        powerset_nonempty(&(0..joint.len()).collect::<Vec<_>>()),
         &sub_tr.view(),
         sub_te.as_ref().map(|a| a.view()).as_ref(),
         flow_cfg,
         train_cfg,
     );
-    let total: Vec<Vec<f64>> = lattice
-        .atoms
-        .iter()
-        .map(|atom| ipm_differential_redundancy_phiid(atom, num_inputs, num_target, &sources))
-        .collect();
-    let pi = mobius_inversion_vec(&lattice, &total);
-    let eval_n = sub_te.as_ref().map(|a| a.nrows()).unwrap_or(sub_tr.nrows());
-
-    let mut ptw = Vec::with_capacity(lattice.atoms.len());
-    let mut avg = Vec::with_capacity(lattice.atoms.len());
-    for (atom, vals) in lattice.atoms.into_iter().zip(pi.into_iter()) {
-        let mean = vals.iter().sum::<f64>() / (eval_n as f64);
-        let arr = Array2::from_shape_vec((1, eval_n), vals).map_err(|e| e.to_string())?;
-        ptw.push((atom.clone(), arr));
-        avg.push((atom, mean));
-    }
+    let (ptw, avg) = ipm_atoms(&lattice, &sources, num_inputs, |a| (&a.0, &a.1))?;
     Ok(ContinuousPhiIdOutput::Ipm(ptw, avg))
 }
 
@@ -1647,47 +1799,18 @@ pub fn generalized_information_decomposition(
     if !(2..=4).contains(&num_inputs) {
         return Err("GID supports 2, 3, or 4 inputs.".into());
     }
-    let post_sub = subcols(data_posterior, inputs);
-    let prior_sub = subcols(data_prior, inputs);
-    let eval_sub = data_eval
-        .map(|de| subcols(de, inputs))
-        .unwrap_or_else(|| post_sub.clone());
-    let eval_n = eval_sub.nrows();
-
-    let src_post =
-        local_precompute_sources(&post_sub.view(), Some(&eval_sub.view()), flow_cfg, train_cfg);
-    let src_prior =
-        local_precompute_sources(&prior_sub.view(), Some(&eval_sub.view()), flow_cfg, train_cfg);
-
-    let lattice = build_single_lattice(num_inputs)?;
-    let tot_post: Vec<Vec<f64>> = lattice
-        .atoms
-        .iter()
-        .map(|atom| hmin_differential_redundancy(atom, &src_post))
-        .collect();
-    let tot_prior: Vec<Vec<f64>> = lattice
-        .atoms
-        .iter()
-        .map(|atom| hmin_differential_redundancy(atom, &src_prior))
-        .collect();
-
-    let pi_post = mobius_inversion_vec(&lattice, &tot_post);
-    let pi_prior = mobius_inversion_vec(&lattice, &tot_prior);
-
-    let mut ptw = Vec::with_capacity(lattice.atoms.len());
-    let mut avg = Vec::with_capacity(lattice.atoms.len());
-    for ((atom, pr), po) in lattice
-        .atoms
-        .into_iter()
-        .zip(pi_prior.into_iter())
-        .zip(pi_post.into_iter())
-    {
-        let diff: Vec<f64> = pr.into_iter().zip(po.into_iter()).map(|(a, b)| a - b).collect();
-        let mean = diff.iter().sum::<f64>() / (eval_n as f64);
-        ptw.push((atom.clone(), Array1::from_vec(diff)));
-        avg.push((atom, mean));
-    }
-    Ok((ptw, avg))
+    let eval = data_eval.unwrap_or(data_posterior);
+    spectrum_data(data_posterior, eval, &[inputs])?;
+    spectrum_data(data_prior, eval, &[inputs])?;
+    hmin_atoms(
+        inputs,
+        |ids| {
+            let post = entropy_parts(ids, data_posterior, eval, flow_cfg, train_cfg).0;
+            let prior = entropy_parts(ids, data_prior, eval, flow_cfg, train_cfg).0;
+            Ok(HminSource::paired(post, prior))
+        },
+        Array1::from_vec,
+    )
 }
 
 /// NEW: I_dep Partial Information Decomposition for Neural estimator.
@@ -1706,6 +1829,19 @@ pub fn idep_partial_information_decomposition(
     if n_bins.is_some_and(|n| n < 2) {
         return Err("n_bins must be at least 2.".into());
     }
+    if input_0.is_empty() || input_1.is_empty() || target.is_empty() {
+        return Err("I_dep requires nonempty input and target groups".into());
+    }
+    spectrum_data(data, data_test.unwrap_or(data), &[input_0, input_1, target])?;
+    // Autoregressive fits can depend on column order. Use a fixed
+    // predictor order for both the original and the completed models.
+    // The choice is independent of every held-out observation.
+    let swap = input_1 < input_0;
+    let (input_0, input_1) = if swap {
+        (input_1, input_0)
+    } else {
+        (input_0, input_1)
+    };
     let n0 = input_0.len();
     let n1 = input_1.len();
     let nt = target.len();
@@ -1713,38 +1849,54 @@ pub fn idep_partial_information_decomposition(
     x01.extend_from_slice(input_0);
     x01.extend_from_slice(input_1);
 
-    let mi_x0_y = mutual_information(input_0, target, data, data_test, flow_cfg, train_cfg).1;
-    let (_, h_x1, _) = differential_entropy(input_1, data, data_test, flow_cfg, train_cfg);
-    let (_, h_x1_given_y, flow_x1_given_y) =
-        conditional_entropy(input_1, target, data, data_test, flow_cfg, train_cfg);
-    let mi_x1_y = h_x1 - h_x1_given_y;
+    if flow_cfg.num_layers == 0 {
+        return Ok(IDepResult {
+            unq0: 0.0,
+            unq1: 0.0,
+            red: 0.0,
+            syn: 0.0,
+        });
+    }
+    let h0 = entropy_parts(
+        input_0,
+        data,
+        data_test.unwrap_or(data),
+        flow_cfg,
+        train_cfg,
+    )
+    .0;
+    let (h0_given_y, conditional) =
+        conditional_parts(input_0, target, data, data_test, flow_cfg, train_cfg);
+    let mi_x0_y = score_difference(h0, h0_given_y).1;
+    let mi_x1_y = mutual_information(input_1, target, data, data_test, flow_cfg, train_cfg).1;
     let mi_x01_y = mutual_information(&x01, target, data, data_test, flow_cfg, train_cfg).1;
 
-    let edge_b = mi_x0_y;
-
-    // Edge i: draw X1' ~ flow(X1 | Y) directly from our trained conditional normalizing flow!
-    let eval_src = data_test.unwrap_or(data);
-    let n_eval = eval_src.nrows();
-    let y_eval = subcols(eval_src, target);
-    let x1_cond_sample = flow_x1_given_y.sample(n_eval, Some(&y_eval.view()), seed);
-
-    let mut q_0y_1y_data = Array2::<f64>::zeros((n_eval, n0 + n1 + nt));
-    for i in 0..n_eval {
-        for j in 0..n0 {
-            q_0y_1y_data[[i, j]] = eval_src[[i, input_0[j]]];
-        }
-        for j in 0..n1 {
-            q_0y_1y_data[[i, n0 + j]] = x1_cond_sample[[i, j]];
-        }
-        for j in 0..nt {
-            q_0y_1y_data[[i, n0 + n1 + j]] = eval_src[[i, target[j]]];
-        }
-    }
+    // Draw the first source conditionally, preserving (X1,Y) exactly.
+    // Thus I_Q(X0,X1;Y) - I_P(X1;Y) is a difference within Q. Fit the
+    // completed law on the training draw and score independent test draws.
+    let completion = |rows: &ArrayView2<f64>, draw_seed| {
+        let y = subcols(rows, target);
+        let draws = conditional.standardized_samples(rows.nrows(), Some(&y.view()), draw_seed);
+        let mut q = subcols(rows, &[input_0, input_1, target].concat());
+        q.slice_mut(ndarray::s![.., ..n0]).assign(&draws);
+        q
+    };
+    let q_train = completion(data, seed);
+    let q_eval = data_test.map(|rows| completion(rows, seed.wrapping_add(2)));
     let loc_x01: Vec<usize> = (0..n0 + n1).collect();
     let loc_t: Vec<usize> = (n0 + n1..n0 + n1 + nt).collect();
-    let mi_q_0y_1y =
-        mutual_information(&loc_x01, &loc_t, &q_0y_1y_data.view(), None, flow_cfg, train_cfg).1;
-    let edge_i = mi_q_0y_1y - mi_x1_y;
+    let mi_q_0y_1y = mutual_information(
+        &loc_x01,
+        &loc_t,
+        &q_train.view(),
+        q_eval.as_ref().map(|q| q.view()).as_ref(),
+        flow_cfg,
+        train_cfg,
+    )
+    .1;
+    // Express both edge increments for the weaker predictor.
+    let observed = mi_x01_y - mi_x0_y.max(mi_x1_y);
+    let edge_i = mi_q_0y_1y - mi_x0_y.max(mi_x1_y);
 
     // Edge k: I_{Q_pair} = I(X0, X1; Y) - I_C^(3)(macro X0, macro X1, macro Y)
     let mut all_cols = Vec::with_capacity(n0 + n1 + nt);
@@ -1752,7 +1904,7 @@ pub fn idep_partial_information_decomposition(
     all_cols.extend_from_slice(input_1);
     all_cols.extend_from_slice(target);
     let (_, _, joint_flow) = differential_entropy(&all_cols, data, data_test, flow_cfg, train_cfg);
-    let synth = joint_flow.sample(n_eval.max(2000), None, seed.wrapping_add(1));
+    let synth = joint_flow.standardized_samples(data.nrows().max(2000), None, seed.wrapping_add(1));
     let synth_t = synth.t().to_owned();
     let bins = n_bins.unwrap_or_else(|| {
         ((synth.nrows() as f64 / 30.0)
@@ -1761,141 +1913,28 @@ pub fn idep_partial_information_decomposition(
             .clamp(3, 6)
     });
     let q_arr = quantile_discretize(&synth_t.view(), bins);
-    let q_dist = discrete::construct_joint_distribution(&q_arr.view());
-
-    let loc0: Vec<usize> = (0..n0).collect();
-    let loc1: Vec<usize> = (n0..n0 + n1).collect();
-    let loct: Vec<usize> = (n0 + n1..n0 + n1 + nt).collect();
-    let mut map0: FxHashMap<Vec<i64>, i64> = FxHashMap::default();
-    let mut map1: FxHashMap<Vec<i64>, i64> = FxHashMap::default();
-    let mut mapt: FxHashMap<Vec<i64>, i64> = FxHashMap::default();
-    let mut macro_map: FxHashMap<Vec<i64>, f64> = FxHashMap::default();
-    for (s, &prob) in q_dist.states.iter().zip(q_dist.probs.iter()) {
-        let id0 = {
-            let nxt = map0.len() as i64;
-            *map0.entry(discrete::reduce_state(s, &loc0)).or_insert(nxt)
-        };
-        let id1 = {
-            let nxt = map1.len() as i64;
-            *map1.entry(discrete::reduce_state(s, &loc1)).or_insert(nxt)
-        };
-        let idt = {
-            let nxt = mapt.len() as i64;
-            *mapt.entry(discrete::reduce_state(s, &loct)).or_insert(nxt)
-        };
-        *macro_map.entry(vec![id0, id1, idt]).or_insert(0.0) += prob;
-    }
-    let p3 = discrete::DiscreteDist::from_map(macro_map);
-    let mi_disc_p = discrete::mutual_information(&[0, 1], &[2], &p3).1;
-    let q_pair =
-        discrete::constrained_maximum_entropy_distributions(&p3, None, Some(2), 10_000, 1e-8)?;
-    let mi_disc_qpair = discrete::mutual_information(&[0, 1], &[2], &q_pair).1;
-
-    let ic3_est = if mi_disc_p > 1e-9 && mi_x01_y > 0.0 {
-        ((mi_disc_p - mi_disc_qpair) / mi_disc_p).clamp(0.0, 1.0) * mi_x01_y
+    let loss = discrete::binned_dependency_loss(&q_arr.view(), n0, n1, mi_x01_y)?;
+    let (a, b) = if swap {
+        (mi_x1_y, mi_x0_y)
     } else {
-        0.0
+        (mi_x0_y, mi_x1_y)
     };
-    let edge_k = (mi_x01_y - ic3_est) - mi_x1_y;
-
-    let unq0 = edge_b.min(edge_i).min(edge_k);
-    let red = mi_x0_y - unq0;
-    let unq1 = mi_x1_y - red;
-    let syn = mi_x01_y - mi_x1_y - unq0;
-
-    Ok(IDepResult {
-        unq0,
-        unq1,
-        red,
-        syn,
-    })
+    IDepResult::from_sampled_edges(a, b, observed, edge_i, loss)
 }
 
 // =========================================================================
-// NEW: Alpha-Synergy Decomposition for Neural
+// Alpha-synergy decomposition for Neural
 // =========================================================================
 
-fn spectra_from_neural_sources(
-    n: usize,
-    n_samples: usize,
-    sources: &FxHashMap<Vec<usize>, Array2<f64>>,
-    num_samples: Option<usize>,
-    definition: &str,
-    seed: u64,
-) -> Result<(Array2<f64>, Vec<f64>), String> {
-    if !matches!(definition, "min" | "max" | "avg") {
-        return Err("The optional definitions are 'min', 'max', or 'avg'.".into());
+fn spectrum_data(
+    data: &ArrayView2<f64>,
+    eval: &ArrayView2<f64>,
+    groups: &[&[usize]],
+) -> Result<(), String> {
+    if data.nrows() == 0 || data.ncols() != eval.ncols() {
+        return Err("Supply nonempty training data and matching evaluation columns".into());
     }
-    let full: Vec<usize> = (0..n).collect();
-    if num_samples == Some(0) || n == 0 {
-        return Err("Select variables and a positive num_samples".into());
-    }
-    let h_whole = &sources[&full];
-    let mut spectra = Array2::<f64>::zeros((n, n_samples));
-    let mut cum = vec![0.0; n_samples];
-    let mut avg_spec = Vec::with_capacity(n);
-
-    for alpha in 1..=n {
-        let syn_a = if alpha == n {
-            h_whole.clone()
-        } else {
-            let subsets: Vec<Vec<usize>> = match num_samples {
-                None => combinations(&full, alpha),
-                Some(ns) => {
-                    let mut rng = ChaCha8Rng::seed_from_u64(seed.wrapping_add(alpha as u64));
-                    let mut seen: FxHashSet<Vec<usize>> = FxHashSet::default();
-                    for _ in 0..ns {
-                        let mut pool = full.clone();
-                        pool.shuffle(&mut rng);
-                        let mut sub = pool[..alpha].to_vec();
-                        sub.sort_unstable();
-                        seen.insert(sub);
-                    }
-                    seen.into_iter().collect()
-                }
-            };
-            let num_src = subsets.len() as f64;
-            let init = match definition {
-                "min" => f64::INFINITY,
-                "max" => f64::NEG_INFINITY,
-                _ => 0.0,
-            };
-            let mut agg = Array2::<f64>::from_elem((1, n_samples), init);
-            for sub in &subsets {
-                let src_set: FxHashSet<usize> = sub.iter().copied().collect();
-                let comp: Vec<usize> = (0..n).filter(|i| !src_set.contains(i)).collect();
-                let h_comp = &sources[&comp];
-                for t in 0..n_samples {
-                    let h_cond = h_whole[[0, t]] - h_comp[[0, t]];
-                    match definition {
-                        "min" => {
-                            if h_cond < agg[[0, t]] {
-                                agg[[0, t]] = h_cond;
-                            }
-                        }
-                        "max" => {
-                            if h_cond > agg[[0, t]] {
-                                agg[[0, t]] = h_cond;
-                            }
-                        }
-                        _ => {
-                            agg[[0, t]] += h_cond / num_src;
-                        }
-                    }
-                }
-            }
-            agg
-        };
-        let mut s_sum = 0.0;
-        for t in 0..n_samples {
-            let val = syn_a[[0, t]] - cum[t];
-            spectra[[alpha - 1, t]] = val;
-            cum[t] = syn_a[[0, t]];
-            s_sum += val;
-        }
-        avg_spec.push(s_sum / (n_samples as f64));
-    }
-    Ok((spectra, avg_spec))
+    crate::core_math::check_indices(data.ncols(), groups)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1910,74 +1949,14 @@ pub fn alpha_synergistic_entropy(
     train_cfg: &TrainConfig,
     seed: u64,
 ) -> Result<(Array1<f64>, f64), String> {
-    if !matches!(definition, "min" | "max" | "avg") {
-        return Err("The optional definitions are 'min', 'max', or 'avg'.".into());
-    }
-    let n = idxs.len();
-    if num_samples == Some(0) {
-        return Err("num_samples must be positive".into());
-    }
-    if alpha == 0 || alpha > n {
-        return Err(format!("alpha must be in 1..={}, got {}", n, alpha));
-    }
-    let eval_n = data_test.unwrap_or(data).nrows();
-    let (h_whole, avg_whole, _) = differential_entropy(idxs, data, data_test, flow_cfg, train_cfg);
-    if alpha == n {
-        return Ok((h_whole, avg_whole));
-    }
-
-    let local_all: Vec<usize> = (0..n).collect();
-    let subsets: Vec<Vec<usize>> = match num_samples {
-        None => combinations(&local_all, alpha),
-        Some(ns) => {
-            let mut rng = ChaCha8Rng::seed_from_u64(seed);
-            let mut seen: FxHashSet<Vec<usize>> = FxHashSet::default();
-            for _ in 0..ns {
-                let mut pool = local_all.clone();
-                pool.shuffle(&mut rng);
-                let mut sub = pool[..alpha].to_vec();
-                sub.sort_unstable();
-                seen.insert(sub);
-            }
-            seen.into_iter().collect()
-        }
-    };
-    let num_src = subsets.len() as f64;
-    let init = match definition {
-        "min" => f64::INFINITY,
-        "max" => f64::NEG_INFINITY,
-        _ => 0.0,
-    };
-    let mut agg = Array1::<f64>::from_elem(eval_n, init);
-
-    for sub in &subsets {
-        let src_set: FxHashSet<usize> = sub.iter().copied().collect();
-        let comp: Vec<usize> = (0..n)
-            .filter(|i| !src_set.contains(i))
-            .map(|i| idxs[i])
-            .collect();
-        let (h_comp, _, _) = differential_entropy(&comp, data, data_test, flow_cfg, train_cfg);
-        for t in 0..eval_n {
-            let hc = h_whole[t] - h_comp[t];
-            match definition {
-                "min" => {
-                    if hc < agg[t] {
-                        agg[t] = hc;
-                    }
-                }
-                "max" => {
-                    if hc > agg[t] {
-                        agg[t] = hc;
-                    }
-                }
-                _ => {
-                    agg[t] += hc / num_src;
-                }
-            }
-        }
-    }
-    let avg = agg.iter().sum::<f64>() / (eval_n as f64);
-    Ok((agg, avg))
+    let eval = data_test.unwrap_or(data);
+    spectrum_data(data, eval, &[idxs])?;
+    let spectrum = Spectrum::new(idxs, eval.nrows(), num_samples, definition, seed)?;
+    spectrum
+        .alpha(alpha, |s| {
+            Ok(entropy_parts(s, data, eval, flow_cfg, train_cfg).0)
+        })
+        .map(|(row, avg)| (row.remove_axis(ndarray::Axis(0)), avg))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1991,16 +1970,10 @@ pub fn partial_entropy_spectra(
     train_cfg: &TrainConfig,
     seed: u64,
 ) -> Result<(Array2<f64>, Vec<f64>), String> {
-    let sub_tr = subcols(data, idxs);
-    let sub_te = data_test.map(|dt| subcols(dt, idxs));
-    let eval_n = sub_te.as_ref().map(|a| a.nrows()).unwrap_or(sub_tr.nrows());
-    let sources = local_precompute_sources(
-        &sub_tr.view(),
-        sub_te.as_ref().map(|a| a.view()).as_ref(),
-        flow_cfg,
-        train_cfg,
-    );
-    spectra_from_neural_sources(idxs.len(), eval_n, &sources, num_samples, definition, seed)
+    let eval = data_test.unwrap_or(data);
+    spectrum_data(data, eval, &[idxs])?;
+    let spectrum = Spectrum::new(idxs, eval.nrows(), num_samples, definition, seed)?;
+    spectrum.entropy(|s| Ok(entropy_parts(s, data, eval, flow_cfg, train_cfg).0))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2015,25 +1988,14 @@ pub fn partial_kullback_leibler_spectra(
     train_cfg: &TrainConfig,
     seed: u64,
 ) -> Result<(Array2<f64>, Vec<f64>), String> {
-    let post_sub = subcols(data_posterior, idxs);
-    let prior_sub = subcols(data_prior, idxs);
-    let eval_sub = data_eval
-        .map(|de| subcols(de, idxs))
-        .unwrap_or_else(|| post_sub.clone());
-    let eval_n = eval_sub.nrows();
-
-    let src_post =
-        local_precompute_sources(&post_sub.view(), Some(&eval_sub.view()), flow_cfg, train_cfg);
-    let src_prior =
-        local_precompute_sources(&prior_sub.view(), Some(&eval_sub.view()), flow_cfg, train_cfg);
-
-    let (pr_s, pr_a) =
-        spectra_from_neural_sources(idxs.len(), eval_n, &src_prior, num_samples, definition, seed)?;
-    let (po_s, po_a) =
-        spectra_from_neural_sources(idxs.len(), eval_n, &src_post, num_samples, definition, seed)?;
-    let diff_s = pr_s - po_s;
-    let diff_a: Vec<f64> = pr_a.iter().zip(po_a.iter()).map(|(a, b)| a - b).collect();
-    Ok((diff_s, diff_a))
+    let eval = data_eval.unwrap_or(data_posterior);
+    spectrum_data(data_posterior, eval, &[idxs])?;
+    spectrum_data(data_prior, eval, &[idxs])?;
+    let spectrum = Spectrum::new(idxs, eval.nrows(), num_samples, definition, seed)?;
+    spectrum.divergence(|s| {
+        let score = |data: &ArrayView2<f64>| entropy_parts(s, data, eval, flow_cfg, train_cfg).0;
+        Ok((score(data_posterior), score(data_prior)))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2047,33 +2009,16 @@ pub fn partial_total_correlation_spectra(
     train_cfg: &TrainConfig,
     seed: u64,
 ) -> Result<(Array2<f64>, Vec<f64>), String> {
-    let n = idxs.len();
-    let sub_tr = subcols(data, idxs);
-    let sub_te = data_test.map(|dt| subcols(dt, idxs));
-    let eval_n = sub_te.as_ref().map(|a| a.nrows()).unwrap_or(sub_tr.nrows());
-
-    let post_sources = local_precompute_sources(
-        &sub_tr.view(),
-        sub_te.as_ref().map(|a| a.view()).as_ref(),
-        flow_cfg,
-        train_cfg,
-    );
-    let mut prior_sources = FxHashMap::default();
-    let full: Vec<usize> = (0..n).collect();
-    for s in powerset_nonempty(&full) {
-        let mut h = Array2::<f64>::zeros((1, eval_n));
-        for &i in &s {
-            h += &post_sources[&vec![i]];
-        }
-        prior_sources.insert(s, h);
+    let eval = data_test.unwrap_or(data);
+    spectrum_data(data, eval, &[idxs])?;
+    let spectrum = Spectrum::new(idxs, eval.nrows(), num_samples, definition, seed)?;
+    if flow_cfg.num_layers == 0 {
+        return Ok((
+            Array2::zeros((idxs.len(), eval.nrows())),
+            vec![0.0; idxs.len()],
+        ));
     }
-    let (pr_s, pr_a) =
-        spectra_from_neural_sources(n, eval_n, &prior_sources, num_samples, definition, seed)?;
-    let (po_s, po_a) =
-        spectra_from_neural_sources(n, eval_n, &post_sources, num_samples, definition, seed)?;
-    let diff_s = pr_s - po_s;
-    let diff_a: Vec<f64> = pr_a.iter().zip(po_a.iter()).map(|(a, b)| a - b).collect();
-    Ok((diff_s, diff_a))
+    spectrum.total_correlation(|s| Ok(entropy_parts(s, data, eval, flow_cfg, train_cfg).0))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2088,100 +2033,22 @@ pub fn partial_information_spectra(
     train_cfg: &TrainConfig,
     seed: u64,
 ) -> Result<(Array2<f64>, Vec<f64>), String> {
-    if !matches!(definition, "min" | "max" | "avg") {
-        return Err("The optional definitions are 'min', 'max', or 'avg'.".into());
+    let eval = data_test.unwrap_or(data);
+    spectrum_data(data, eval, &[inputs, target])?;
+    if target.is_empty() {
+        return Err("Information spectra require a nonempty target".into());
     }
-    let n = inputs.len();
-    let eval_n = data_test.unwrap_or(data).nrows();
-    let (uncond_s, _) = partial_entropy_spectra(
-        inputs,
-        data,
-        data_test,
-        num_samples,
-        definition,
-        flow_cfg,
-        train_cfg,
-        seed,
-    )?;
-
-    let mut joint = Vec::with_capacity(n + target.len());
-    joint.extend_from_slice(inputs);
-    joint.extend_from_slice(target);
-    let (h_joint, _, _) = differential_entropy(&joint, data, data_test, flow_cfg, train_cfg);
-    let (h_target, _, _) = differential_entropy(target, data, data_test, flow_cfg, train_cfg);
-
-    let full: Vec<usize> = (0..n).collect();
-    let mut cond_s = Array2::<f64>::zeros((n, eval_n));
-    let mut cum = vec![0.0; eval_n];
-
-    for alpha in 1..=n {
-        let agg: Array1<f64> = if alpha == n {
-            &h_joint - &h_target
-        } else {
-            let subsets: Vec<Vec<usize>> = match num_samples {
-                None => combinations(&full, alpha),
-                Some(ns) => {
-                    let mut rng = ChaCha8Rng::seed_from_u64(seed.wrapping_add(alpha as u64));
-                    let mut seen: FxHashSet<Vec<usize>> = FxHashSet::default();
-                    for _ in 0..ns {
-                        let mut pool = full.clone();
-                        pool.shuffle(&mut rng);
-                        let mut sub = pool[..alpha].to_vec();
-                        sub.sort_unstable();
-                        seen.insert(sub);
-                    }
-                    seen.into_iter().collect()
-                }
-            };
-            let num_src = subsets.len() as f64;
-            let init = match definition {
-                "min" => f64::INFINITY,
-                "max" => f64::NEG_INFINITY,
-                _ => 0.0,
-            };
-            let mut a_arr = Array1::<f64>::from_elem(eval_n, init);
-            for sub in &subsets {
-                let src_set: FxHashSet<usize> = sub.iter().copied().collect();
-                let mut comp_y: Vec<usize> = (0..n)
-                    .filter(|i| !src_set.contains(i))
-                    .map(|i| inputs[i])
-                    .collect();
-                comp_y.extend_from_slice(target);
-                let (h_cy, _, _) =
-                    differential_entropy(&comp_y, data, data_test, flow_cfg, train_cfg);
-                for t in 0..eval_n {
-                    let hc = h_joint[t] - h_cy[t];
-                    match definition {
-                        "min" => {
-                            if hc < a_arr[t] {
-                                a_arr[t] = hc;
-                            }
-                        }
-                        "max" => {
-                            if hc > a_arr[t] {
-                                a_arr[t] = hc;
-                            }
-                        }
-                        _ => {
-                            a_arr[t] += hc / num_src;
-                        }
-                    }
-                }
-            }
-            a_arr
-        };
-        for t in 0..eval_n {
-            let val = agg[t] - cum[t];
-            cond_s[[alpha - 1, t]] = val;
-            cum[t] = agg[t];
-        }
+    let idxs = inputs;
+    let spectrum = Spectrum::new(idxs, eval.nrows(), num_samples, definition, seed)?;
+    if flow_cfg.num_layers == 0 {
+        return Ok((
+            Array2::zeros((idxs.len(), eval.nrows())),
+            vec![0.0; idxs.len()],
+        ));
     }
-
-    let ptw = uncond_s - cond_s;
-    let avg: Vec<f64> = (0..n)
-        .map(|i| ptw.row(i).iter().sum::<f64>() / (eval_n as f64))
-        .collect();
-    Ok((ptw, avg))
+    spectrum.information(target, |s| {
+        Ok(entropy_parts(s, data, eval, flow_cfg, train_cfg).0)
+    })
 }
 
 // =========================================================================
@@ -2212,14 +2079,14 @@ fn delay_embed_rows(
     Ok(out)
 }
 
-pub fn differential_entropy_rate(
+fn rate_parts(
     idxs: &[usize],
     data: &ArrayView2<f64>,
     lag: usize,
     data_test: Option<&ArrayView2<f64>>,
     flow_cfg: &FlowConfig,
     train_cfg: &TrainConfig,
-) -> Result<(Array1<f64>, f64, NormalizingFlow), String> {
+) -> Result<(Scores, NormalizingFlow), String> {
     let emb_tr = delay_embed_rows(idxs, data, lag)?;
     let emb_te = match data_test {
         Some(dt) => Some(delay_embed_rows(idxs, dt, lag)?),
@@ -2228,7 +2095,7 @@ pub fn differential_entropy_rate(
     let d = idxs.len();
     let present: Vec<usize> = (0..d).collect();
     let past: Vec<usize> = (d..d * (1 + lag)).collect();
-    Ok(conditional_entropy(
+    Ok(conditional_parts(
         &present,
         &past,
         &emb_tr.view(),
@@ -2236,6 +2103,19 @@ pub fn differential_entropy_rate(
         flow_cfg,
         train_cfg,
     ))
+}
+
+pub fn differential_entropy_rate(
+    idxs: &[usize],
+    data: &ArrayView2<f64>,
+    lag: usize,
+    data_test: Option<&ArrayView2<f64>>,
+    flow_cfg: &FlowConfig,
+    train_cfg: &TrainConfig,
+) -> Result<(Array1<f64>, f64, NormalizingFlow), String> {
+    let (h, flow) = rate_parts(idxs, data, lag, data_test, flow_cfg, train_cfg)?;
+    let (ptw, avg) = score_summary(h);
+    Ok((ptw, avg, flow))
 }
 
 pub fn mutual_information_rate(
@@ -2247,16 +2127,17 @@ pub fn mutual_information_rate(
     flow_cfg: &FlowConfig,
     train_cfg: &TrainConfig,
 ) -> Result<(Array1<f64>, f64), String> {
-    let (hx_p, hx_a, _) =
-        differential_entropy_rate(idxs_x, data, lag, data_test, flow_cfg, train_cfg)?;
-    let (hy_p, hy_a, _) =
-        differential_entropy_rate(idxs_y, data, lag, data_test, flow_cfg, train_cfg)?;
-    let mut joint = Vec::with_capacity(idxs_x.len() + idxs_y.len());
-    joint.extend_from_slice(idxs_x);
-    joint.extend_from_slice(idxs_y);
-    let (hxy_p, hxy_a, _) =
-        differential_entropy_rate(&joint, data, lag, data_test, flow_cfg, train_cfg)?;
-    Ok((hx_p + hy_p - hxy_p, hx_a + hy_a - hxy_a))
+    if flow_cfg.num_layers == 0 {
+        delay_embed_rows(&[], data, lag)?;
+        let eval = delay_embed_rows(&[], data_test.unwrap_or(data), lag)?;
+        return Ok((Array1::zeros(eval.nrows()), 0.0));
+    }
+    let h = |ids: &[usize]| rate_parts(ids, data, lag, data_test, flow_cfg, train_cfg).map(|p| p.0);
+    let joint = [idxs_x, idxs_y].concat();
+    Ok(score_summary(marginal_contrast(
+        &[h(idxs_x)?, h(idxs_y)?],
+        h(&joint)?,
+    )))
 }
 
 pub fn total_correlation_rate(
@@ -2267,17 +2148,17 @@ pub fn total_correlation_rate(
     flow_cfg: &FlowConfig,
     train_cfg: &TrainConfig,
 ) -> Result<(Array1<f64>, f64), String> {
-    let (h_all_p, h_all_a, _) =
-        differential_entropy_rate(idxs, data, lag, data_test, flow_cfg, train_cfg)?;
-    let mut sum_p = Array1::<f64>::zeros(h_all_p.len());
-    let mut sum_a = 0.0;
-    for &i in idxs {
-        let (hi_p, hi_a, _) =
-            differential_entropy_rate(&[i], data, lag, data_test, flow_cfg, train_cfg)?;
-        sum_p += &hi_p;
-        sum_a += hi_a;
+    if flow_cfg.num_layers == 0 {
+        delay_embed_rows(&[], data, lag)?;
+        let eval = delay_embed_rows(&[], data_test.unwrap_or(data), lag)?;
+        return Ok((Array1::zeros(eval.nrows()), 0.0));
     }
-    Ok((sum_p - h_all_p, sum_a - h_all_a))
+    let h = |ids: &[usize]| rate_parts(ids, data, lag, data_test, flow_cfg, train_cfg).map(|p| p.0);
+    let marg = idxs
+        .iter()
+        .map(|&i| h(&[i]))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(score_summary(marginal_contrast(&marg, h(idxs)?)))
 }
 
 fn delta_k_rate(
@@ -2290,44 +2171,25 @@ fn delta_k_rate(
     train_cfg: &TrainConfig,
 ) -> Result<(Array1<f64>, f64), String> {
     let n = idxs.len();
-    if n < 2 {
+    if n < 2 || flow_cfg.num_layers == 0 {
         delay_embed_rows(idxs, data, lag)?;
         let eval = delay_embed_rows(idxs, data_test.unwrap_or(data), lag)?;
         return Ok((Array1::zeros(eval.nrows()), 0.0));
     }
-    let mut marg_p = Vec::with_capacity(n);
-    let mut marg_a = Vec::with_capacity(n);
-    for &i in idxs {
-        let (hp, ha, _) =
-            differential_entropy_rate(&[i], data, lag, data_test, flow_cfg, train_cfg)?;
-        marg_p.push(hp);
-        marg_a.push(ha);
+    let h = |ids: &[usize]| rate_parts(ids, data, lag, data_test, flow_cfg, train_cfg).map(|p| p.0);
+    let marg = idxs
+        .iter()
+        .map(|&i| h(&[i]))
+        .collect::<Result<Vec<_>, _>>()?;
+    let tc = marginal_contrast(&marg, h(idxs)?);
+    let mut resid = vec![CompensatedSum::default(); tc.len()];
+    if n > 2 {
+        for i in 0..n {
+            let rem: Vec<_> = (0..n).filter(|&j| j != i).map(|j| idxs[j]).collect();
+            add_exclusion(&mut resid, &marg, i, h(&rem)?);
+        }
     }
-    let mut sum_marg_p = Array1::<f64>::zeros(marg_p[0].len());
-    let mut sum_marg_a = 0.0;
-    for i in 0..n {
-        sum_marg_p += &marg_p[i];
-        sum_marg_a += marg_a[i];
-    }
-    let (h_whole_p, h_whole_a, _) =
-        differential_entropy_rate(idxs, data, lag, data_test, flow_cfg, train_cfg)?;
-    let tc_whole_p = &sum_marg_p - &h_whole_p;
-    let tc_whole_a = sum_marg_a - h_whole_a;
-
-    let coeff = (n as i64 - order_k) as f64;
-    let mut ptw = tc_whole_p * coeff;
-    let mut avg = tc_whole_a * coeff;
-
-    for i in 0..n {
-        let rem: Vec<usize> = (0..n).filter(|&j| j != i).map(|j| idxs[j]).collect();
-        let (hr_p, hr_a, _) =
-            differential_entropy_rate(&rem, data, lag, data_test, flow_cfg, train_cfg)?;
-        let tc_r_p = &sum_marg_p - &marg_p[i] - &hr_p;
-        let tc_r_a = (sum_marg_a - marg_a[i]) - hr_a;
-        ptw -= &tc_r_p;
-        avg -= tc_r_a;
-    }
-    Ok((ptw, avg))
+    Ok(delta_contrast(&tc, &resid, n as f64 - order_k as f64))
 }
 
 pub fn dual_total_correlation_rate(

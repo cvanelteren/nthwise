@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any, Callable, Iterable
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from ..utils.utils import _representational_complexity
 from .utils import _to_f64_2d
 
@@ -109,7 +110,6 @@ def partial_information_decomposition(
         `redundancy_function="mmi"`, returns `avg` mapping each atom to its
         average PID value in nats.
     """
-    assert redundancy_function in {"ipm", "mmi"}
     d = _to_f64_2d(data)
     dt = _to_f64_2d(data_test) if data_test is not None else None
     return _core.neural.partial_information_decomposition(
@@ -170,7 +170,6 @@ def integrated_information_decomposition(
         `(n_eval,)` and scalar averages in nats. When
         `redundancy_function="mmi"`, returns `avg` in nats.
     """
-    assert redundancy_function in {"ipm", "mmi"}
     d = _to_f64_2d(data)
     dt = _to_f64_2d(data_test) if data_test is not None else None
     return _core.neural.integrated_information_decomposition(
@@ -274,6 +273,13 @@ def idep_partial_information_decomposition(
 ) -> dict[str, float]:
     """Compute two-predictor `I_dep` PID atoms in nats on `(n_samples, d)` data with normalizing flows.
 
+    The two predictor groups enter the autoregressive models in
+    lexicographic index order. Swapping the arguments only swaps the
+    unique contributions. The conditional-product approximation draws
+    the first group in that order given the target, then fits the
+    completed model on the resampled training set. Evaluation rows
+    receive an independent draw and are used only for scoring.
+
     Parameters
     ----------
     inputs : tuple[tuple[int, ...], tuple[int, ...]]
@@ -305,7 +311,8 @@ def idep_partial_information_decomposition(
     atoms : dict[str, float]
         Dictionary with keys `unq0`, `unq1`, `red`, and `syn` in nats.
     """
-    assert len(inputs) == 2, "I_dep currently only supports 2 predictors"
+    if len(inputs) != 2:
+        raise ValueError("I_dep requires exactly two predictors.")
     d = _to_f64_2d(data)
     dt = _to_f64_2d(data_test) if data_test is not None else None
     return _core.neural.idep_partial_information_decomposition(
@@ -317,6 +324,6 @@ def idep_partial_information_decomposition(
         flow_kwargs,
         train_kwargs,
         n_bins,
-        int(seed),
+        seed,
         bool(verbose),
     )

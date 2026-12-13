@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from .utils import _to_f64_2d
 
 
@@ -59,7 +60,6 @@ def alpha_synergistic_entropy(
     avg : float
         Average alpha-synergistic entropy in nats.
     """
-    assert definition in {"min", "max", "avg"}
     d = _to_f64_2d(data)
     dt = _to_f64_2d(data_test) if data_test is not None else None
     ns = None if num_samples == -1 else num_samples
@@ -67,12 +67,12 @@ def alpha_synergistic_entropy(
         list(idxs),
         d,
         dt,
-        int(alpha),
+        alpha,
         ns,
         definition,
         flow_kwargs,
         train_kwargs,
-        int(seed),
+        seed,
         bool(verbose),
     )
 
@@ -123,7 +123,6 @@ def partial_entropy_spectra(
     avg : list[float]
         Average partial entropy spectrum of length `len(idxs)` in nats.
     """
-    assert definition in {"min", "max", "avg"}
     d = _to_f64_2d(data)
     dt = _to_f64_2d(data_test) if data_test is not None else None
     ns = None if num_samples == -1 else num_samples
@@ -135,7 +134,7 @@ def partial_entropy_spectra(
         definition,
         flow_kwargs,
         train_kwargs,
-        int(seed),
+        seed,
         bool(verbose),
     )
 
@@ -189,7 +188,6 @@ def partial_kullback_leibler_spectra(
     avg : list[float]
         Average partial KL spectrum of length `len(idxs)` in nats.
     """
-    assert definition in {"min", "max", "avg"}
     dp = _to_f64_2d(data_posterior)
     dq = _to_f64_2d(data_prior)
     de = _to_f64_2d(data_eval) if data_eval is not None else None
@@ -203,7 +201,7 @@ def partial_kullback_leibler_spectra(
         definition,
         flow_kwargs,
         train_kwargs,
-        int(seed),
+        seed,
         bool(verbose),
     )
 
@@ -255,7 +253,6 @@ def partial_total_correlation_spectra(
         Average partial total correlation spectrum of length `len(idxs)` in
         nats.
     """
-    assert definition in {"min", "max", "avg"}
     d = _to_f64_2d(data)
     dt = _to_f64_2d(data_test) if data_test is not None else None
     ns = None if num_samples == -1 else num_samples
@@ -267,7 +264,7 @@ def partial_total_correlation_spectra(
         definition,
         flow_kwargs,
         train_kwargs,
-        int(seed),
+        seed,
         bool(verbose),
     )
 
@@ -321,7 +318,6 @@ def partial_information_spectra(
     avg : list[float]
         Average partial information spectrum of length `len(inputs)` in nats.
     """
-    assert definition in {"min", "max", "avg"}
     d = _to_f64_2d(data)
     dt = _to_f64_2d(data_test) if data_test is not None else None
     ns = None if num_samples == -1 else num_samples
@@ -334,6 +330,6 @@ def partial_information_spectra(
         definition,
         flow_kwargs,
         train_kwargs,
-        int(seed),
+        seed,
         bool(verbose),
     )

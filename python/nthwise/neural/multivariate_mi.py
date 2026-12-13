@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from .utils import _to_f64_2d
 
 
@@ -359,12 +360,12 @@ def tse_complexity(
     dt = _to_f64_2d(data_test) if data_test is not None else None
     return _core.neural.tse_complexity(
         list(idxs),
-        int(num_samples),
+        num_samples,
         d,
         dt,
         flow_kwargs,
         train_kwargs,
-        int(seed),
+        seed,
         bool(verbose),
     )
 
@@ -386,6 +387,13 @@ def connected_information(
     Fits a joint normalizing flow, draws synthetic samples for quantile-copula
     iterative proportional fitting, and scales the profile to neural total
     correlation.
+
+    For three or more variables the estimated order shares are approximate.
+    If the binned total correlation is too small to resolve the shares,
+    automatic binning retries with finer grids up to eight bins. An explicit
+    bin count is respected. A negative total correlation estimate or an
+    unresolved histogram with positive total correlation raises ValueError.
+    For two variables the single order is the native estimate.
 
     Parameters
     ----------
@@ -423,7 +431,7 @@ def connected_information(
     """
     d = _to_f64_2d(data)
     dt = _to_f64_2d(data_test) if data_test is not None else None
-    max_ord = None if maximum_order == -1 else int(maximum_order)
+    max_ord = None if maximum_order == -1 else maximum_order
     return _core.neural.connected_information(
         list(idxs),
         d,
@@ -431,8 +439,8 @@ def connected_information(
         max_ord,
         flow_kwargs,
         train_kwargs,
-        int(n_flow_samples),
+        n_flow_samples,
         n_bins,
-        int(seed),
+        seed,
         bool(verbose),
     )

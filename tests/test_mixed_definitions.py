@@ -179,3 +179,119 @@ def test_mixed_insufficient_data_and_bad_labels_are_explicit():
         mixed.shannon_entropy(d, c[1:])
     with pytest.raises(ValueError):
         mixed.partial_entropy_spectra(np.zeros((1, 10)), np.arange(10.0), num_samples=0)
+
+
+def test_separated_mixture_recovers_the_label_entropy_rate():
+    rng = np.random.default_rng(814)
+    d = rng.integers(0, 2, (1, 4000))
+    x = 100 * d + rng.normal(size=d.shape)
+    # The observed populations are separated by about 100 SDs.
+    # Conditioning on X therefore determines its label to float precision.
+    previous, current = d[0, :-1], d[0, 1:]
+    counts = np.bincount(previous * 2 + current).reshape(2, 2)
+    ref = -np.log(counts / counts.sum(axis=1, keepdims=True))[previous, current]
+    points, mean = mixed.mutual_information_rate(
+        (0,), (1,), d, x, lag=1, continuous_estimator="gaussian_mixture"
+    )
+    assert_allclose(points[0], ref, atol=1e-13, rtol=0)
+    assert_allclose(mean, ref.mean(), atol=1e-13, rtol=0)
+
+
+@pytest.mark.parametrize("lag,nd", [(1, 2), (2, 1)])
+def test_mixture_rates_marginalize_one_fitted_history(lag, nd):
+    d, x = observations(1600, seed=814)
+    d = d[:nd]
+    x += 50 * d[:1]
+    # Fit one joint law over the entire history. Project both the current
+    # and past scores from that law, retaining all latent mixture labels.
+    slices = [slice(lag - j, x.shape[1] - j) for j in range(lag + 1)]
+    history_d = np.vstack([d[:, s] for s in slices])
+    history_x = np.vstack([x[:, s] for s in slices])
+    args = {"lag": lag, "continuous_estimator": "gaussian_mixture"}
+
+    def rate(ids):
+        def row(i, j):
+            if i < nd:
+                return i + j * nd
+            return len(history_d) + i - nd + j * len(x)
+
+        past = [row(i, j) for i in ids for j in range(1, lag + 1)]
+        both = past + [row(i, 0) for i in ids]
+        return scores(history_d, history_x, both, True) - scores(
+            history_d, history_x, past, True
+        )
+
+    ids = (nd + 1, 0, nd)
+    h = rate(ids)
+    tc = sum(rate([i]) for i in ids) - h
+    dtc = sum(rate(s) for s in combinations(ids, 2)) - 2 * h
+    for f, expected in (
+        (mixed.shannon_entropy_rate, h),
+        (mixed.total_correlation_rate, tc),
+        (mixed.dual_total_correlation_rate, dtc),
+        (mixed.s_information_rate, tc + dtc),
+        (mixed.o_information_rate, tc - dtc),
+    ):
+        check(f(d, x, idxs=ids, **args), expected)
+    check(
+        mixed.mutual_information_rate((0,), (nd,), d, x, **args),
+        rate((0,)) + rate((nd,)) - rate((0, nd)),
+    )
+
+
+@pytest.mark.parametrize("mode", ["system_to_node", "node_to_system"])
+def test_mixture_decay_fits_the_selected_lagged_pair(mode):
+    d, x = observations(980, seed=1905)
+    x += 35 * d[:1]
+    x[1, 2:] += 20 * d[0, :-2]
+    selected = (0, 3)
+    lags = (0, 2, 5)
+    expected = []
+    for lag in lags:
+        n = x.shape[1] - lag
+        a, b = (slice(0, n), slice(lag, None))
+        if mode == "node_to_system":
+            a, b = b, a
+        # The selected system is (d1, x0) at a. The node at b is d0
+        # or x1. Both marginal densities must come from this aligned pair.
+        values = []
+        for label in (True, False):
+            states = np.vstack((d[1, a], d[0, b])) if label else d[1:, a]
+            obs = x[:1, a] if label else np.vstack((x[0, a], x[1, b]))
+            src, tgt = ((0, 2), (1,)) if label else ((0, 1), (2,))
+            joint = scores(states, obs, src + tgt, mixture=True)
+            marginal = sum(scores(states, obs, g, mixture=True) for g in (src, tgt))
+            values.append(max(0, (marginal - joint).mean()))
+        expected.append(values)
+    got = mixed.information_decay(
+        d,
+        x,
+        lags,
+        target_idxs=selected,
+        source_idxs=(1, 2),
+        mode=mode,
+        continuous_estimator="gaussian_mixture",
+    )
+    assert_allclose(got, np.array(expected).T, atol=2e-12)
+
+
+def test_lag_zero_needs_no_fit_when_the_system_contains_the_label():
+    # The last label is observed just once. The MI remains H(label).
+    d = np.array([[0, 0, 0, 1]])
+    x = np.ones_like(d, dtype=float)
+    expected = -(0.75 * np.log(0.75) + 0.25 * np.log(0.25))
+    for estimator in ("gaussian", "gaussian_mixture", "knn", "neural"):
+        got = mixed.information_decay(
+            d, x, (0,), target_idxs=(0,), continuous_estimator=estimator
+        )
+        assert_allclose(got, [[expected]])
+
+
+def test_sampled_tse_uses_selected_coordinate_order():
+    x = np.random.default_rng(42).normal(size=(128, 3))
+    x[:, 2] = x[:, 0] ** 2 + 0.05 * x[:, 2]
+    d = np.empty((0, len(x)), dtype=int)
+    opts = {"num_samples": 1, "continuous_estimator": "neural"}
+    value = mixed.tse_complexity(d, x.T, idxs=(2, 1, 0), **opts)
+    expected = mixed.tse_complexity(d, x.T[::-1], idxs=(0, 1, 2), **opts)
+    assert value == pytest.approx(expected, abs=1e-12)

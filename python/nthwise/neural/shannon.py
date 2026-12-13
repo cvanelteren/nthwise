@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from .utils import _to_f64_2d, NormalizingFlow
 
 
@@ -240,5 +241,5 @@ def kullback_leibler_divergence(
         Monte Carlo estimate of `D_KL(P || Q)` in nats.
     """
     return _core.neural.kullback_leibler_divergence(
-        flow_posterior, flow_prior, int(n_samples), int(seed)
+        flow_posterior, flow_prior, n_samples, seed
     )

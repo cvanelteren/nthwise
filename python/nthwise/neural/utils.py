@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 
 NormalizingFlow = _core.neural.NormalizingFlow
 
@@ -59,12 +60,12 @@ def initialize_flow(
         Untrained normalizing flow instance.
     """
     return NormalizingFlow(
-        dim=int(dim),
-        dim_context=int(dim_context),
-        num_layers=int(num_layers),
-        hidden_features=int(hidden_features),
+        dim=dim,
+        dim_context=dim_context,
+        num_layers=num_layers,
+        hidden_features=hidden_features,
         dropout_probability=float(dropout_probability),
-        seed=int(seed),
+        seed=seed,
     )
 
 
@@ -103,7 +104,7 @@ def train_flow(
         L2 weight decay penalty on flow parameters.
     convergence_threshold : float, default=0.0
         Early-stopping threshold on the exponential moving coefficient of
-        variation of epoch loss. Set `0.0` to disable early stopping.
+        variation of the standardized training loss. Set `0.0` to disable early stopping.
     alpha : float, default=0.1
         Smoothing factor for the running loss mean and variance used in early
         stopping.
@@ -122,14 +123,14 @@ def train_flow(
     flow.fit(
         d_arr,
         c_arr,
-        batch_size=int(batch_size),
+        batch_size=batch_size,
         lr=float(lr),
-        num_epochs=int(num_epochs),
+        num_epochs=num_epochs,
         weight_decay=float(weight_decay),
         convergence_threshold=float(convergence_threshold),
         alpha=float(alpha),
         verbose=bool(verbose),
-        seed=int(seed),
+        seed=seed,
     )
     return flow
 

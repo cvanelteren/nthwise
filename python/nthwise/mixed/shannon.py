@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from .utils import _check_mixed
 
 
@@ -40,7 +41,7 @@ def shannon_entropy(
         Average joint entropy in nats.
     """
     d, c = _check_mixed(discrete_vars, continuous_vars, continuous_estimator)
-    return _core.mixed.shannon_entropy(d, c, continuous_estimator, int(k))
+    return _core.mixed.shannon_entropy(d, c, continuous_estimator, k)
 
 
 def conditional_entropy(
@@ -77,13 +78,7 @@ def conditional_entropy(
         Average conditional entropy in nats.
     """
     d, c = _check_mixed(discrete_vars, continuous_vars, continuous_estimator)
-    assert conditional in {
-        "discrete",
-        "continuous",
-    }, "Please specify whether the conditioning variable is discrete or continuous."
-    return _core.mixed.conditional_entropy(
-        d, c, conditional, continuous_estimator, int(k)
-    )
+    return _core.mixed.conditional_entropy(d, c, conditional, continuous_estimator, k)
 
 
 def mutual_information(
@@ -119,7 +114,7 @@ def mutual_information(
         Average mutual information in nats.
     """
     d, c = _check_mixed(discrete_vars, continuous_vars, continuous_estimator)
-    return _core.mixed.mutual_information(d, c, continuous_estimator, int(k))
+    return _core.mixed.mutual_information(d, c, continuous_estimator, k)
 
 
 def conditional_mutual_information(
@@ -134,7 +129,9 @@ def conditional_mutual_information(
     """Compute conditional mutual information `I(X; Y | Z)` in nats over `(n_d, n_samples)` and `(n_c, n_samples)` data.
 
     Unified indices `0..n_d-1` address rows of `discrete_vars` and
-    `n_d..n_d+n_c-1` address rows of `continuous_vars`.
+    `n_d..n_d+n_c-1` address rows of `continuous_vars`. Coordinates in
+    `Z` are removed from both `X` and `Y` before fitting. Every remaining
+    continuous coordinate must be distinct across the three groups.
 
     Parameters
     ----------
@@ -163,7 +160,7 @@ def conditional_mutual_information(
     """
     d, c = _check_mixed(discrete_vars, continuous_vars, continuous_estimator)
     return _core.mixed.conditional_mutual_information(
-        list(idxs_x), list(idxs_y), list(idxs_z), d, c, continuous_estimator, int(k)
+        list(idxs_x), list(idxs_y), list(idxs_z), d, c, continuous_estimator, k
     )
 
 
@@ -209,5 +206,5 @@ def kullback_leibler_divergence(
     )
     dq, cq = _check_mixed(discrete_prior, continuous_prior, continuous_estimator)
     return _core.mixed.kullback_leibler_divergence(
-        dp, cp, dq, cq, continuous_estimator, int(k)
+        dp, cp, dq, cq, continuous_estimator, k
     )

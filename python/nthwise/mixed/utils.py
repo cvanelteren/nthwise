@@ -3,20 +3,18 @@
 from __future__ import annotations
 
 import numpy as np
-from numpy.typing import NDArray
+
+from .._typing import NDArray
+from ..utils.utils import _integer_labels
 
 VALID_CONTINUOUS_ESTIMATORS = {"gaussian", "gaussian_mixture", "knn", "neural"}
 
 
 def _i64_2d(arr: NDArray[np.integer]) -> NDArray[np.int64]:
-    a = np.asarray(arr)
-    if a.size and (a.dtype.kind not in "biuf" or not np.isfinite(a).all()
-                   or (a.dtype.kind == "f" and not np.equal(a, np.trunc(a)).all())
-                   or a.min() < -(2**63) or a.max() >= 2**63):
-        raise ValueError("Mixed discrete rows must contain finite integer labels in the int64 range")
+    a = _integer_labels(arr)
     if a.ndim == 1:
         a = a[None, :]
-    return np.ascontiguousarray(a, dtype=np.int64)
+    return a
 
 
 def _f64_2d(arr: NDArray[np.floating]) -> NDArray[np.float64]:

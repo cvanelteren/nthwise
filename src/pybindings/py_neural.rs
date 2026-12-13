@@ -502,6 +502,7 @@ fn co_information<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
+    crate::core_math::check_subset_size(idxs.len(), None).map_err(err_to_py)?;
     check_columns(&data, data_test.as_ref(), &[&idxs])?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;

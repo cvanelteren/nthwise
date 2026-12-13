@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from .utils import _check_mixed
 
 
@@ -47,7 +48,7 @@ def total_correlation(
         c,
         list(idxs) if idxs is not None else None,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -87,7 +88,7 @@ def dual_total_correlation(
         c,
         list(idxs) if idxs is not None else None,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -127,7 +128,7 @@ def s_information(
         c,
         list(idxs) if idxs is not None else None,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -170,7 +171,7 @@ def o_information(
         c,
         list(idxs) if idxs is not None else None,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -210,7 +211,7 @@ def description_complexity(
         c,
         list(idxs) if idxs is not None else None,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -250,7 +251,7 @@ def co_information(
         c,
         list(idxs) if idxs is not None else None,
         continuous_estimator,
-        int(k),
+        k,
     )
 
 
@@ -294,11 +295,11 @@ def tse_complexity(
         _core.mixed.tse_complexity(
             d,
             c,
-            int(num_samples),
+            num_samples,
             list(idxs) if idxs is not None else None,
             continuous_estimator,
-            int(k),
-            int(seed),
+            k,
+            seed,
         )
     )
 
@@ -314,9 +315,18 @@ def connected_information(
 ) -> list[float]:
     """Compute connected information across interaction orders in nats on `(n_d, n_samples)` and `(n_c, n_samples)` data.
 
-    Decomposes mixed total correlation across interaction orders `2..max_order`
+    For a single Gaussian, order two accounts for all total correlation.
+    Purely discrete selections use the empirical distribution directly.
+    Other selections decompose mixed total correlation across orders `2..maximum_order`
     using quantile discretization calibrated to the native mixed total
     correlation.
+
+    For three or more variables the estimated order shares are approximate.
+    If the binned total correlation is too small to resolve the shares,
+    automatic binning retries with finer grids up to eight bins. An explicit
+    bin count is respected. A negative total correlation estimate or an
+    unresolved histogram with positive total correlation raises ValueError.
+    For two variables the single order is the native estimate.
 
     Parameters
     ----------
@@ -350,6 +360,6 @@ def connected_information(
         list(idxs) if idxs is not None else None,
         maximum_order,
         continuous_estimator,
-        int(k),
+        k,
         n_bins,
     )

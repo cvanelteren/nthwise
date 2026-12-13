@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import numpy as np
-from numpy.typing import NDArray
+
 from .. import _core
+from .._typing import NDArray
 from .utils import _check_mixed
 
 
@@ -53,19 +54,18 @@ def alpha_synergistic_entropy(
     avg : float
         Average alpha-synergistic entropy in nats.
     """
-    assert definition in {"min", "max", "avg"}
     d, c = _check_mixed(discrete_vars, continuous_vars, continuous_estimator)
     ns = None if num_samples == -1 else num_samples
     return _core.mixed.alpha_synergistic_entropy(
         d,
         c,
         list(idxs) if idxs is not None else None,
-        int(alpha),
+        alpha,
         ns,
         definition,
         continuous_estimator,
-        int(k),
-        int(seed),
+        k,
+        seed,
     )
 
 
@@ -110,7 +110,6 @@ def partial_entropy_spectra(
     avg : list[float]
         Average partial entropy spectrum of length `n_vars` in nats.
     """
-    assert definition in {"min", "max", "avg"}
     d, c = _check_mixed(discrete_vars, continuous_vars, continuous_estimator)
     ns = None if num_samples == -1 else num_samples
     return _core.mixed.partial_entropy_spectra(
@@ -120,8 +119,8 @@ def partial_entropy_spectra(
         ns,
         definition,
         continuous_estimator,
-        int(k),
-        int(seed),
+        k,
+        seed,
     )
 
 
@@ -172,7 +171,6 @@ def partial_kullback_leibler_spectra(
     avg : list[float]
         Average partial KL spectrum of length `n_vars` in nats.
     """
-    assert definition in {"min", "max", "avg"}
     dp, cp = _check_mixed(
         discrete_posterior, continuous_posterior, continuous_estimator
     )
@@ -187,8 +185,8 @@ def partial_kullback_leibler_spectra(
         ns,
         definition,
         continuous_estimator,
-        int(k),
-        int(seed),
+        k,
+        seed,
     )
 
 
@@ -236,7 +234,6 @@ def partial_total_correlation_spectra(
     avg : list[float]
         Average partial total correlation spectrum of length `n_vars` in nats.
     """
-    assert definition in {"min", "max", "avg"}
     d, c = _check_mixed(discrete_vars, continuous_vars, continuous_estimator)
     ns = None if num_samples == -1 else num_samples
     return _core.mixed.partial_total_correlation_spectra(
@@ -246,8 +243,8 @@ def partial_total_correlation_spectra(
         ns,
         definition,
         continuous_estimator,
-        int(k),
-        int(seed),
+        k,
+        seed,
     )
 
 
@@ -298,7 +295,6 @@ def partial_information_spectra(
     avg : list[float]
         Average partial information spectrum of length `len(inputs)` in nats.
     """
-    assert definition in {"min", "max", "avg"}
     d, c = _check_mixed(discrete_vars, continuous_vars, continuous_estimator)
     ns = None if num_samples == -1 else num_samples
     return _core.mixed.partial_information_spectra(
@@ -309,6 +305,6 @@ def partial_information_spectra(
         ns,
         definition,
         continuous_estimator,
-        int(k),
-        int(seed),
+        k,
+        seed,
     )

@@ -6,14 +6,18 @@ import io
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
+from types import ModuleType
+from typing import get_origin
 from urllib.error import HTTPError
 
 import nthwise
+import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +34,14 @@ def release():
 
 def test_package_version():
     assert nthwise.__version__ == importlib.metadata.version("nthwise")
+
+
+def test_numpy_120_array_annotations(monkeypatch):
+    # NumPy 1.20 ships ArrayLike but lacks the NDArray alias.
+    monkeypatch.setitem(sys.modules, "numpy.typing", ModuleType("numpy.typing"))
+    typing_file = Path(nthwise.__file__).with_name("_typing.py")
+    array = runpy.run_path(str(typing_file))["NDArray"]
+    assert get_origin(array[np.float64]) is np.ndarray
 
 
 @pytest.mark.parametrize(

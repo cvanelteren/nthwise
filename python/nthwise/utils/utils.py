@@ -8,7 +8,43 @@ from math import fsum, isfinite
 from typing import Callable
 
 import numpy as np
-from numpy.typing import NDArray
+
+from .._typing import NDArray
+
+
+def _integer_labels(data) -> NDArray[np.int64]:
+    """Keep integer labels exact when signed and unsigned inputs mix."""
+    a = np.asarray(data)
+    if not isinstance(data, np.ndarray) and a.dtype.kind == "f":
+        # NumPy may promote a list without any floats to float64, even
+        # when every original integer fits in int64.
+        a = np.asarray(data, dtype=object)
+    error = "Discrete rows must contain finite integer labels in the int64 range"
+    if a.size:
+        if a.dtype.kind == "O":
+            for value in a.flat:
+                if isinstance(value, (float, np.floating)):
+                    if not np.isfinite(value) or value != np.trunc(value):
+                        raise ValueError(error)
+                # NumPy classifies timedelta64 as an integer, but it
+                # represents a duration and cannot name an integer class.
+                elif isinstance(value, np.timedelta64) or not isinstance(
+                    value, (int, np.integer, np.bool_)
+                ):
+                    raise TypeError(error)
+                if not -(2**63) <= int(value) < 2**63:
+                    raise ValueError(error)
+        elif a.dtype.kind == "f":
+            if (
+                not np.isfinite(a).all()
+                or not np.equal(a, np.trunc(a)).all()
+                or a.min() < -(2**63)
+                or a.max() >= 2**63
+            ):
+                raise ValueError(error)
+        elif a.dtype.kind not in "biu" or int(a.max()) >= 2**63:
+            raise ValueError(error)
+    return np.ascontiguousarray(a, dtype=np.int64)
 
 
 def _integer_lags(lags: Iterable[int]) -> list[int]:
@@ -30,13 +66,24 @@ def _representational_complexity(
     """Atom-weighted access order, defined for a nonzero finite total."""
     if comparator not in (min, max, np.min, np.max):
         raise AssertionError("The comparator must be min or max.")
-    total = fsum(avg.values())
-    if total == 0 or not isfinite(total):
+    scale = max(map(abs, avg.values()), default=0.0)
+    if not scale or not all(map(isfinite, avg.values())):
         raise ValueError("Representational complexity needs a nonzero finite total.")
-    return fsum(
-        weight * comparator([len(source) for source in atom])
-        for atom, weight in avg.items()
-    ) / total
+    # A signed decomposition of zero can leave a residual of a few ulps.
+    # Scale relative to the atoms so a uniformly small signal stays valid.
+    total = fsum(w / scale for w in avg.values())
+    magnitude = fsum(abs(w) / scale for w in avg.values())
+    if abs(total) <= 16 * np.finfo(float).eps * magnitude:
+        raise ValueError(
+            "Representational complexity needs a resolvable nonzero total."
+        )
+    return (
+        fsum(
+            (weight / scale) * comparator([len(source) for source in atom])
+            for atom, weight in avg.items()
+        )
+        / total
+    )
 
 
 def check_idxs(

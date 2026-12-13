@@ -19,6 +19,7 @@ pub mod knn;
 pub mod neural;
 pub mod mixed;
 pub mod impact;
+mod spectra;
 
 #[cfg(feature = "python")]
 mod pybindings;

@@ -1,8 +1,12 @@
 # Mathematical audit of nthwise
 
-**12 December 2026.** The starting revision was `862b00a`. This report describes the
-corrected workspace. A passing comparison with another package can leave a
-shared error undetected. The tests therefore start with sums over states,
+The [13 December follow-up audit](GAUNTLET.md) covers the changes since
+`v0.3.1`, the results to revisit and the latest verification runs.
+
+The original review began on 12 December 2026 at `862b00a`. The measure
+definitions below include follow-up clarifications. A passing comparison
+with another package can leave a shared error undetected. The tests
+therefore start with sums over states,
 density evaluations, distance matrices or spectral matrices.
 
 The main discrepancies affected Chao–Shen entropy, finite-support MI bias,
@@ -271,8 +275,13 @@ The order-$k$ contribution is $H(Q_{k-1})-H(Q_k)$ for $k\ge2$.
 The full profile sums to TC because $Q_1$ is the product and $Q_n=P$.
 A profile stopped at a lower order need not sum to TC.
 Since all fits share the univariate marginals, each gap also equals
-$TC(Q_k)-TC(Q_{k-1})$. The code uses this form, with zero at order one
-and the observed TC at full order. See the Lean theorem `connected_tc`.
+$TC(Q_k)-TC(Q_{k-1})$. The high-precision path uses this form for
+near-product tables. In the general solver the same gap equals
+$D(P\|Q_{k-1})-D(P\|Q_k)$. The code evaluates the residual directly
+to retain small high-order contributions. When the difference is small
+relative to the residual, it uses $D(Q_k\|Q_{k-1})$, bounded by the
+remaining dependence. The Lean results `connected_tc` and
+`connected_divergences` give the identities for exact projections.
 [Schneidman et al.](https://arxiv.org/abs/physics/0307072) give the
 construction. Under a Gaussian model the covariance determines the law,
 so all dependence is present by order two.
@@ -301,12 +310,15 @@ so all dependence is present by order two.
   solution. Tests check the prescribed covariance blocks and this inverse
   constraint.
 - **KNN, neural and mixed.** For two variables the profile is native TC.
-  For larger continuous systems the code bins by quantile, fits a discrete
-  profile and converts bits to nats. Neural profiles use samples from a
-  joint flow. When native TC is positive and binned TC exceeds $10^{-9}$
-  nats the code rescales by their ratio. Otherwise the profile retains the
-  discrete scale. These order assignments are approximations. Changing
-  bins or the fitted flow can change them.
+  A single Gaussian assigns all TC to order two. Purely discrete
+  selections use the empirical distribution. Otherwise for three or
+  more variables, estimate the order shares by quantile binning and
+  scale them to native TC. Neural profiles bin samples from the joint
+  flow. If binned TC is at most $10^{-9}$ nats, automatic binning retries
+  with twice as many bins up to eight. No decomposition is returned
+  when a positive TC cannot be allocated across orders or the native
+  estimate is negative. A zero estimate gives a zero profile. Order
+  shares can change with the bin count or fitted flow.
 
 [Maximum-entropy tests](tests/test_maxent_definitions.py) check all
 constrained margins and $H(Q)-H(P)=D(P\|Q)$ on 840 reproducible tables.
@@ -359,15 +371,30 @@ entropy. Take their minimum. Then $R=a-U_A$, $U_B=b-R$ and
 $\mathrm{Syn}=j-a-b+R$. This is the edge-minimum construction of
 [James et al.](https://arxiv.org/pdf/1709.06653) and
 [Kay and Ince](https://arxiv.org/pdf/1803.02030).
-Discrete and Gaussian implementations solve these constraints. The KNN
-and mixed continuous implementations approximate the conditional product
-by resampling donors. The flow version samples a conditional model.
+Discrete and Gaussian implementations solve these constraints. For a
+Gaussian law, the pairwise constraints specify the full covariance.
+For the conditional product, the missing cross covariance is
+$\Sigma_{AT}\Sigma_{TT}^{-1}\Sigma_{TB}$. Equivalently, the increments
+for $A$ are $a$, $a-I_{Q_i}(A;B)$ and $I_{Q_k}(A;T\mid B)$. Using the
+lower-MI predictor to compute this minimum protects a small contribution
+from cancellation against the other predictor's information.
+
+The KNN and mixed estimators approximate the conditional product by
+permuting the lower-MI predictor three times. Each permutation keeps
+the other predictor paired with the observed target. Discrete target
+states define separate donor pools, and continuous targets use nearby
+observations without replacement. The autoregressive flow instead
+orders the groups by their column indices, draws the first conditional
+on the target and fits the completed model on a training draw. Held-out
+rows get an independent draw for evaluation. This fixed ordering makes
+swapping groups interchange their unique contributions. Reordering
+the coordinates within a group can still change a fitted flow.
 For these estimators the predicted loss on the pairwise edge is the
 fraction of binned joint MI lost in the pairwise fit, clipped to
 $[0,1]$ and multiplied by native joint MI. The implementation uses
 zero loss if binned joint MI is at most $10^{-9}$ bits or the native
-estimate is nonpositive. Finite-sample asymmetry and negative
-contributions remain possible.
+estimate is nonpositive. These approximations can have sampling error
+and negative contributions.
 
 ### Published decomposition examples
 
@@ -485,6 +512,199 @@ an error or a nonfinite result, depending on the operation. The
 [Gaussian checks](tests/test_gaussian_definitions.py) compare log densities
 with SciPy and verify covariance constraints and spectral integrals.
 
+The global differential entropy uses volume in the full coordinate
+space, so a singular Gaussian has value $-\infty$. For an observation on
+a positive-rank linear support the local score uses volume on that
+support. Let $B$ be linearly independent coordinates of the marginal
+$X$ and write $X=AB$ after centering. As long as conditioning preserves
+the marginal rank, the volume correction is independent of the
+conditional covariance,
+
+$$
+h(x\mid y)=h(b\mid y)+\tfrac12\log\det(A^\top A)
+=h(b\mid y)+\tfrac12\log\frac{\operatorname{pdet} C_X}{\det C_B}.
+$$
+
+Here $\operatorname{pdet}$ multiplies the positive eigenvalues.
+For $C_B=LL^\top$, the squared support volume of $AL$ equals
+$\det((AL)^\top AL)$. Lean proves the [volume ratio](formal/Information.lean)
+for any nonsingular $L$. A point mass or a loss of marginal rank under
+conditioning gives a local score of $-\infty$ on the joint support.
+The [regression cases](tests/test_gauntlet_gaussian.py) include an
+empty conditioning group, independent noise, repeated channels and
+a known direction within a higher-dimensional target.
+
+A small angle between rows can contribute appreciable area when the
+two rows have large physical units. For a sensitive fit the [sample
+calculation](src/gaussian/empirical.rs) computes that area from exact
+cross moments of the binary observations. Let $B$ contain the retained
+centered rows divided by $\sqrt{N}$ and let $E=RB$ be their successive
+orthogonal residuals, ordered by largest remaining physical variance.
+The map $R$ is a permutation followed by a unit triangular matrix,
+so $\det(R)^2=1$. If $AB$ gives the fitted rows in physical units and
+$Q=(AB)E^\top$, then
+
+$$
+\det(A^\top A)=\frac{\det(Q^\top Q)}{\det(BB^\top)^2}.
+$$
+
+[Lean](formal/Information.lean) checks this identity for any such $R$ and
+nonsingular $BB^\top$. Each row that lies exactly in the span retains
+all its coefficients, even when some angles are very small. For a row
+that only agrees to measurement precision, the calculation first looks
+for a single direction that explains the row to that precision. Among
+nearly parallel candidates it prefers a multiple that reproduces every
+stored measurement. Otherwise it uses the first projection that meets
+the residual tolerance below. This keeps rounding noise in a scaled
+copy from acquiring a large coefficient on a channel with tiny physical
+units. The decision applies to each row independently.
+
+The centered slope itself can be a poor way to identify a stored
+multiple if the observations have a large offset. The fit checks
+whether any binary64 multiplier could reproduce the entire input row.
+For a fixed $x$, the rounded value of $s|x|$ is nondecreasing for
+$s\ge0$. Every mismatched observation therefore excludes one side of
+the current multiplier. If several directions fit all stored values,
+the smallest centered residual determines the choice. For a centered
+channel $p$ and its best slope $b$, the excess squared error of a
+different slope $c$ is $(c-b)^2\sum_i p_i^2$.
+[Lean](formal/Information.lean) proves this equality and strict
+optimality when $p$ has positive variance. This convention
+cannot identify a unique source in every dataset. The [ambiguity
+test](tests/test_gauntlet_gaussian.py) constructs 37 observations for
+which both $1.8A$ and $1.799999986588955B$ give identical stored values.
+
+On an exact tie in the centered residual, the fitted row is the mean
+of the distinct projections. Repeated copies of an axis receive no
+extra weight in this decision. For $r$ equally good fits $f_j$ with
+$\lVert x-f_j\rVert^2=L$, the mean $\bar f$ satisfies
+
+$$
+\lVert x-\bar f\rVert^2
+=L-\frac{1}{r}\sum_j\lVert f_j-\bar f\rVert^2\le L.
+$$
+
+[Lean](formal/Information.lean) checks the inequality for any nonempty
+finite collection of fits. The average removes the dependence on input
+order. It represents a choice among indistinguishable measurements.
+
+The choice of measured coordinates can also matter in a fit with both
+exact and approximate dependencies. For sensitive volumes with at
+least two redundant coordinates, the [exact moments](src/core_math/moments.rs)
+distinguish directions participating in exact linear relations after
+centering. Proportional rows count as a single direction. For candidates
+whose unexplained standard deviations, relative to their original
+values, differ by less than the measurement tolerance, the fit gives
+priority to such a relation. The [examples](tests/test_gauntlet_gaussian.py)
+include both a rounded copy and a further exact copy of the rounded one.
+
+#### Numerical rank of a Gaussian law
+
+If observations determine the covariance, close linear relations can
+be lost by rounding each entry independently. The [empirical Gaussian
+calculation](src/gaussian/empirical.rs) uses two-part centered values
+and products to recover small innovations on affected paths. With a
+supplied covariance the entries define the model. A covariance computed
+elsewhere may already contain rounding or regularization errors.
+
+For example, consider centered sample rows $X$ and $Z$ of unit variance
+with zero cross moment and let $Y=X+rZ$. At $r=2^{-34}$, the variance
+$1+r^2$ rounds to one in binary64. The individual measurements can still
+resolve $Y-X$. When the Gram matrix loses precision, the fitted model
+projects the centered rows directly in binary units and repeats the
+projection to remove any remaining component along an earlier row.
+The [calculation](src/core_math/support.rs) treats a residual standard
+deviation up to $16$ times machine epsilon times the original standard
+deviation as numerical noise. This tolerance concerns the angle between
+measured rows. It is not a statistical test. The regression slope
+$b=\sum_i p_i x_i/\sum_i p_i^2$ gives $\sum_i p_i(x_i-bp_i)=0$
+and $\sum_i x_i^2=b^2\sum_i p_i^2+\sum_i(x_i-bp_i)^2$.
+
+When a fitted marginal contains several measurements of the same axis,
+choosing a representative by position can introduce a signed error in a
+different, small direction. The [measurement comparison](src/gaussian/measurements.rs)
+aligns signs and binary units and compares the RMS of the centered
+difference against $16\epsilon$ times the smaller standard deviation.
+For uncentered differences $d_i$ and any offset $c$,
+$(d_i-d_j)^2\le 2\sum_t(d_t-c)^2$. This gives a quick rejection
+test. The final comparison uses exact moments.
+
+The fit averages distinct measurements only within one marginal and
+only when they have the same set of neighbors under this comparison.
+This keeps the endpoints of a chain of close measurements separate.
+An exact relation that connects a measurement to a distinct direction
+outside the group takes precedence over pooling. A repeated observation
+axis retains its physical contribution to the volume. The reference
+calculation in the [support checks](tests/audit_support.py) uses rational
+values to recover the common direction before rounding about its midrange.
+
+For conditional densities and information, each marginal first resolves
+its own coordinates. Expressing the marginal in successive innovations
+allows a small direction to retain its own scale when conditioning.
+Given marginal and conditional covariances $C$ and $K$ on the retained
+coordinates and an invertible change of basis $A$,
+
+$$
+\frac{\det(ACA^\top)}{\det(AKA^\top)}
+=\frac{\det C}{\det K}.
+$$
+
+[Lean](formal/Information.lean) checks this identity and the screening
+inequality above. The density retains the factor for the change of
+units. Resolving very small angles in a fitted law still depends on
+the measurement precision and the rank convention.
+
+The same calculation gives the fitted Gaussian conditional product for
+multivariate targets. Let $P$ denote the orthogonal projection onto the
+span of the centered target rows, and let $A,B$ be the two blocks of
+centered source observations. Use the augmented rows
+
+$$
+U=[AP,\ A-AP,\ 0],\qquad V=[BP,\ 0,\ B-BP].
+$$
+
+Then $UU^\top=AA^\top$, $VV^\top=BB^\top$ and $UV^\top=APB^\top$.
+Dividing all three Gram matrices by the same sample count preserves the
+information ratio. This constructs the conditional product even when a
+small residual variance would disappear in the completed covariance.
+[Lean](formal/Information.lean) checks the residual identity and these
+three matrix equalities under $P=P^\top=P^2$.
+
+For a positive definite covariance $C$, let $P=C^{-1}$ and $b=P_{:,i}$.
+Then $b^\top Cb=P_{ii}$. Write $s_j=\sqrt{C_{jj}}$ and assume that
+$|E_{jk}|\le u s_js_k$ for the entrywise error $E$. The triangle
+inequality gives
+
+$$
+\left|b^\top E b\right|\le u\left(\sum_j |b_j|s_j\right)^2.
+$$
+
+Several successive regressions can hide a direction even when no
+individual residual is small. For the correlation matrix $R$, put
+coordinate $i$ last. Each normalized pivot is at most one and the final
+one is $1/(R^{-1})_{ii}$. Their product $\det R$ therefore bounds the
+final pivot from below for every ordering. A small product triggers
+a check of the inverse factor or a direct projection of the observations.
+The [chain tests](tests/test_gauntlet_gaussian.py) compare both orders
+of the sources and check the contribution of every observation.
+
+For borderline pivots the [factorization](src/core_math.rs) compares
+$P_{ii}$ with this bound for each column. It uses $u=2^{-53}$ as
+the rounding scale for normal binary64 entries. An independent channel
+has zero coefficient in the old columns and adds no uncertainty there.
+[Lean](formal/Information.lean) checks the identity, the bound and the
+positive variance conclusion when $P_{ii}$ strictly exceeds that bound.
+The proof assumes the bound on $E$. It does not bound errors from
+earlier computations or determine the rank of the population law.
+
+For a singular model the [support calculation](src/core_math/support.rs)
+selects an independent set in scaled coordinates. It checks small
+candidate directions against principal submatrices before computing
+volumes in the original units. The [tests](tests/test_gauntlet_gaussian.py)
+include a full-dimensional model for collinear observations and a
+rank-deficient fit to those same observations. The spectral estimator
+uses a separate criterion for the rank of each frequency bin.
+
 ### Nearest neighbors
 
 Use the distance $r$ to the $k$th other point. For an $L_p$ unit ball,
@@ -596,6 +816,11 @@ weights on $D(P_{C\mid d}\|Q_{C\mid d})$ and add $D(P_D\|Q_D)$.
   is still a sample estimate. For a discrete label and continuous
   observations, `mixture_mi_le` proves the upper bound by label entropy
   for shared component densities and empirical class weights.
+  Static measures and finite-history rates retain unselected labels
+  when fitting components. Decay and impact fit the aligned system and
+  target pair at each lag. A continuous-only pair has one component,
+  even when other discrete rows distinguish subpopulations. In this case
+  the lag-zero result can differ from the static mixture estimate.
   See the discussion of mixture entropy in
   [Kolchinsky and Tracey](https://artemyk.github.io/assets/pdf/papers/Kolchinsky_Tracey_2017_Estimating%20Mixture%20Entropy%20with%20Pairwise%20Distances.pdf).
 * `knn` and `neural` estimate conditional densities within groups. Small
@@ -634,8 +859,10 @@ purely discrete limits and time ordering.
 * Sample entropy is $-\log(A/B)$ with $N-m$ extendible templates,
   $B$ matches at length $m$ and $A$ matches at $m+1$. The same-series
   statistic excludes self matches and by default scales the radius by
-  the population standard deviation. Cross-sample entropy standardizes
-  each series and retains cross pairs at equal times. The default uses
+  the population standard deviation, rounded before multiplying by $r$.
+  Cross-sample entropy standardizes each series by its own population
+  standard deviation and retains cross pairs at equal times. A constant
+  series maps to zero. The default uses
   maximum distance. Matches include the boundary at the computed
   distance. For the series $(0,1,2,3)$, $m=2$, Euclidean distance and
   raw $r=\sqrt{3}$, both templates still match at length three. Squaring
@@ -644,6 +871,17 @@ purely discrete limits and time ordering.
   matches, including the undefined case $A=B=0$.
   See [Richman and colleagues](https://www.wavemetrics.com/sites/default/files/2018-10/04RichmanMoorman_SampleEntropyChapter.pdf)
   and the [template count tests](tests/test_knn_definitions.py).
+
+  At zero cross-sample tolerance, let $u_i=Nx_i-\sum_j x_j$ and
+  $V_X=N\sum_j x_j^2-(\sum_j x_j)^2$. Expressing a row in integer
+  multiples of a binary unit leaves $z_i=u_i/\sqrt{V_X}$ unchanged.
+  Equality of standardized values from two nonconstant rows is
+  equivalent to equality of the signed squares $u_i|u_i|/V_X$ and
+  $v_j|v_j|/V_Y$. The [implementation](src/knn/templates.rs) compares
+  integer cross products. The [Lean results](formal/TemplateCounts.lean)
+  cover the equality test and a sufficient separation bound for small
+  positive radii. The [boundary tests](tests/test_gauntlet_knn.py)
+  compare direct enumeration at a rounded distance and its neighbors.
 
 ### Gaussian spectral rates
 
@@ -678,6 +916,16 @@ the innovation within $10^{-12}$ nats per sample. A log determinant
 for a finite rate requires full spectral rank. Too few Welch
 segments or singular matrices cannot justify a finite Gaussian rate.
 
+For a fixed invertible map $X=LZ$, detrending, windowing and Fourier
+transformation all commute with $L$. Consequently $F_X=LF_ZL^\top$
+for real $L$, and the entropy per bin increases by $\log|\det L|$.
+When the normalized spectral volume is small, the [Welch calculation](src/gaussian.rs)
+uses orthogonalized time series and restores the log volume separately
+for each required block. This protects nearly collinear sources before
+forming cross products. An empty bin or unresolved rank still prevents
+a finite rate. The [source transformation tests](tests/test_gauntlet_gaussian.py)
+compare against the unmixed SciPy spectra with odd and even window lengths.
+
 ### Integrated mutual information, node roles and causal impact
 
 The relevant sources are van Elteren, Quax and Sloot
@@ -708,14 +956,35 @@ in all five sample estimators. The reference calculations align the
 observations explicitly before forming the empirical table, correlation,
 neighbor counts, conditional flow or Gaussian mixture.
 
+At lag $\Delta$, a KSG estimate has $M=N-\Delta$ aligned observations.
+Each observation has $M-1$ potential neighbors, so the static and
+lagged estimators both require $1\le k<M$. The [short-window tests](tests/test_gauntlet_knn.py)
+count distances directly for $M=k+1$ and $M=k+2$. Having enough points
+to define the statistic does not imply a small estimation error.
+
+The Gaussian curve fits the aligned observations at every lag with the
+same [innovation calculation](#numerical-rank-of-a-gaussian-law) used
+for local scores. For independent unit-variance $X,Z,U$, the two sources
+$(X,X+rZ)$ recover $Z$ whenever $r\ne0$. Given the sources, the variance
+of $Z+U$ falls from two to one. The information is therefore $\tfrac12\log 2$
+nats for every resolved nonzero $r$. The [lag tests](tests/test_gauntlet_impact.py)
+include changes of units and both time directions. A genuinely singular
+joint fit still raises an error for the decay curve.
+
 For a row-stochastic transition matrix $P$ the exact joint law at lag
-$\Delta$ is $\operatorname{diag}(\pi_0)P^\Delta$. An initial partition
+$\Delta$ is $\operatorname{diag}(\pi_0)P^\Delta$. Each transition index
+is a distinct full state even when the observation table maps several
+indices to the same vector of node values. An initial partition
 restricts and renormalizes $\pi_0$ and propagation uses the full $P$.
-An empirical partition selects starting times. Neither operation
+An empirical partition selects starting times in $0\le t<N-\max\Delta$
+so the same starting times contribute at every lag. The unpartitioned
+sample estimator uses all $N-\Delta$ pairs at each lag. Neither operation
 conditions on remaining in that partition throughout the trajectory.
-The stationary fallback iterates $(I+P)/2$ from uniform weights to
-handle periodic chains. Reducible chains can have several stationary
-laws. Pass the intended initial law when the choice matters.
+The default stationary law uses [Grassmann–Taksar–Heyman state
+reduction](https://arxiv.org/html/2604.14347v1). Summing the outgoing
+off-diagonal probabilities keeps very slow transitions visible. For
+reducible chains, each closed class has its absorption probability from
+a uniform start. Pass the intended initial law when the choice matters.
 
 **Time convention.** The fit uses nonnegative amplitudes and a floor
 $\omega$ with one or two exponential terms. Let $u=\Delta-\Delta_0$,
@@ -743,7 +1012,9 @@ Exact Markov propagation supplies the curve. The fitted floor is an
 extrapolation over the supplied time range. For a finite irreducible
 aperiodic chain $P^\Delta$ converges to identical rows and the true MI
 limit is zero. A slow mode can yield a positive fitted floor on a
-shorter window. For Eq. 4 the code min–max scales each of the two
+shorter window. The fitter requires $cT\geq 1.5$ for each transient.
+It rescales both axes during optimization and restores the original
+units of the parameters and impact. For Eq. 4 the code min–max scales each of the two
 node-by-partition tables globally, then subtracts the maximum scaled
 $\omega$ from the maximum scaled $\mu$ per node. A constant table
 contributes zero. The two maxima may occur in different partitions.
@@ -825,6 +1096,10 @@ raw counts, smoothing, merging and normalization. The
 [example tests](tests/test_epid.py) include the paper's synthetic cases.
 
 ## Verification
+
+These are the results of the **12 December review**. For the later
+builds, adversarial checks and expanded proofs, see the
+[follow-up verification](GAUNTLET.md#verification).
 
 ### Evidence and limits
 

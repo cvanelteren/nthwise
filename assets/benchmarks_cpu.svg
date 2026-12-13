@@ -45,7 +45,7 @@ L 142.475 38.13
      </g>
      <g id="line2d_2"/>
      <g id="text_1">
-      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle" x="142.475" y="268.11" transform="rotate(-0 142.475 268.11)">1×</text>
+      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #1e1926" x="142.475" y="268.11" transform="rotate(-0 142.475 268.11)">1×</text>
      </g>
     </g>
     <g id="xtick_2">
@@ -56,7 +56,7 @@ L 266.560237 38.13
      </g>
      <g id="line2d_4"/>
      <g id="text_2">
-      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle" x="266.560237" y="268.11" transform="rotate(-0 266.560237 268.11)">10×</text>
+      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #1e1926" x="266.560237" y="268.11" transform="rotate(-0 266.560237 268.11)">10×</text>
      </g>
     </g>
     <g id="xtick_3">
@@ -67,7 +67,7 @@ L 390.645473 38.13
      </g>
      <g id="line2d_6"/>
      <g id="text_3">
-      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle" x="390.645473" y="268.11" transform="rotate(-0 390.645473 268.11)">100×</text>
+      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #1e1926" x="390.645473" y="268.11" transform="rotate(-0 390.645473 268.11)">100×</text>
      </g>
     </g>
     <g id="text_4">
@@ -79,30 +79,30 @@ L 390.645473 38.13
      <g id="line2d_7"/>
      <g id="text_5">
       <!-- PID $I_{\mathrm{dep}}$ (3 vars, IPF) -->
-      <g transform="translate(41.475 53.873889)">
+      <g style="fill: #1e1926" transform="translate(41.475 53.873889)">
        <text>
-        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">P</tspan>
-        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">I</tspan>
-        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">D</tspan>
-        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="34.167694" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="36.947693" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">(</tspan>
-        <tspan x="40.277695" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">3</tspan>
-        <tspan x="45.837692" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="48.617691" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">v</tspan>
-        <tspan x="53.617691" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">a</tspan>
-        <tspan x="59.177689" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">r</tspan>
-        <tspan x="62.50769" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">s</tspan>
-        <tspan x="67.50769" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">,</tspan>
-        <tspan x="70.287689" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="73.067688" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">I</tspan>
-        <tspan x="75.847687" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">P</tspan>
-        <tspan x="82.517685" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">F</tspan>
-        <tspan x="88.627686" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">)</tspan>
-        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'">I</tspan>
-        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'">d</tspan>
-        <tspan x="26.121979" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'">e</tspan>
-        <tspan x="30.013977" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'">p</tspan>
+        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">P</tspan>
+        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">I</tspan>
+        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">D</tspan>
+        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="34.167694" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="36.947693" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">(</tspan>
+        <tspan x="40.277695" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">3</tspan>
+        <tspan x="45.837692" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="48.617691" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">v</tspan>
+        <tspan x="53.617691" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">a</tspan>
+        <tspan x="59.177689" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">r</tspan>
+        <tspan x="62.50769" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">s</tspan>
+        <tspan x="67.50769" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">,</tspan>
+        <tspan x="70.287689" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="73.067688" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">I</tspan>
+        <tspan x="75.847687" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">P</tspan>
+        <tspan x="82.517685" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">F</tspan>
+        <tspan x="88.627686" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">)</tspan>
+        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">I</tspan>
+        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #1e1926">d</tspan>
+        <tspan x="26.121979" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #1e1926">e</tspan>
+        <tspan x="30.013977" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #1e1926">p</tspan>
        </text>
       </g>
      </g>
@@ -111,33 +111,33 @@ L 390.645473 38.13
      <g id="line2d_8"/>
      <g id="text_6">
       <!-- PID $I_{\mathrm{pm}}$ (3 → 1, 18 atoms) -->
-      <g transform="translate(18.375 78.061667)">
+      <g style="fill: #1e1926" transform="translate(18.375 78.061667)">
        <text>
-        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">P</tspan>
-        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">I</tspan>
-        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">D</tspan>
-        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="32.214688" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="34.994687" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">(</tspan>
-        <tspan x="38.324689" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">3</tspan>
-        <tspan x="43.884686" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="46.664685" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">→</tspan>
-        <tspan x="56.66467" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="59.444669" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">1</tspan>
-        <tspan x="65.004666" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">,</tspan>
-        <tspan x="67.784665" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="70.564664" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">1</tspan>
-        <tspan x="76.124661" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">8</tspan>
-        <tspan x="81.684659" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="84.464658" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">a</tspan>
-        <tspan x="90.024655" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">t</tspan>
-        <tspan x="92.804654" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">o</tspan>
-        <tspan x="98.364651" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">m</tspan>
-        <tspan x="106.694638" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">s</tspan>
-        <tspan x="111.694638" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">)</tspan>
-        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'">I</tspan>
-        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'">p</tspan>
-        <tspan x="26.121979" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'">m</tspan>
+        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">P</tspan>
+        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">I</tspan>
+        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">D</tspan>
+        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="32.214688" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="34.994687" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">(</tspan>
+        <tspan x="38.324689" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">3</tspan>
+        <tspan x="43.884686" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="46.664685" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">→</tspan>
+        <tspan x="56.66467" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="59.444669" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">1</tspan>
+        <tspan x="65.004666" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">,</tspan>
+        <tspan x="67.784665" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="70.564664" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">1</tspan>
+        <tspan x="76.124661" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">8</tspan>
+        <tspan x="81.684659" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="84.464658" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">a</tspan>
+        <tspan x="90.024655" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">t</tspan>
+        <tspan x="92.804654" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">o</tspan>
+        <tspan x="98.364651" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">m</tspan>
+        <tspan x="106.694638" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">s</tspan>
+        <tspan x="111.694638" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">)</tspan>
+        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">I</tspan>
+        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #1e1926">p</tspan>
+        <tspan x="26.121979" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #1e1926">m</tspan>
        </text>
       </g>
      </g>
@@ -145,40 +145,40 @@ L 390.645473 38.13
     <g id="ytick_3">
      <g id="line2d_9"/>
      <g id="text_7">
-      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: end" x="133.475" y="102.334601" transform="rotate(-0 133.475 102.334601)">Connected Info (4 vars, IPF)</text>
+      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: end; fill: #1e1926" x="133.475" y="102.334601" transform="rotate(-0 133.475 102.334601)">Connected Info (4 vars, IPF)</text>
      </g>
     </g>
     <g id="ytick_4">
      <g id="line2d_10"/>
      <g id="text_8">
       <!-- PID $I_{\mathrm{sx}}$ (3 → 1, 18 atoms) -->
-      <g transform="translate(21.075 126.437222)">
+      <g style="fill: #1e1926" transform="translate(21.075 126.437222)">
        <text>
-        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">P</tspan>
-        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">I</tspan>
-        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">D</tspan>
-        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="29.491699" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="32.271698" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">(</tspan>
-        <tspan x="35.6017" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">3</tspan>
-        <tspan x="41.161697" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="43.941696" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">→</tspan>
-        <tspan x="53.941681" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="56.72168" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">1</tspan>
-        <tspan x="62.281677" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">,</tspan>
-        <tspan x="65.061676" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="67.841675" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">1</tspan>
-        <tspan x="73.401672" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">8</tspan>
-        <tspan x="78.96167" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="81.741669" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">a</tspan>
-        <tspan x="87.301666" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">t</tspan>
-        <tspan x="90.081665" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">o</tspan>
-        <tspan x="95.641663" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">m</tspan>
-        <tspan x="103.971649" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">s</tspan>
-        <tspan x="108.971649" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">)</tspan>
-        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'">I</tspan>
-        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'">s</tspan>
-        <tspan x="25.72998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'">x</tspan>
+        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">P</tspan>
+        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">I</tspan>
+        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">D</tspan>
+        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="29.491699" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="32.271698" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">(</tspan>
+        <tspan x="35.6017" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">3</tspan>
+        <tspan x="41.161697" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="43.941696" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">→</tspan>
+        <tspan x="53.941681" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="56.72168" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">1</tspan>
+        <tspan x="62.281677" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">,</tspan>
+        <tspan x="65.061676" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="67.841675" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">1</tspan>
+        <tspan x="73.401672" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">8</tspan>
+        <tspan x="78.96167" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="81.741669" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">a</tspan>
+        <tspan x="87.301666" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">t</tspan>
+        <tspan x="90.081665" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">o</tspan>
+        <tspan x="95.641663" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">m</tspan>
+        <tspan x="103.971649" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">s</tspan>
+        <tspan x="108.971649" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">)</tspan>
+        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">I</tspan>
+        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #1e1926">s</tspan>
+        <tspan x="25.72998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #1e1926">x</tspan>
        </text>
       </g>
      </g>
@@ -187,34 +187,34 @@ L 390.645473 38.13
      <g id="line2d_11"/>
      <g id="text_9">
       <!-- PID $I_{\mathrm{min}}$ (3 → 1, 18 atoms) -->
-      <g transform="translate(16.875 150.625)">
+      <g style="fill: #1e1926" transform="translate(16.875 150.625)">
        <text>
-        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">P</tspan>
-        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">I</tspan>
-        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">D</tspan>
-        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="33.768689" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="36.548688" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">(</tspan>
-        <tspan x="39.87869" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">3</tspan>
-        <tspan x="45.438687" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="48.218686" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">→</tspan>
-        <tspan x="58.218671" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="60.998669" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">1</tspan>
-        <tspan x="66.558667" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">,</tspan>
-        <tspan x="69.338666" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="72.118665" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">1</tspan>
-        <tspan x="77.678662" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">8</tspan>
-        <tspan x="83.23866" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="86.018658" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">a</tspan>
-        <tspan x="91.578656" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">t</tspan>
-        <tspan x="94.358655" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">o</tspan>
-        <tspan x="99.918652" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">m</tspan>
-        <tspan x="108.248639" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">s</tspan>
-        <tspan x="113.248639" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">)</tspan>
-        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'">I</tspan>
-        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'">m</tspan>
-        <tspan x="28.060971" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'">i</tspan>
-        <tspan x="29.614972" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'">n</tspan>
+        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">P</tspan>
+        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">I</tspan>
+        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">D</tspan>
+        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="33.768689" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="36.548688" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">(</tspan>
+        <tspan x="39.87869" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">3</tspan>
+        <tspan x="45.438687" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="48.218686" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">→</tspan>
+        <tspan x="58.218671" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="60.998669" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">1</tspan>
+        <tspan x="66.558667" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">,</tspan>
+        <tspan x="69.338666" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="72.118665" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">1</tspan>
+        <tspan x="77.678662" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">8</tspan>
+        <tspan x="83.23866" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="86.018658" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">a</tspan>
+        <tspan x="91.578656" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">t</tspan>
+        <tspan x="94.358655" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">o</tspan>
+        <tspan x="99.918652" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">m</tspan>
+        <tspan x="108.248639" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">s</tspan>
+        <tspan x="113.248639" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">)</tspan>
+        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">I</tspan>
+        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #1e1926">m</tspan>
+        <tspan x="28.060971" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #1e1926">i</tspan>
+        <tspan x="29.614972" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #1e1926">n</tspan>
        </text>
       </g>
      </g>
@@ -223,35 +223,35 @@ L 390.645473 38.13
      <g id="line2d_12"/>
      <g id="text_10">
       <!-- PID $I_{\mathrm{min}}$ (4 → 1, 166 atoms) -->
-      <g transform="translate(11.275 174.812778)">
+      <g style="fill: #1e1926" transform="translate(11.275 174.812778)">
        <text>
-        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">P</tspan>
-        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">I</tspan>
-        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">D</tspan>
-        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="33.768689" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="36.548688" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">(</tspan>
-        <tspan x="39.87869" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">4</tspan>
-        <tspan x="45.438687" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="48.218686" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">→</tspan>
-        <tspan x="58.218671" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="60.998669" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">1</tspan>
-        <tspan x="66.558667" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">,</tspan>
-        <tspan x="69.338666" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="72.118665" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">1</tspan>
-        <tspan x="77.678662" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">6</tspan>
-        <tspan x="83.23866" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">6</tspan>
-        <tspan x="88.798657" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="91.578656" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">a</tspan>
-        <tspan x="97.138654" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">t</tspan>
-        <tspan x="99.918652" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">o</tspan>
-        <tspan x="105.47865" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">m</tspan>
-        <tspan x="113.808636" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">s</tspan>
-        <tspan x="118.808636" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">)</tspan>
-        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'">I</tspan>
-        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'">m</tspan>
-        <tspan x="28.060971" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'">i</tspan>
-        <tspan x="29.614972" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'">n</tspan>
+        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">P</tspan>
+        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">I</tspan>
+        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">D</tspan>
+        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="33.768689" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="36.548688" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">(</tspan>
+        <tspan x="39.87869" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">4</tspan>
+        <tspan x="45.438687" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="48.218686" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">→</tspan>
+        <tspan x="58.218671" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="60.998669" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">1</tspan>
+        <tspan x="66.558667" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">,</tspan>
+        <tspan x="69.338666" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="72.118665" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">1</tspan>
+        <tspan x="77.678662" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">6</tspan>
+        <tspan x="83.23866" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">6</tspan>
+        <tspan x="88.798657" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="91.578656" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">a</tspan>
+        <tspan x="97.138654" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">t</tspan>
+        <tspan x="99.918652" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">o</tspan>
+        <tspan x="105.47865" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">m</tspan>
+        <tspan x="113.808636" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">s</tspan>
+        <tspan x="118.808636" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">)</tspan>
+        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">I</tspan>
+        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #1e1926">m</tspan>
+        <tspan x="28.060971" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #1e1926">i</tspan>
+        <tspan x="29.614972" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #1e1926">n</tspan>
        </text>
       </g>
      </g>
@@ -260,35 +260,35 @@ L 390.645473 38.13
      <g id="line2d_13"/>
      <g id="text_11">
       <!-- PID $I_{\mathrm{mmi}}$ (4 → 1, 166 atoms) -->
-      <g transform="translate(9.375 199.000556)">
+      <g style="fill: #1e1926" transform="translate(9.375 199.000556)">
        <text>
-        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">P</tspan>
-        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">I</tspan>
-        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">D</tspan>
-        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="35.707681" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="38.48768" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">(</tspan>
-        <tspan x="41.817682" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">4</tspan>
-        <tspan x="47.377679" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="50.157678" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">→</tspan>
-        <tspan x="60.157663" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="62.937662" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">1</tspan>
-        <tspan x="68.497659" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">,</tspan>
-        <tspan x="71.277658" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="74.057657" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">1</tspan>
-        <tspan x="79.617654" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">6</tspan>
-        <tspan x="85.177652" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">6</tspan>
-        <tspan x="90.73765" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'"> </tspan>
-        <tspan x="93.517648" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">a</tspan>
-        <tspan x="99.077646" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">t</tspan>
-        <tspan x="101.857645" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">o</tspan>
-        <tspan x="107.417642" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">m</tspan>
-        <tspan x="115.747629" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">s</tspan>
-        <tspan x="120.747629" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'">)</tspan>
-        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'">I</tspan>
-        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'">m</tspan>
-        <tspan x="28.060971" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'">m</tspan>
-        <tspan x="33.891962" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'">i</tspan>
+        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">P</tspan>
+        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">I</tspan>
+        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">D</tspan>
+        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="35.707681" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="38.48768" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">(</tspan>
+        <tspan x="41.817682" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">4</tspan>
+        <tspan x="47.377679" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="50.157678" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">→</tspan>
+        <tspan x="60.157663" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="62.937662" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">1</tspan>
+        <tspan x="68.497659" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">,</tspan>
+        <tspan x="71.277658" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="74.057657" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">1</tspan>
+        <tspan x="79.617654" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">6</tspan>
+        <tspan x="85.177652" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">6</tspan>
+        <tspan x="90.73765" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926"> </tspan>
+        <tspan x="93.517648" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">a</tspan>
+        <tspan x="99.077646" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">t</tspan>
+        <tspan x="101.857645" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">o</tspan>
+        <tspan x="107.417642" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">m</tspan>
+        <tspan x="115.747629" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">s</tspan>
+        <tspan x="120.747629" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">)</tspan>
+        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #1e1926">I</tspan>
+        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #1e1926">m</tspan>
+        <tspan x="28.060971" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #1e1926">m</tspan>
+        <tspan x="33.891962" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #1e1926">i</tspan>
        </text>
       </g>
      </g>
@@ -296,13 +296,13 @@ L 390.645473 38.13
     <g id="ytick_8">
      <g id="line2d_14"/>
      <g id="text_12">
-      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: end" x="133.475" y="223.27349" transform="rotate(-0 133.475 223.27349)">O-Information (6 vars)</text>
+      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: end; fill: #1e1926" x="133.475" y="223.27349" transform="rotate(-0 133.475 223.27349)">O-Information (6 vars)</text>
      </g>
     </g>
     <g id="ytick_9">
      <g id="line2d_15"/>
      <g id="text_13">
-      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: end" x="133.475" y="247.461267" transform="rotate(-0 133.475 247.461267)">TSE Complexity (6 vars)</text>
+      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: end; fill: #1e1926" x="133.475" y="247.461267" transform="rotate(-0 133.475 247.461267)">TSE Complexity (6 vars)</text>
      </g>
     </g>
    </g>
@@ -598,7 +598,7 @@ z
 " style="fill: none"/>
    </g>
    <g id="text_32">
-    <text style="font-weight: 700; font-size: 11px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle" x="319.004849" y="13.73" transform="rotate(-0 319.004849 13.73)">Speedup vs dit (9)</text>
+    <text style="font-weight: 700; font-size: 11px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #1e1926" x="319.004849" y="13.73" transform="rotate(-0 319.004849 13.73)">Speedup vs dit (9)</text>
    </g>
    <g id="legend_1">
     <g id="patch_33">

@@ -1,4 +1,4 @@
-name: Publish to PyPI
+name: Publish to PyPI and crates.io
 
 on:
   push:
@@ -8,14 +8,41 @@ on:
     types: [published]
   workflow_dispatch:
 
+# A tag push and a published GitHub release can identify the same source.
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
 env:
-  RELEASE_TAG: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
+  RELEASE_TAG: ${{ github.ref_name }}
 
 jobs:
+  plan:
+    name: Check tagged versions
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    outputs:
+      pypi: ${{ steps.registry.outputs.pypi }}
+      crate: ${{ steps.registry.outputs.crate }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check which registries still need this version
+        id: registry
+        run: python .github/scripts/release_version.py --plan
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.registry.outputs.crate == 'true'
+      - name: Verify the tagged crate before building wheels
+        if: steps.registry.outputs.crate == 'true'
+        run: |
+          python .github/scripts/release_version.py
+          cargo publish --locked --allow-dirty --dry-run
+
   linux:
+    needs: plan
+    if: needs.plan.outputs.pypi == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       matrix:
@@ -30,7 +57,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Set the package version from the tag
-        if: env.RELEASE_TAG != ''
         run: python .github/scripts/release_version.py
       - name: Build Linux wheels
         uses: PyO3/maturin-action@v1
@@ -38,12 +64,16 @@ jobs:
           target: ${{ matrix.target }}
           args: --release --locked --out dist --find-interpreter
           manylinux: ${{ matrix.manylinux }}
+      - name: Check distribution names and versions
+        run: python .github/scripts/release_version.py --verify-dist dist
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-linux-${{ matrix.target }}
           path: dist
 
   macos:
+    needs: plan
+    if: needs.plan.outputs.pypi == 'true'
     runs-on: ${{ matrix.os.runner }}
     strategy:
       matrix:
@@ -60,19 +90,22 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Set the package version from the tag
-        if: env.RELEASE_TAG != ''
         run: python .github/scripts/release_version.py
       - name: Build macOS wheels
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.os.target }}
           args: --release --locked --out dist --interpreter python
+      - name: Check distribution names and versions
+        run: python .github/scripts/release_version.py --verify-dist dist
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-macos-${{ matrix.os.target }}-py${{ matrix.python-version }}
           path: dist
 
   windows:
+    needs: plan
+    if: needs.plan.outputs.pypi == 'true'
     runs-on: windows-latest
     strategy:
       matrix:
@@ -85,30 +118,34 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Set the package version from the tag
-        if: env.RELEASE_TAG != ''
         run: python .github/scripts/release_version.py
       - name: Build Windows wheels
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
           args: --release --locked --out dist --interpreter python
+      - name: Check distribution names and versions
+        run: python .github/scripts/release_version.py --verify-dist dist
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-windows-${{ matrix.target }}-py${{ matrix.python-version }}
           path: dist
 
   sdist:
+    needs: plan
+    if: needs.plan.outputs.pypi == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Set the package version from the tag
-        if: env.RELEASE_TAG != ''
         run: python .github/scripts/release_version.py
       - name: Build source distribution
         uses: PyO3/maturin-action@v1
         with:
           command: sdist
           args: --out dist
+      - name: Check distribution names and versions
+        run: python .github/scripts/release_version.py --verify-dist dist
       - uses: actions/upload-artifact@v4
         with:
           name: sdist
@@ -132,3 +169,33 @@ jobs:
         with:
           packages-dir: dist
           skip-existing: true
+
+  publish-crate:
+    name: Upload release to crates.io
+    needs: [plan, publish]
+    # A previous attempt may already have uploaded Python distributions.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      needs.plan.outputs.crate == 'true' &&
+      (needs.plan.outputs.pypi == 'false' || needs.publish.result == 'success')
+    runs-on: ubuntu-latest
+    environment:
+      name: crates-io
+      url: https://crates.io/crates/nthwise
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Set the crate version from the same tag
+        run: python .github/scripts/release_version.py
+      - name: Authenticate with crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish the verified crate
+        run: cargo publish --locked --allow-dirty
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

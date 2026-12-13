@@ -24,7 +24,12 @@ pip install nthwise
 
 ## Benchmarks
 
-[![CPU speedups for nine tasks compared with dit, with nthwise time per call in parentheses](https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_cpu.png)](https://cvanelteren.github.io/nthwise/?view=dit#speedups)
+<a href="https://cvanelteren.github.io/nthwise/?view=dit#speedups">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_cpu_dark.png" />
+    <img src="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_cpu.png" alt="CPU speedups for nine tasks compared with dit, with nthwise time per call in parentheses" width="100%" />
+  </picture>
+</a>
 
 <!-- start generated CPU benchmarks -->
 On an AMD Ryzen 9 4900HS with 16 threads, nthwise achieved a median speedup of **65.4×** across 9 comparisons with dit and **26.7×** across 13 comparisons with syntropy. Each bar compares median times over 20 rounds on identical inputs.
@@ -50,7 +55,7 @@ print(pid["syn"])  # 1.0
 
 ## Citation
 
-Please cite nthwise and the [original papers for the measures you use](MEASURE_AUDIT.md). The DOI below is reserved until the Zenodo archive is published.
+Please cite [nthwise on Zenodo](https://doi.org/10.5281/zenodo.25145877) and the [original papers for the measures you use](MEASURE_AUDIT.md).
 
 ```bibtex
 @software{nthwise-0.3.1,
@@ -64,4 +69,4 @@ Please cite nthwise and the [original papers for the measures you use](MEASURE_A
 }
 ```
 
-In the source checkout, `nthwise.cite()` returns BibTeX and `nthwise.cite("text")` returns plain text.
+In Python, `nthwise.cite()` returns BibTeX and `nthwise.cite("text")` returns plain text.

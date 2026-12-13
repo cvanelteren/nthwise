@@ -8,9 +8,6 @@ from pathlib import Path
 import ultraplot as uplt
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "assets" / "benchmarks_cpu"
-PAPER, INK, SOFT = "#FDFBF7", "#1E1926", "#585064"
-COLORS = {"PID": "#E65705", "Multivariate": "#361467"}
 
 
 def task(row):
@@ -18,7 +15,14 @@ def task(row):
     return re.sub(r"\bI_([a-z]+)", r"$I_{\\mathrm{\1}}$", name)
 
 
-def main():
+def draw(dark):
+    if dark:
+        paper, ink, soft, rule = "#1A1722", "#F2EEE7", "#B2AABF", "#494257"
+        colors = {"PID": "#FF883E", "Multivariate": "#C3A8FF"}
+    else:
+        paper, ink, soft, rule = "#FDFBF7", "#1E1926", "#585064", "#C9BFAE"
+        colors = {"PID": "#E65705", "Multivariate": "#361467"}
+    out = ROOT / "assets" / ("benchmarks_cpu_dark" if dark else "benchmarks_cpu")
     run = json.loads((ROOT / "benchmarks/results_dit.json").read_text())
     rows = sorted(run["rows"], key=lambda row: row["speedup"], reverse=True)
     # Mirror SpeedupChart.astro, including the 1× baseline and any slowdowns.
@@ -32,14 +36,14 @@ def main():
     y = list(reversed(range(len(rows))))
     style = {
         "font.size": 10,
-        "text.color": INK,
-        "axes.labelcolor": SOFT,
-        "xtick.color": SOFT,
-        "ytick.color": INK,
-        "axes.facecolor": PAPER,
+        "text.color": ink,
+        "axes.labelcolor": soft,
+        "xtick.color": soft,
+        "ytick.color": ink,
+        "axes.facecolor": paper,
         "axes.axisbelow": True,
         "axes.titleweight": "bold",
-        "grid.color": "#C9BFAE",
+        "grid.color": rule,
         "svg.fonttype": "none",
         "svg.hashsalt": "nthwise-cpu",
     }
@@ -48,6 +52,8 @@ def main():
         ax.format(
             title=f"Speedup vs dit ({len(rows)})",
             titleloc="center",
+            titlecolor=ink,
+            ticklabelcolor=ink,
             titlepad=5,
             xscale="log",
             xlim=(low, high),
@@ -81,7 +87,7 @@ def main():
                 width=0.60,
                 absolute_width=True,
                 zorder=3,
-                color=COLORS[group],
+                color=colors[group],
                 edgecolor="none",
                 lw=0,
             )
@@ -94,9 +100,9 @@ def main():
                 va="center",
                 weight="bold",
                 fontsize=9.4,
-                color=INK,
+                color=ink,
                 annotation_clip=False,
-                bbox={"fc": PAPER, "ec": "none", "pad": 0.5},
+                bbox={"fc": paper, "ec": "none", "pad": 0.5},
             )
             ax.annotate(
                 f"({row['rust_ms']:.3g} ms)",
@@ -105,10 +111,10 @@ def main():
                 xytext=(3, 0),
                 textcoords="offset points",
                 va="center",
-                color=SOFT,
+                color=soft,
                 fontsize=9.2,
                 annotation_clip=False,
-                bbox={"fc": PAPER, "ec": "none", "pad": 0.4},
+                bbox={"fc": paper, "ec": "none", "pad": 0.4},
             )
         ax.legend(
             list(legend.values()),
@@ -122,13 +128,13 @@ def main():
             columnspacing=1.3,
         )
         fig.save(
-            OUT.with_suffix(".png"),
+            out.with_suffix(".png"),
             dpi=160,
-            facecolor=PAPER,
+            facecolor=paper,
             metadata={"Software": "UltraPlot"},
         )
-        svg = OUT.with_suffix(".svg")
-        fig.save(svg, metadata={"Date": None}, facecolor=PAPER)
+        svg = out.with_suffix(".svg")
+        fig.save(svg, metadata={"Date": None}, facecolor=paper)
         svg.write_text(
             "\n".join(line.rstrip() for line in svg.read_text().splitlines()) + "\n"
         )
@@ -136,4 +142,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    for dark in (False, True):
+        draw(dark)

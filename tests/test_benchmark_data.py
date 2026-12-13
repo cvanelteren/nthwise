@@ -56,8 +56,9 @@ def test_cpu_measurements(directory):
                 assert statistics.median(sample) == pytest.approx(row[median_key])
 
 
-def test_readme_figure_matches_default_website_view():
-    chart = ElementTree.parse(ROOT / "assets/benchmarks_cpu.svg")
+@pytest.mark.parametrize("theme", ["", "_dark"])
+def test_readme_figure_matches_default_website_view(theme):
+    chart = ElementTree.parse(ROOT / f"assets/benchmarks_cpu{theme}.svg")
     labels = [
         "".join(el.itertext()) for el in chart.iter("{http://www.w3.org/2000/svg}text")
     ]

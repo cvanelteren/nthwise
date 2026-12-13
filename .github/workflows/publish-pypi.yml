@@ -11,6 +11,9 @@ on:
 permissions:
   contents: read
 
+env:
+  RELEASE_TAG: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || '' }}
+
 jobs:
   linux:
     runs-on: ${{ matrix.runner }}
@@ -26,11 +29,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Set the package version from the tag
+        if: env.RELEASE_TAG != ''
+        run: python .github/scripts/release_version.py
       - name: Build Linux wheels
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --find-interpreter
+          args: --release --locked --out dist --find-interpreter
           manylinux: ${{ matrix.manylinux }}
       - uses: actions/upload-artifact@v4
         with:
@@ -53,11 +59,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Set the package version from the tag
+        if: env.RELEASE_TAG != ''
+        run: python .github/scripts/release_version.py
       - name: Build macOS wheels
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.os.target }}
-          args: --release --out dist --interpreter python
+          args: --release --locked --out dist --interpreter python
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-macos-${{ matrix.os.target }}-py${{ matrix.python-version }}
@@ -75,11 +84,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Set the package version from the tag
+        if: env.RELEASE_TAG != ''
+        run: python .github/scripts/release_version.py
       - name: Build Windows wheels
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
-          args: --release --out dist --interpreter python
+          args: --release --locked --out dist --interpreter python
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-windows-${{ matrix.target }}-py${{ matrix.python-version }}
@@ -89,6 +101,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Set the package version from the tag
+        if: env.RELEASE_TAG != ''
+        run: python .github/scripts/release_version.py
       - name: Build source distribution
         uses: PyO3/maturin-action@v1
         with:

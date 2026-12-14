@@ -54,6 +54,9 @@ def test_cpu_measurements(directory):
                 assert len(sample) == data["rounds"]
                 assert all(math.isfinite(x) and x > 0 for x in sample)
                 assert statistics.median(sample) == pytest.approx(row[median_key])
+                cpu = row[sample_key.replace("_rounds", "_cpu_rounds")]
+                assert len(cpu) == len(sample)
+                assert all(math.isfinite(x) and x > 0 for x in cpu)
 
 
 @pytest.mark.parametrize("theme", ["", "_dark"])
@@ -89,22 +92,72 @@ def test_revision_timings():
     assert sum(t[-1] < t[1] for t in medians) == 17
 
 
+def test_release_comparison():
+    def load(name):
+        return json.loads((BENCH / "revisions" / f"{name}.json").read_text())
+
+    pair, pid, suite = map(load, ("releases", "pid", "suite"))
+    assert pair["versions"] == pid["versions"]
+    versions = ["v" + v for v in pair["versions"]]
+    assert suite["labels"][-2:] == versions
+    assert (
+        pair["versions"][1]
+        == json.loads((BENCH / "results.json").read_text())["nthwise"]
+    )
+    assert pair["max_gaussian_difference"] < 2e-10
+    times = suite["samples"]
+    assert len([name for name in times if not name.startswith("Extra /")]) == 21
+    assert suite["rounds"] % 4 == 0
+    for rows in times.values():
+        assert len(rows) == suite["rounds"]
+        assert all(len(row) == len(suite["labels"]) for row in rows)
+        assert all(math.isfinite(v) and v > 0 for row in rows for v in row)
+
+    # The release table pools individual timings, not the two per-core medians.
+    runs = [load(f"pid-{r['logical_cpu']}") for r in pid["runs"]]
+    assert len(runs) == 2 and runs[0]["cpus"] != runs[1]["cpus"]
+    assert len(pid["tasks"]) == 6
+    for run, meta in zip(runs, pid["runs"]):
+        assert run["labels"] == pid["builds"]
+        assert run["cpus"] == [meta["logical_cpu"]]
+        assert run["threads"] == 1
+        assert 0 < meta["system_busy_cpus"] <= meta["hardware_threads"]
+        assert set(meta["timed_workers"]) == set(pid["builds"])
+        for label in versions:
+            i = run["labels"].index(label)
+            j = suite["labels"].index(label)
+            assert run["core_sha256"][i] == suite["core_sha256"][j]
+    for task in pid["tasks"]:
+        samples = []
+        for run, medians in zip(runs, task["per_run_ms"]):
+            batch = run["samples"]["Discrete / " + task["name"]]
+            assert len(batch) == pid["rounds"] == run["rounds"]
+            assert list(map(statistics.median, zip(*batch))) == pytest.approx(medians)
+            samples.extend(batch)
+        for label, time in zip(versions, task["ms"]):
+            i = pid["builds"].index(label)
+            assert statistics.median(s[i] for s in samples) == pytest.approx(time)
+
+
 def test_gpu_figure_values():
     with (ROOT / "docs/public/benchmarks/sample-entropy.csv").open(
         newline=""
     ) as stream:
         rows = list(csv.DictReader(stream))
     warm = {int(r["samples"]): r for r in rows if r["timing"] == "warm"}
-    for size, rtx, radeon in [(1024, 0.91, 0.71), (100000, 1.94, 1.28)]:
+    for row in rows:
+        assert 0 <= int(row["rtx_wins"]) <= int(row["runs"])
+    for size, rtx, radeon in [(1024, 1.08, 0.90), (100000, 0.73, 1.31)]:
         row = warm[size]
-        assert int(row["runs"]) == 20
+        assert int(row["runs"]) == 60
         assert round(float(row["cpu_ms"]) / float(row["rtx_ms"]), 2) == rtx
         assert round(float(row["cpu_ms"]) / float(row["radeon_ms"]), 2) == radeon
-    for size, first in [(100000, 19), (20000, 359)]:
+    for size, first in [(100000, 14), (20000, 171)]:
         runs = [
             r for r in rows if r["timing"] == "session" and int(r["samples"]) == size
         ]
         assert all(int(r["runs"]) == 6 for r in runs)
+        assert int(runs[-1]["rtx_wins"]) == 6
         assert (
             min(
                 int(r["signals"])

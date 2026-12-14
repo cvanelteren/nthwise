@@ -1,122 +1,199 @@
 ---
 import { median, sum } from 'd3';
-import run from '../../../benchmarks/revisions/ryzen-4900hs.json';
+import pair from '../../../benchmarks/revisions/releases.json';
+import pid from '../../../benchmarks/revisions/pid.json';
+import suite from '../../../benchmarks/revisions/suite.json';
 
-// Each row is a separate timed workload. The extra network test is outside the total.
-const measurements = Object.entries(run.samples).map(([name, rounds]) => ({
-  name,
-  times: run.labels.map((_, i) => median(rounds, (round) => round[i])!),
-}));
-const main = measurements.filter((row) => !row.name.startsWith('Extra /'));
-const knn = main.filter((row) => row.name.startsWith('KNN /'));
-const epid = measurements.filter((row) => row.name === 'Extra / ePID 8x25k ternary');
-const [original, audited, optimized] = ['original', 'main', 'optimized'].map((key) => run.labels.indexOf(key));
-const faster = main.filter(({ times }) => times[optimized] < times[audited]).length;
-
-function subtotal(label: string, tasks: typeof main) {
-  const values = [original, audited, optimized].map((i) => sum(tasks, (row) => row.times[i]));
-  const saved = (baseline: number) => (100 * (1 - values[2] / baseline)).toFixed(1);
-  return { label, ms: values.map((n) => n.toFixed(1)), sinceOriginal: saved(values[0]), sinceAudit: saved(values[1]) };
+const [before, after] = pair.versions.map(v => 'v' + v);
+if (pid.versions.join() !== pair.versions.join() || suite.labels.slice(-2).join() !== [before, after].join()) {
+  throw new Error('Release benchmarks must compare the same versions.');
 }
+const number = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 3 });
+const time = (ms: number) => ms >= 1000 ? number.format(ms / 1000) + ' s'
+  : ms < 0.1 ? number.format(ms * 1000) + ' µs' : number.format(ms) + ' ms';
+const ratio = (t: number[]) => number.format(t[0] / t[1]) + '×';
+const smallest = pair.gaussian_ms[0];
+const large = pair.gaussian_ms.at(-1)!;
+const description = (row: typeof large) =>
+  `${row.channels} channels, ${row.observations.toLocaleString('en-US')} samples`;
+const mmi = pid.tasks.find(t => t.name.startsWith('PID I_mmi'))!;
+const busy = (sum(pid.runs, r => r.system_busy_cpus) / pid.runs.length).toFixed(1);
+const wait = Math.max(...pid.runs.flatMap(r =>
+  Object.values(r.timed_workers).map(worker => worker.scheduler_wait_pct)));
+const rows = [
+  { title: 'Import nthwise', detail: 'Fresh Python session', values: pair.startup_ms.fresh_import },
+  { title: 'First MMI decomposition', detail: 'Two sources, including import', values: pair.startup_ms.fresh_first_mmi },
+  { title: 'Four-source MMI', detail: 'One distribution, 166 PID atoms', values: mmi.ms },
+  ...pair.discrete_ms.map(row => ({
+    title: 'Two-source MMI', detail: row.distributions.toLocaleString('en-US') + ' distributions, all four atoms', values: row.pid,
+  })),
+  { title: 'Local Gaussian O-information', detail: description(smallest) + ', supplied covariance', values: smallest.supplied },
+  { title: 'Local Gaussian O-information', detail: description(large) + ', supplied covariance', values: large.supplied },
+  { title: 'Local Gaussian O-information', detail: description(large) + ', fitted covariance', values: large.fitted },
+];
 
-const total = subtotal(`All ${main.length} tasks`, main);
-const rows = [total, subtotal(`${knn.length} nearest-neighbor tasks`, knn), subtotal('ePID network (separate)', epid)];
+const tasks = Object.entries(suite.samples).map(([name, rounds]) => ({
+  name,
+  times: suite.labels.map((_, i) => median(rounds, round => round[i])!),
+}));
+const main = tasks.filter(row => !row.name.startsWith('Extra /'));
+const faster = main.filter(({ times }) => times[3] < times[2]).length;
+function subtotal(title: string, rows: typeof tasks) {
+  return { title, ms: suite.labels.map((_, i) => sum(rows, row => row.times[i])) };
+}
+const totals = [
+  subtotal(`All ${main.length} tasks`, main),
+  subtotal('Nearest neighbors', main.filter(row => row.name.startsWith('KNN /'))),
+  subtotal('Discrete PID', main.filter(row => row.name.startsWith('Discrete / PID '))),
+  subtotal('ePID network (separate)', tasks.filter(row => row.name === 'Extra / ePID 8x25k ternary')),
+];
 ---
 
-<details id="cpu-revisions">
-  <summary>How much faster is the CPU code than v0.2.0?</summary>
-  <p>
-    On a Ryzen 9 4900HS with {run.threads} threads, the sum of the median times fell from
-    {total.ms[1]} to {total.ms[2]} ms. That saves {total.sinceAudit}% against v0.2.0
-    and {total.sinceOriginal}% against the original code. The optimized version took
-    less time on {faster} of {main.length} tasks. Most of the savings came from nearest-neighbor searches.
-  </p>
-  <div class="table-wrap" tabindex="0" role="region" aria-label="CPU times by revision">
-    <table>
+<section id="release-benchmarks" aria-labelledby="release-title">
+  <div class="prose-measure">
+    <h3 id="release-title">How does {after} compare with {before}?</h3>
+    <p>
+      nthwise now loads a family of measures when you first use it.
+      For a four-source PID, the same 15 groups of sources appear across 166 atoms.
+      Evaluating each group once made the MMI example <strong>{ratio(mmi.ms)} faster</strong>.
+      For local Gaussian O-information, one matrix factorization now serves all observations.
+    </p>
+  </div>
+  <div class="comparison">
+    <table aria-label="CPU times for the two latest releases" id="release-times">
       <thead>
-        <tr>
-          <th>Workload</th>
-          <th>Original (ms)</th>
-          <th>v0.2.0 (ms)</th>
-          <th>Optimized (ms)</th>
-        </tr>
+        <tr><th scope="col">Task</th><th scope="col">{before}</th><th scope="col">{after}</th><th scope="col">Speedup</th></tr>
       </thead>
       <tbody>
-        {rows.map((row) => (
+        {rows.map(({ title, detail, values }) => (
           <tr>
-            <th scope="row">{row.label}</th>
-            {row.ms.map((time) => <td>{time}</td>)}
+            <th scope="row">{title}<small>{detail}</small></th>
+            <td>{time(values[0])}</td><td>{time(values[1])}</td>
+            <td>{ratio(values)}</td>
           </tr>
         ))}
       </tbody>
     </table>
   </div>
-  <p>
-    This separate test ran each task {run.rounds} times per build. We counted the
-    connected information task once, since both comparison suites include it.
-    The original code predates the estimator corrections. We checked the optimized
-    results against v0.2.0.
-    <a href="https://github.com/cvanelteren/nthwise/tree/main/benchmarks/revisions">See the timings and revisions</a>.
+  <p class="note">
+    These are median CPU times on the same laptop. The two-source batches use precomputed
+    binary distributions with 128 observations each. The Gaussian examples use {pair.rayon_threads}
+    Rayon threads and one BLAS thread. Speedups depend on the input size.
   </p>
-</details>
-
+  <details id="pid-benchmarks">
+    <summary>All six PID comparisons and CPU load</summary>
+    <p>
+      On this laptop, the system used an average of {busy} of its {pid.runs[0].hardware_threads}
+      logical CPUs during these tests, including the benchmark itself.
+      Each timed worker spent at most {wait.toFixed(2)}% of its time waiting for the CPU.
+      We alternated versions on one logical CPU for {pid.rounds} rounds and repeated
+      the experiment on a different physical core.
+    </p>
+    <table aria-label="Discrete PID medians on two pinned cores">
+      <thead>
+        <tr><th scope="col">PID method</th><th scope="col">{before}</th><th scope="col">{after}</th><th scope="col">Speedup</th></tr>
+      </thead>
+      <tbody>
+        {pid.tasks.map(({ name, ms }) => (
+          <tr>
+            <th scope="row">
+              <var>I</var><sub>{name.split(' ')[1].slice(2)}</sub>
+              <span>{name.includes('4->') ? '4 sources' : name.includes('3->') ? '3 sources' : '2 sources'}</span>
+            </th>
+            <td>{time(ms[0])}</td><td>{time(ms[1])}</td><td>{ratio(ms)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+    <p>
+      The comparison with dit above used the default CPU affinity. These separate
+      timings measure changes between nthwise versions on the same core.
+    </p>
+  </details>
+  <details>
+    <summary>How we timed the releases</summary>
+    <p>
+      Each import ran in a fresh interpreter. We excluded Python startup. With NumPy already
+      loaded, the first MMI result took {time(pair.startup_ms.numpy_ready_first_mmi[0])} in
+      {before} and {time(pair.startup_ms.numpy_ready_first_mmi[1])} in {after}.
+      We timed the two-source batches in ten alternating rounds, excluding the time to build
+      distributions. If you only need redundancy, the scorer took
+      {pair.discrete_ms.map(row => time(row.redundancy[1]) + ' for ' +
+        row.distributions.toLocaleString('en-US') + ' distributions').join(' and ')} in {after}.
+    </p>
+    <p>
+      For the Gaussian examples, we timed five rounds after warmup and compared every
+      score. The largest absolute difference was {pair.max_gaussian_difference.toExponential(2)} nats.
+      <a href="https://github.com/cvanelteren/nthwise/tree/main/benchmarks/revisions">See the inputs, timings and CPU load</a>.
+    </p>
+  </details>
+  <details id="cpu-revisions">
+    <summary>How long did all {main.length} CPU tasks take?</summary>
+    <p>
+      With {suite.threads} threads, {after} took less time than {before} on {faster} of
+      {main.length} tasks. We summed each task’s median over {suite.rounds} rounds,
+      counting connected information once. The original code predates the measure audit.
+    </p>
+    <table class="history" aria-label="Sum of median CPU times by revision">
+      <thead>
+        <tr><th scope="col">Workload</th>{suite.labels.map(label => (
+          <th scope="col">{label === 'original' ? 'Original' : label}</th>
+        ))}</tr>
+      </thead>
+      <tbody>
+        {totals.map(row => (
+          <tr><th scope="row">{row.title}</th>{row.ms.map(ms => (
+            <td>{ms >= 100 ? ms.toFixed(1) + ' ms' : time(ms)}</td>
+          ))}</tr>
+        ))}
+      </tbody>
+    </table>
+    <p>
+      This suite uses the earlier benchmark inputs. It excludes package imports, the large
+      local Gaussian examples above and the separate ePID network. The nearest-neighbor and
+      discrete PID rows are part of the total.
+    </p>
+  </details>
+</section>
 <style>
-  details {
-    margin-top: 1.25rem;
-    scroll-margin-top: 6rem;
+  section { margin-top: 2.75rem; }
+  section, details { scroll-margin-top: 6rem; }
+  h3 { margin: 0 0 0.65rem; font-size: clamp(1.35rem, 2.2vw, 1.7rem); }
+  p { max-width: 77ch; margin: 0.65rem 0 1rem; text-wrap: pretty; }
+  .comparison {
+    margin-top: 1.1rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-elevated);
+    overflow: hidden;
   }
-  summary {
-    cursor: pointer;
-    color: var(--accent-ink);
-    font-weight: 600;
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 0.72rem 1.25rem; text-align: right; white-space: nowrap; font-size: 0.94rem; }
+  th:first-child { text-align: left; }
+  th { font-weight: 600; }
+  thead { background: var(--bg-inset); }
+  td, tbody th { border-top: 1px solid var(--border); }
+  td:last-child { font-weight: 700; color: var(--accent-ink); }
+  small { display: block; font-size: 0.83rem; font-weight: 400; color: var(--text-muted); }
+  th span { margin-left: 0.8rem; font-size: 0.84rem; font-weight: 400; }
+  th var { font-family: var(--font-serif); }
+  details, .note { font-size: 0.9rem; color: var(--text-muted); }
+  .note { max-width: 96ch; }
+  details { margin-top: 0.6rem; }
+  summary { cursor: pointer; color: var(--accent-ink); font-weight: 600; }
+  @media (max-width: 830px) {
+    th, td { padding: 0.55rem 0.65rem; font-size: 0.87rem; }
+    th:first-child { white-space: normal; }
   }
-  p {
-    max-width: 75ch;
-    margin: 0.8rem 0;
-  }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 0.94rem;
-    font-variant-numeric: tabular-nums;
-  }
-  th, td {
-    padding: 0.6rem 0.8rem;
-    border-bottom: 1px solid var(--border);
-    white-space: nowrap;
-    text-align: right;
-  }
-  th:first-child {
-    text-align: left;
-  }
-  tbody th {
-    font-weight: 500;
-  }
-  @media (max-width: 720px) {
-    table, thead, tbody {
-      display: block;
-    }
-    tr {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-    th, td {
-      padding: 0.4rem 0.15rem;
-      font-size: 0.84rem;
-      white-space: normal;
-    }
-    thead th:first-child {
-      position: absolute;
-      clip-path: inset(50%);
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-    }
-    tbody th {
-      grid-column: 1 / -1;
-      border: 0;
-      padding-bottom: 0;
-      color: var(--text-muted);
-    }
+  @media (max-width: 660px) {
+    table, thead, tbody { display: block; }
+    tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .history tr { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    th, td { text-align: center; padding: 0.5rem 0.1rem; font-size: 0.83rem; }
+    .history th, .history td { font-size: clamp(0.68rem, 3.25vw, 0.82rem); }
+    thead th:first-child { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+    tbody th { grid-column: 1 / -1; padding: 0.65rem 0.7rem 0; }
+    small { font-size: 0.78rem; }
+    td { border: 0; padding-bottom: 0.65rem; }
   }
 </style>

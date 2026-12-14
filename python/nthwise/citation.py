@@ -9,6 +9,7 @@ _REPOSITORY = "https://github.com/cvanelteren/nthwise"
 _RELEASES = {
     "0.3.1": ("2026-12-13", "10.5281/zenodo.25145877"),
     "0.3.2": ("2026-12-13", ""),
+    "0.4.0": ("2026-12-14", ""),
 }
 # End generated releases
 

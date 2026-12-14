@@ -1,14 +1,41 @@
 ---
+import { readFileSync } from 'node:fs';
+import { csvParse } from 'd3';
+
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const assets = base + '/benchmarks';
+// Use the very same medians as the two UltraPlot panels. A crossover is
+// the first observed win, with initialization included on both devices.
+const rows = csvParse(readFileSync('public/benchmarks/sample-entropy.csv', 'utf8'), r => ({
+  timing: r.timing, samples: Number(r.samples), signals: Number(r.signals),
+  runs: Number(r.runs), wins: Number(r.rtx_wins), cpu: Number(r.cpu_ms),
+  rtx: Number(r.rtx_ms), radeon: Number(r.radeon_ms),
+}));
+const warm = rows.filter(r => r.timing === 'warm');
+const short = warm.find(r => r.samples === 1024)!;
+const long = warm.find(r => r.samples === 100000)!;
+const seconds = (ms: number) => (ms / 1000).toFixed(2) + ' s';
+function session(samples: number) {
+  const series = rows.filter(r => r.timing === 'session' && r.samples === samples);
+  const last = series.at(-1)!;
+  const first = series.find(r => r.rtx < r.cpu);
+  const size = samples.toLocaleString('en-US');
+  const crossover = first
+    ? `${first.signals} signals of ${size} samples`
+    : `no crossover through ${last.signals} signals of ${size} samples`;
+  return { ...last, crossover, size };
+}
+const batches = [session(100000), session(20000)];
+const times = (gpu: 'rtx' | 'radeon') =>
+  [short, long].map(r => (r.cpu / r[gpu]).toFixed(2) + '×').join(' and ');
 const plots = [
   {
     name: 'sample-length',
-    alt: 'After setup, speedup rose from 0.91× to 1.94× on the RTX 2060 and from 0.71× to 1.28× on the Radeon as signals grew from 1,024 to 100,000 samples.',
+    alt: `At 1,024 and 100,000 samples, speedups after setup were ${times('rtx')} on the RTX 2060 and ${times('radeon')} on the Radeon.`,
   },
   {
     name: 'sample-session',
-    alt: 'Including setup, the RTX 2060 first beat the CPU at 19 signals of 100,000 samples each and 359 signals of 20,000 samples each.',
+    alt: `First RTX 2060 wins including setup — ${batches.map(r => r.crossover).join(' and ')}.`,
   },
 ];
 ---
@@ -17,11 +44,19 @@ const plots = [
   <div class="prose-measure">
     <h3 id="gpu-title">When does a GPU help with sample entropy?</h3>
     <p>
-      The CPU was faster at 1,024 samples. After setup the RTX 2060 took
-      <strong>15.4&nbsp;ms</strong> per 100,000-sample signal, compared with
-      <strong>29.9&nbsp;ms</strong> on the CPU. On our laptop, setup paid off after
-      about 20 such signals or 360 signals of 20,000 samples each.
+      The CPU finished first for a single signal. For {batches[0].signals} consecutive
+      signals of {batches[0].size} samples each, the RTX 2060 took
+      <strong>{seconds(batches[0].rtx)}</strong> and the CPU took
+      <strong>{seconds(batches[0].cpu)}</strong>, including setup.
+      The RTX first pulled ahead at <strong>{batches[0].crossover}</strong>
+      and <strong>{batches[1].crossover}</strong>.
       <a href={`${base}/tutorials/gpu/`}>Try the GPU counter</a>.
+    </p>
+    <p>
+      Spacing the calls out changed the result. When we alternated devices after setup,
+      one 100,000-sample signal took <strong>{long.rtx.toFixed(1)}&nbsp;ms</strong>
+      on the RTX, <strong>{long.cpu.toFixed(1)}&nbsp;ms</strong> on the CPU
+      and <strong>{long.radeon.toFixed(1)}&nbsp;ms</strong> on the integrated Radeon.
     </p>
   </div>
   <figure>
@@ -34,8 +69,9 @@ const plots = [
       ))}
     </div>
     <figcaption>
-      Above 1× the GPU was faster. Both CPU and GPU used the same experimental
-      counting algorithm. The standard installation uses the CPU and a KD-tree.
+      Above 1× the GPU was faster. The first chart alternates devices and the second
+      runs consecutive signals on one device. Both use the same counting algorithm
+      on the CPU and GPU. The standard installation uses the CPU and a KD-tree.
     </figcaption>
   </figure>
   <details>
@@ -46,14 +82,14 @@ const plots = [
       4900HS with 16 threads, its integrated Radeon GPU and a GeForce RTX 2060 Max-Q.
     </p>
     <p>
-      We timed 20 rounds after setup. For the session totals we timed six fresh
+      We timed {long.runs} rounds after setup. For the session totals we timed {batches[0].runs} fresh
       processes per device, including setup and processing each new signal. All timings
       include data transfers and exclude imports and signal generation.
     </p>
     <p>
-      Results varied across runs. For 64 signals of 100,000 samples, the RTX finished
-      first in five of six runs. For 400 signals of 20,000 samples, it finished first
-      in four of six runs. <a href={`${assets}/sample-entropy.csv`} download>Download the median times (CSV)</a>.
+      {batches.map(r => `For ${r.signals} signals of ${r.size} samples, the RTX finished first in ${r.wins} of ${r.runs} runs. `)}
+      These crossover points depend on the machine and the signals.
+      <a href={`${assets}/sample-entropy.csv`} download>Download the median times (CSV)</a>.
     </p>
   </details>
 </aside>

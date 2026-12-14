@@ -33,14 +33,16 @@ pip install nthwise
 </a>
 
 <!-- start generated CPU benchmarks -->
-On an AMD Ryzen 9 4900HS with 16 threads, nthwise achieved a median speedup of **65.4×** across 9 comparisons with dit and **26.7×** across 13 comparisons with syntropy. Each bar compares median times over 20 rounds on identical inputs.
+On an AMD Ryzen 9 4900HS with 16 threads, nthwise achieved a median speedup of **425.4×** across 9 comparisons with dit and **27.9×** across 13 comparisons with syntropy. Each bar compares median times over 20 rounds on identical inputs.
 <!-- end generated CPU benchmarks -->
 
 [Speedup vs dit](https://cvanelteren.github.io/nthwise/?view=dit#speedups) — [Speedup vs syntropy](https://cvanelteren.github.io/nthwise/?view=syntropy#speedups) — [Run times](https://cvanelteren.github.io/nthwise/?view=runtime#speedups)
 
 ## GPU support
 
-The default installation runs on the CPU. The [optional GPU backend](https://cvanelteren.github.io/nthwise/tutorials/gpu/) computes sample entropy and cross-sample entropy with length-two templates. After setup, an RTX 2060 Max-Q took **15.4 ms** per 100,000-sample signal, compared with **29.9 ms** for the same algorithm on the CPU. [See when setup pays off](https://cvanelteren.github.io/nthwise/#gpu-sample-entropy).
+<!-- start generated GPU benchmarks -->
+The default installation runs on the CPU. The [optional GPU backend](https://cvanelteren.github.io/nthwise/tutorials/gpu/) computes sample entropy and cross-sample entropy with length-two templates. The CPU finished first for one signal. For 64 consecutive signals of 100,000 samples each, sample entropy took **1.35 s** on an RTX 2060 Max-Q and **2.23 s** on the CPU, including setup on both. [See when setup pays off](https://cvanelteren.github.io/nthwise/#gpu-sample-entropy).
+<!-- end generated GPU benchmarks -->
 
 ## Example
 
@@ -57,15 +59,15 @@ print(pid["syn"])  # 1.0
 ## Citation
 
 <!-- start generated release citation -->
-Please cite [nthwise 0.3.2 on GitHub](https://github.com/cvanelteren/nthwise/releases/tag/v0.3.2) and the [original papers for the measures you use](MEASURE_AUDIT.md).
+Please cite [nthwise 0.4.0 on GitHub](https://github.com/cvanelteren/nthwise/releases/tag/v0.4.0) and the [original papers for the measures you use](MEASURE_AUDIT.md).
 
 ```bibtex
-@software{nthwise-0.3.2,
+@software{nthwise-0.4.0,
   author = {van Elteren, Casper},
   title = {{nthwise: High-Speed Multivariate Information Theory in Rust and Python}},
-  version = {0.3.2},
+  version = {0.4.0},
   year = {2026},
-  url = {https://github.com/cvanelteren/nthwise/releases/tag/v0.3.2}
+  url = {https://github.com/cvanelteren/nthwise/releases/tag/v0.4.0}
 }
 ```
 <!-- end generated release citation -->

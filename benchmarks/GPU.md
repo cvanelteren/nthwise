@@ -38,16 +38,18 @@ Storage is linear in the signal length. Running time is proportional to the sort
 
 ## When does the GPU save time?
 
-On a Ryzen 9 4900HS with 16 Rayon workers, the CPU finished first for a single call including setup at both lengths tested. The RTX 2060 Max-Q first took less total time at **19 signals of 100,000 samples** or **359 signals of 20,000 samples** in the median of six sessions. These estimates depend on the input, hardware and startup time. The RTX won five of six trials at 64 longer signals and four of six at 400 shorter signals.
+On a Ryzen 9 4900HS with 16 Rayon workers, the CPU finished first for a single call including setup at both lengths tested. When we processed consecutive signals on the same device, the RTX 2060 Max-Q first took less total time at **14 signals of 100,000 samples** or **171 signals of 20,000 samples**. These are the first crossings of the median times. At the end of each batch the RTX won all six paired trials. Processing 64 longer signals took 1.35 s on the RTX and 2.23 s on the CPU. Processing 400 shorter signals took 1.23 s and 1.54 s respectively.
 
 <p>
-  <img src="../docs/public/benchmarks/sample-length.svg" alt="After setup, RTX speedup rose from 0.91× at 1,024 samples to 1.94× at 100,000 samples. Radeon speedup rose from 0.71× to 1.28×." width="46%" />
-  <img src="../docs/public/benchmarks/sample-session.svg" alt="Including setup, RTX speedup reached 1.46× for 64 signals of 100,000 samples and 1.03× for 400 signals of 20,000 samples." width="46%" />
+  <img src="../docs/public/benchmarks/sample-length.svg" alt="Alternating devices after setup, RTX speedup was 1.08× at 1,024 samples and 0.73× at 100,000 samples. Radeon speedup was 0.90× and 1.31×." width="46%" />
+  <img src="../docs/public/benchmarks/sample-session.svg" alt="Including setup, RTX speedup reached 1.65× for 64 consecutive signals of 100,000 samples and 1.26× for 400 signals of 20,000 samples." width="46%" />
 </p>
 
-The plots divide median CPU time by median GPU time for sample entropy on standard Gaussian noise with `r=0.2`. Both use the same rank algorithm. At 100,000 samples the existing KD-tree took 60.0 ms per call after setup, the CPU rank counter took 29.9 ms and the RTX took 15.4 ms. Comparing the GPU to the tree alone would attribute the algorithm change to the GPU.
+The plots divide median CPU time by median GPU time for sample entropy on standard Gaussian noise with `r=0.2`. Both use the same rank algorithm. The first experiment alternates devices after setup. At 100,000 samples the existing KD-tree took 62.2 ms per call, the CPU rank counter took 33.2 ms, the RTX took 45.5 ms and the integrated Radeon took 25.4 ms. Comparing the GPU to the tree alone would attribute the algorithm change to the GPU.
 
-The [timings](../docs/public/benchmarks/sample-entropy.csv) give milliseconds per call for `warm` rows and total milliseconds through each signal for `session` rows. The session experiment tested the RTX only. These measurements do not establish a general threshold. For example, on a binary signal of 4,096 samples, the CPU rank counter took 0.56 ms and the RTX took 1.25 ms after setup.
+The second experiment sends a batch to one device. The intervals between GPU calls are shorter. In a separate diagnostic run, `nvidia-smi` reported a 300 MHz clock during the alternating 100,000-sample calls and 975 MHz during the consecutive GPU calls. Power management may help explain why the RTX won the long batch despite losing the alternating comparison. Signal length alone does not predict which device will be faster.
+
+The [timings](../docs/public/benchmarks/sample-entropy.csv) give milliseconds per call for `warm` rows and total milliseconds through each signal for `session` rows. The `rtx_wins` column counts paired rounds or sessions in which the RTX finished first. Only the RTX and CPU took part in the session experiment. The input also matters. On a binary signal of 4,096 samples, the CPU rank counter took 0.70 ms and the RTX took 2.20 ms after setup.
 
 ## Reproduce the comparison
 
@@ -55,16 +57,18 @@ Use the same release build for all methods. The first script includes transfers,
 
 ```sh
 export RAYON_NUM_THREADS=16 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1
-python benchmarks/compare_gpu.py measurements.json --rounds 12
+python benchmarks/compare_gpu.py warm.json --rounds 20
 python benchmarks/compare_gpu_batches.py batches.json
+python benchmarks/compare_gpu.py warm-2.json --rounds 20
+python benchmarks/compare_gpu.py warm-3.json --rounds 20
 python -m pytest tests/test_gpu.py
 cargo test --locked --release --features gpu
 (cd formal && lake build && lake env lean -DwarningAsError=true AxiomAudit.lean)
 ```
 
-The benchmark balances the order of methods, so the round count must be divisible by the number of adapters plus two. For the figures we ran `--rounds 20` with two GPUs, the RTX 2060 Max-Q and the integrated Radeon. We used Python 3.12.16 and NumPy 2.5.5.
+The benchmark balances the order of methods, so the round count must be divisible by the number of adapters plus two. For the figures we pooled the individual rounds from three fresh runs of 20 rounds each with two GPUs, the RTX 2060 Max-Q and the integrated Radeon. We used Python 3.12.16 and NumPy 2.5.5.
 
-Rebuild the figures from the committed CSV with UltraPlot. This step requires no GPU. Pass `--refresh measurements.json batches.json` to replace the CSV with a new run on these adapters. The script checks the adapter names so other hardware cannot silently inherit the labels. If you update the timings, also update the text and alt text on the homepage.
+Rebuild the figures from the committed CSV with UltraPlot. This step requires no GPU. Pass `--refresh warm.json batches.json --additional-warm warm-2.json warm-3.json` to replace the CSV with a new run on these adapters. The script checks the adapter names so other hardware cannot silently inherit the labels. The homepage reads the CSV for its figures and text. Run `python benchmarks/update_readme.py` to refresh the GitHub overview and check that the interpretation still applies.
 
 ```sh
 micromamba run -n ultraplot-dev python benchmarks/plot_gpu.py --preview target/gpu-figures

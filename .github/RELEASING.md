@@ -1,7 +1,11 @@
 # Releasing nthwise
 
-Draft the next stable release against a tested commit on `main`. Publishing
-the GitHub release starts the package builds and gives Zenodo its release
+Draft the next stable release against a tested commit on `main`. Use the
+tag followed by the package name and a short description for every title,
+for example `v0.4.0 nthwise: Faster imports and more reliable Gaussian estimates`.
+Keep the tag itself in the form `v0.4.0`.
+
+Publishing the GitHub release starts the package builds and gives Zenodo its release
 event. A draft leaves the registries and archive untouched. A direct push
 of a version tag can start the package builds before a release exists, so
 use GitHub’s release editor when you want the DOI included in the wheels.

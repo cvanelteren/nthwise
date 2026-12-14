@@ -102,7 +102,7 @@ Markov Connected Info: [0.6733, 0.0]`;
     <div class="prose-measure">
       <h2>CPU benchmarks</h2>
       <p class="lead">
-        For nthwise {cpuRun.version}, the median speedup was <strong>{cpuRun.ditMedian}×</strong>
+        For nthwise v{cpuRun.version}, the median speedup was <strong>{cpuRun.ditMedian}×</strong>
         across {BENCH_DIT.length} comparisons with dit {cpuRun.ditVersion} and
         <strong>{cpuRun.syntropyMedian}×</strong> across {BENCH_SYNTROPY.length} comparisons
         with syntropy. Select a task to see how long each library took.
@@ -112,6 +112,7 @@ Markov Connected Info: [0.6733, 0.0]`;
         The largest absolute difference was {cpuRun.maxDiff}. Each bar divides the other
         library’s median time by the nthwise median over {cpuRun.rounds} rounds after warmup.
         A value of 2× means nthwise took half the time.
+        <a href="#release-benchmarks">Compare nthwise releases</a>.
       </p>
     </div>
 

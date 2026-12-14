@@ -34,10 +34,13 @@ def max_diff(a, b):
 
 
 def timed(fn, calls):
+    cpu_start = time.process_time_ns()
     start = time.perf_counter_ns()
     for _ in range(calls):
         result = fn()
-    return (time.perf_counter_ns() - start) / (calls * 1e6), result
+    wall = time.perf_counter_ns() - start
+    cpu = time.process_time_ns() - cpu_start
+    return wall / (calls * 1e6), cpu / (calls * 1e6), result
 
 
 def measure(group, name, candidate, reference=None):
@@ -46,16 +49,18 @@ def measure(group, name, candidate, reference=None):
     calls = []
     for fn in functions:
         fn()
-        ms, _ = timed(fn, 1)
+        ms, _, _ = timed(fn, 1)
         calls.append(min(100, math.ceil(2 / max(ms, 1e-6))))
     times = [[] for _ in functions]
+    cpu_times = [[] for _ in functions]
     values = [None] * len(functions)
     difference = 0.0
     for i in range(ROUNDS):
         order = range(len(functions))
         for j in reversed(order) if i % 2 else order:
-            ms, values[j] = timed(functions[j], calls[j])
+            ms, cpu_ms, values[j] = timed(functions[j], calls[j])
             times[j].append(round(ms, 8))
+            cpu_times[j].append(round(cpu_ms, 8))
         if reference is not None:
             difference = max(difference, max_diff(*values))
     row = {
@@ -64,6 +69,7 @@ def measure(group, name, candidate, reference=None):
         "rust_ms": statistics.median(times[0]),
         "calls_per_round": calls,
         "nthwise_rounds_ms": times[0],
+        "nthwise_cpu_rounds_ms": cpu_times[0],
     }
     if reference is not None:
         tolerance = 1e-6 if "IPF" in name else 1e-10
@@ -75,6 +81,7 @@ def measure(group, name, candidate, reference=None):
             speedup=other / row["rust_ms"],
             max_diff=difference,
             baseline_rounds_ms=times[1],
+            baseline_cpu_rounds_ms=cpu_times[1],
         )
         print(
             f"{name:<36} {row['rust_ms']:9.4f} ms  {other:10.4f} ms  "

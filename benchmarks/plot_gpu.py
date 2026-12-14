@@ -13,18 +13,45 @@ RTX = "NVIDIA GeForce RTX 2060 with Max-Q Design"
 RADEON = "AMD Radeon Graphics (RADV RENOIR)"
 
 
-def measurements(warm, batches):
+def measurements(warm, batches, additional=()):
     """Keep the CPU and GPU algorithms identical in both comparisons."""
     data = json.loads(warm.read_text())
+    experiments = [data, *(json.loads(path.read_text()) for path in additional)]
+    for other in experiments[1:]:
+        for key in ("labels", "rayon", "module_sha256", "series_sha256", "affinity"):
+            if other[key] != data[key]:
+                raise ValueError(f"Different {key} in warm measurements")
+        if len(other["samples"]) != len(data["samples"]):
+            raise ValueError("Incomplete warm measurements")
     sessions = json.loads(batches.read_text())
     if int(data["rayon"]) != sessions["threads"]:
         raise ValueError("The two experiments used different CPU thread counts")
     indices = [data["labels"].index(name) for name in ("CPU rank", RTX, RADEON)]
-    yield "timing", "samples", "signals", "runs", "cpu_ms", "rtx_ms", "radeon_ms"
-    for row in data["samples"]:
+    yield (
+        "timing",
+        "samples",
+        "signals",
+        "runs",
+        "cpu_ms",
+        "rtx_ms",
+        "radeon_ms",
+        "rtx_wins",
+    )
+    for j, row in enumerate(data["samples"]):
         if row["case"].startswith("sample "):
-            times = [round(row["medians_ms"][i], 6) for i in indices]
-            yield "warm", row["length"], 1, data["rounds"], *times
+            rounds = []
+            for experiment in experiments:
+                other = experiment["samples"][j]
+                if any(
+                    other[k] != row[k] for k in ("case", "length", "result", "batch")
+                ):
+                    raise ValueError("Warm signals or estimates disagree")
+                if len(other["rounds_ms"]) != experiment["rounds"]:
+                    raise ValueError("Incomplete timing rounds")
+                rounds.extend(other["rounds_ms"])
+            times = [round(median(r[i] for r in rounds), 6) for i in indices]
+            wins = sum(r[indices[1]] < r[indices[0]] for r in rounds)
+            yield "warm", row["length"], 1, len(rounds), *times, wins
     for case in sessions["cases"]:
         cpu, gpu = case["cpu"], case["gpu"]
         if any(run["backend"] != RTX for run in gpu):
@@ -36,7 +63,11 @@ def measurements(warm, batches):
                 round(median(r["elapsed_ms"][i] for r in runs), 6)
                 for runs in (cpu, gpu)
             ]
-            yield "session", case["n"], i + 1, len(cpu), *times, ""
+            wins = sum(
+                b["elapsed_ms"][i] < a["elapsed_ms"][i]
+                for a, b in zip(cpu, gpu, strict=True)
+            )
+            yield "session", case["n"], i + 1, len(cpu), *times, "", wins
 
 
 def draw(rows, session, dark, directory, preview):
@@ -95,7 +126,7 @@ def draw(rows, session, dark, directory, preview):
                 label=label,
                 color=colors[i],
                 lw=2,
-                marker=("o", "s")[i],
+                marker=("D", "s")[i],
                 markersize=5,
                 markevery=marks,
                 linestyle=("-", "-.")[i],
@@ -135,17 +166,20 @@ def draw(rows, session, dark, directory, preview):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--refresh", nargs=2, type=Path, metavar=("WARM", "BATCHES"))
+    parser.add_argument("--additional-warm", nargs="+", type=Path, default=[])
     parser.add_argument("--output", type=Path, default=PUBLIC)
     parser.add_argument(
         "--preview", type=Path, help="Also write PNGs here for inspection"
     )
     args = parser.parse_args()
+    if args.additional_warm and not args.refresh:
+        parser.error("--additional-warm requires --refresh")
     args.output.mkdir(parents=True, exist_ok=True)
     if args.preview:
         args.preview.mkdir(parents=True, exist_ok=True)
     path = args.output / "sample-entropy.csv"
     if args.refresh:
-        rows = list(measurements(*args.refresh))
+        rows = list(measurements(*args.refresh, additional=args.additional_warm))
         with path.open("w", newline="") as file:
             csv.writer(file, lineterminator="\n").writerows(rows)
     with path.open(newline="") as file:

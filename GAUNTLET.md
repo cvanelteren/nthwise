@@ -370,6 +370,29 @@ it gives $-\log(220/441)$ nats.
 
 ## Verification
 
+### Discrete PID and the v0.4.0 release
+
+A four-source PID has 166 atoms but only 15 different nonempty groups of
+sources. The new implementation evaluates each group once per distribution.
+MMI takes the minimum after averaging over the target. Williams–Beer takes
+the minimum for each target outcome before averaging. Only the lattice
+structure is shared between calls.
+
+The [regression tests](tests/test_pid_sources.py) reconstruct the cumulative
+redundancies from empirical counts, including for reordered inputs and
+multiple target variables. We also compared 526 examples with v0.3.2,
+including sparse laws, weak dependence and local scores. All 363,312
+floating-point values matched bit for bit. On 5,850 binary distributions,
+the largest absolute difference from a separate NumPy calculation was
+less than 1.4 × 10⁻¹⁵ bits across the four MMI atoms.
+
+The final CPython 3.12 build passed 1,277 tests with GPU support. The
+CPU build passed 1,276 and skipped the hardware test. All 265 public
+Python functions returned a result. Rust 1.96.1 passed 61 tests with the
+default features and 64 with GPU support. The high-precision and Gaussian
+support checks passed again. The [release benchmarks](benchmarks/revisions/README.md)
+report the timings and CPU load separately from these correctness checks.
+
 ### Gaussian follow-up on 14 December
 
 Recheck Gaussian results if several channels were nearly identical,

@@ -1,13 +1,58 @@
 // Exercise the compiled script. Dev mode and reduced motion hid a missing
 // D3 transition method that left the speedup bars at zero width on Pages.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { preview } from 'astro';
+import { csvParse } from 'd3';
 import { chromium } from 'playwright-core';
+
+const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
+const results = (file) => JSON.parse(read('../../benchmarks/' + file + '.json'));
+const releases = results('revisions/releases');
+const pid = results('revisions/pid');
+const gpu = csvParse(read('../public/benchmarks/sample-entropy.csv'));
+
+async function checkTimings(page) {
+  const series = JSON.parse(await page.locator('#d3-bench').getAttribute('data-bench'));
+  for (const [name, data] of [['dit', results('results_dit')], ['syntropy', results('results')]]) {
+    assert.equal(data.nthwise, releases.versions[1]);
+    const recorded = data.rows.sort((a, b) => b.speedup - a.speedup);
+    assert.deepEqual(series[name].map(row => [row.rustMs, row.pythonMs]),
+      recorded.map(row => [row.rust_ms, row.python_ms]));
+  }
+  const section = page.locator('#release-benchmarks');
+  const table = section.locator('#release-times');
+  assert.deepEqual(await table.locator('thead th').allTextContents(),
+    ['Task', ...releases.versions.map(v => 'v' + v), 'Speedup']);
+  const mmi = pid.tasks.find(t => t.name.startsWith('PID I_mmi'));
+  const speedup = (mmi.ms[0] / mmi.ms[1]).toLocaleString('en-US', { maximumSignificantDigits: 3 });
+  assert.equal(await table.locator('tbody tr').nth(2).locator('td').last().textContent(), speedup + '×');
+  for (const summary of await section.locator('summary').all()) await summary.click();
+  assert.equal(await section.locator('#pid-benchmarks tbody tr').count(), pid.tasks.length);
+  assert.ok(await section.locator('table').evaluateAll(tables => tables.every(table =>
+    table.getBoundingClientRect().right <= document.documentElement.clientWidth &&
+    [...table.querySelectorAll('td, th:not(:first-child)')].every(cell => cell.scrollWidth <= cell.clientWidth + 1)
+  )));
+  const text = (await page.locator('#gpu-sample-entropy').textContent()).replace(/\s+/g, ' ');
+  const signal = gpu.find(r => r.timing === 'warm' && r.samples === '100000');
+  for (const time of [signal.rtx_ms, signal.cpu_ms, signal.radeon_ms]) {
+    assert.ok(text.includes(Number(time).toFixed(1) + ' ms'));
+  }
+  const batch = gpu.find(r => r.timing === 'session' && r.samples === '100000' && r.signals === '64');
+  for (const time of [batch.rtx_ms, batch.cpu_ms]) assert.ok(text.includes((time / 1000).toFixed(2) + ' s'));
+  for (const samples of ['20000', '100000']) {
+    const first = gpu.find(r => r.timing === 'session' && r.samples === samples && +r.rtx_ms < +r.cpu_ms);
+    if (first) assert.ok(text.includes(first.signals + ' signals of ' + Number(samples).toLocaleString('en-US')));
+  }
+}
 
 const server = process.env.BENCH_SITE ? null : await preview({
   server: { host: '127.0.0.1', port: 4317 }, logLevel: 'silent',
 });
-const site = process.env.BENCH_SITE || `http://127.0.0.1:${server.port}/nthwise/`;
+const base = process.env.READTHEDOCS_CANONICAL_URL
+  ? new URL(process.env.READTHEDOCS_CANONICAL_URL).pathname.replace(/\/?$/, '/')
+  : '/nthwise/';
+const site = process.env.BENCH_SITE || `http://127.0.0.1:${server.port}${base}`;
 const views = { dit: 9, syntropy: 13, runtime: 22 };
 let browser;
 try {
@@ -22,6 +67,7 @@ try {
       await page.route('https://fonts.**', (route) => route.abort());
       await page.goto(site + '#speedups');
       await page.locator('#d3-stage svg').waitFor();
+      await checkTimings(page);
       for (const mode of ['syntropy', 'runtime', 'dit']) {
         await page.locator(`[data-mode="${mode}"]`).click();
         const stage = page.locator('#d3-stage');

@@ -11,14 +11,14 @@ from pathlib import Path
 
 
 def run(n, batch, gpu):
-    import nthwise as it
     import numpy as np
+    from nthwise.gpu import TemplateCounter
 
     data = np.random.default_rng(42).standard_normal((batch, n))
     values = np.empty(batch)
     times = np.empty(batch)
     start = time.perf_counter_ns()
-    counter = it.gpu.TemplateCounter(None if gpu else "cpu")
+    counter = TemplateCounter(None if gpu else "cpu")
     initialization = (time.perf_counter_ns() - start) * 1.0e-6
     for i, x in enumerate(data):
         values[i] = counter.sample_entropy(x)

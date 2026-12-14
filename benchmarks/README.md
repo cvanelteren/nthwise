@@ -49,10 +49,12 @@ python benchmarks/compare_dit.py
 python benchmarks/compare_bench.py
 ```
 
-These commands replace both recorded result files. Refresh the README and the CPU figure with the commands below. The Astro site reads both JSON files directly. The historical [v0.2.0 data](https://github.com/cvanelteren/nthwise/tree/v0.2.0/benchmarks) and the original figure referenced by the project paper remain available.
+These commands replace both recorded result files. Render the CPU figure before refreshing the README. Each PNG records a checksum of the dit results so the README check can flag outdated charts. The README and website also read the [published PyPI timings](revisions/pypi/suite.json). If only those timings change, skip the plotting step.
 
 ```sh
-python benchmarks/update_readme.py
 micromamba run -n ultraplot-dev python benchmarks/plot_benchmarks.py
+python benchmarks/update_readme.py
 python benchmarks/update_readme.py --check
 ```
+
+The historical [v0.2.0 data](https://github.com/cvanelteren/nthwise/tree/v0.2.0/benchmarks) and the original figure referenced by the project paper remain available.

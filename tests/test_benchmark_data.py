@@ -1,8 +1,10 @@
 """Keep the documentation inputs traceable to complete, paired measurements."""
 
 import csv
+import hashlib
 import json
 import math
+import runpy
 import statistics
 from pathlib import Path
 from xml.etree import ElementTree
@@ -11,6 +13,11 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 BENCH = ROOT / "benchmarks"
+
+
+@pytest.fixture(scope="module")
+def readme():
+    return runpy.run_path(str(BENCH / "update_readme.py"))
 
 
 @pytest.mark.parametrize("directory", [BENCH, BENCH / "six-cores"])
@@ -60,7 +67,14 @@ def test_cpu_measurements(directory):
 
 
 @pytest.mark.parametrize("theme", ["", "_dark"])
-def test_readme_figure_matches_default_website_view(theme):
+def test_readme_figure_matches_default_website_view(theme, readme):
+    filename = f"benchmarks_cpu{theme}.png"
+    png = (ROOT / "assets" / filename).read_bytes()
+    fingerprint = hashlib.sha256(png).hexdigest()[:12]
+    assert f'{filename}?v={fingerprint}"' in (ROOT / "README.md").read_text()
+    with pytest.raises(ValueError, match="Stale"):
+        readme["chart_url"](filename, "0" * 64)
+
     chart = ElementTree.parse(ROOT / f"assets/benchmarks_cpu{theme}.svg")
     labels = [
         "".join(el.itertext()) for el in chart.iter("{http://www.w3.org/2000/svg}text")
@@ -73,6 +87,43 @@ def test_readme_figure_matches_default_website_view(theme):
         ratio = f"{value:.2f}×" if value < 2 else f"{value:.1f}×"
         assert ratio in labels
         assert f"({row['rust_ms']:.3g} ms)" in labels
+
+
+def test_readme_uses_published_measurements(readme):
+    section = readme["section"]()
+    assert section in (ROOT / "README.md").read_text()
+    assert "#release-benchmarks" in section
+    data = json.loads((BENCH / "revisions/pypi/suite.json").read_text())
+    assert all(label in section for label in data["labels"][-2:])
+    assert f"over {data['rounds']} rounds" in section
+
+
+def test_readme_sums_medians_before_comparing_releases(readme):
+    suite = {
+        "labels": ["original", "v1", "v2"],
+        "rounds": 3,
+        "samples": {
+            "Discrete / PID A": [[1, 8, 2], [1, 800, 2], [1, 8, 12]],
+            "Discrete / PID B": [[1, 2, 3], [1, 2, 3], [1, 2, 3]],
+            "KNN / C": [[1, 10, 16], [1, 10, 16], [1, 10, 16]],
+            "Extra / D": [[1, 500, 5], [1, 500, 5], [1, 500, 5]],
+        },
+    }
+    summary = readme["release_summary"]
+    text = summary(suite, "2")
+    assert "2 discrete PID tasks" in text and "2× faster" in text
+    assert "3-task CPU suite" in text and "5.0% longer" in text
+    assert "20.0 ms → 21.0 ms" in text
+    with pytest.raises(ValueError, match="different releases"):
+        summary(suite, "3")
+
+    for rounds in suite["samples"].values():
+        for row in rounds:
+            row[-2], row[-1] = row[-1], row[-2]
+    text = summary(suite, "2")
+    assert "100.0% longer" in text and "4.8% less time" in text
+    assert "faster" not in text
+    assert readme["time_change"](1, 1) == "about the same time"
 
 
 def test_revision_timings():

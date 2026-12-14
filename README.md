@@ -25,15 +25,17 @@ pip install nthwise
 
 ## Benchmarks
 
+<!-- start generated CPU benchmarks -->
 <a href="https://cvanelteren.github.io/nthwise/?view=dit#speedups">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_cpu_dark.png" />
-    <img src="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_cpu.png" alt="CPU speedups for nine tasks compared with dit, with nthwise time per call in parentheses" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_cpu_dark.png?v=aae4bc4fe359" />
+    <img src="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_cpu.png?v=85e5199a45a5" alt="Speedups over dit for 9 CPU tasks, with nthwise time per call in parentheses" width="100%" />
   </picture>
 </a>
 
-<!-- start generated CPU benchmarks -->
-On an AMD Ryzen 9 4900HS with 16 threads, nthwise achieved a median speedup of **425.4×** across 9 comparisons with dit and **27.9×** across 13 comparisons with syntropy. Each bar compares median times over 20 rounds on identical inputs.
+On an AMD Ryzen 9 4900HS with 16 threads, nthwise achieved median speedups of **425.4×** over dit (9 tasks) and **27.9×** over syntropy (13 tasks). We timed each task over 20 rounds on identical inputs.
+
+[PyPI benchmarks over 36 rounds](https://cvanelteren.github.io/nthwise/#release-benchmarks) — From v0.3.2 to v0.4.0, the 6 discrete PID tasks together ran **8.03× faster**. The full 21-task CPU suite took **2.4% longer** (161.3 ms → 165.1 ms).
 <!-- end generated CPU benchmarks -->
 
 [Speedup vs dit](https://cvanelteren.github.io/nthwise/?view=dit#speedups) — [Speedup vs syntropy](https://cvanelteren.github.io/nthwise/?view=syntropy#speedups) — [Run times](https://cvanelteren.github.io/nthwise/?view=runtime#speedups)

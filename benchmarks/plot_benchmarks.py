@@ -1,5 +1,6 @@
 """Render the website's default speedup view for the static GitHub README."""
 
+import hashlib
 import json
 import math
 import re
@@ -23,7 +24,8 @@ def draw(dark):
         paper, ink, soft, rule = "#FDFBF7", "#1E1926", "#585064", "#C9BFAE"
         colors = {"PID": "#E65705", "Multivariate": "#361467"}
     out = ROOT / "assets" / ("benchmarks_cpu_dark" if dark else "benchmarks_cpu")
-    run = json.loads((ROOT / "benchmarks/results_dit.json").read_text())
+    source = (ROOT / "benchmarks/results_dit.json").read_text()
+    run = json.loads(source)
     rows = sorted(run["rows"], key=lambda row: row["speedup"], reverse=True)
     # Mirror SpeedupChart.astro, including the 1× baseline and any slowdowns.
     ratios = [1, *(row["speedup"] for row in rows)]
@@ -131,7 +133,11 @@ def draw(dark):
             out.with_suffix(".png"),
             dpi=160,
             facecolor=paper,
-            metadata={"Software": "UltraPlot"},
+            metadata={
+                "Software": "UltraPlot",
+                "Source": "results_dit.json "
+                + hashlib.sha256(source.encode()).hexdigest(),
+            },
         )
         svg = out.with_suffix(".svg")
         fig.save(svg, metadata={"Date": None}, facecolor=paper)

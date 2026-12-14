@@ -61,14 +61,99 @@ impl Sample {
             .map(|&v| if v > 0.0 { binary_unit(v.sqrt()) } else { 1.0 })
             .collect();
         let rescaled = vec![1.0; units.len()];
-        let centered = Self::centered_rows(data, ids, &units)?;
-        let gram = Self::moments(&centered);
+        let mut centered = Self::centered_rows(data, ids, &units)?;
+        let mut gram = Self::moments(&centered);
+        if Self::align_copies(data, ids, &mut centered, &gram) {
+            gram = Self::moments(&centered);
+        }
         Ok(Self {
             units,
             rescaled,
             centered,
             gram,
         })
+    }
+
+    /// A rounded change of units can manufacture an axis when a small
+    /// residual is magnified by a later pivot exchange. Use the original
+    /// measurement if an exact relation singles it out, and only if a
+    /// binary multiplier reproduces the other row sample for sample.
+    fn align_copies(
+        data: &ArrayView2<'_, f64>,
+        ids: &[usize],
+        centered: &mut Array2<CompensatedSum>,
+        gram: &Array2<CompensatedSum>,
+    ) -> bool {
+        use crate::core_math::moments::{Row, in_relations};
+        // A nontrivial exact relation needs at least three distinct
+        // directions in addition to the proposed copy.
+        if ids.len() < 4 {
+            return false;
+        }
+        let mut related = None;
+        let mut changed = false;
+        for i in 0..ids.len() {
+            let var = gram[[i, i]];
+            if !(var.total() > 0.0) {
+                continue;
+            }
+            let mut source: Option<(usize, CompensatedSum)> = None;
+            for j in 0..ids.len() {
+                if i == j || !(gram[[j, j]].total() > 0.0) {
+                    continue;
+                }
+                let norm = var.times(gram[[j, j]]);
+                let cross = gram[[i, j]];
+                if norm.subtract(cross.times(cross)).total()
+                    > 2.0 * SAMPLE_RESOLUTION.powi(2) * norm.total()
+                {
+                    continue;
+                }
+                let slope = cross.quotient(gram[[j, j]]);
+                let mut error = CompensatedSum::default();
+                for (&v, &u) in centered.row(i).iter().zip(centered.row(j)) {
+                    let d = v.subtract(u.times(slope));
+                    error += d.times(d);
+                }
+                // Below the squared error floor of the compensated fit
+                // the rows are already proportional at working precision.
+                let relative = error.total() / var.total() / data.ncols() as f64;
+                if relative <= f64::EPSILON.powi(4)
+                    || relative > SAMPLE_RESOLUTION.powi(2)
+                    || !rounded_multiple(data.row(ids[j]), data.row(ids[i]))
+                {
+                    continue;
+                }
+                let (rows, exact) = related.get_or_insert_with(|| {
+                    let rows: Vec<_> = ids.iter().map(|&id| Row::new(data.row(id))).collect();
+                    let exact = in_relations(&rows);
+                    (rows, exact)
+                });
+                if exact[i] || !exact[j] {
+                    continue;
+                }
+                if let Some((prev, _)) = source {
+                    // Repeating the same direction is not an ambiguity.
+                    let a = &rows[prev];
+                    let b = &rows[j];
+                    let cross = a.covariance(b);
+                    if &cross * &cross == a.covariance(a) * b.covariance(b) {
+                        continue;
+                    }
+                    // Several distinct axes fit. Leave the tie to exact_embedding.
+                    source = None;
+                    break;
+                }
+                source = Some((j, slope));
+            }
+            if let Some((j, slope)) = source {
+                for col in 0..data.ncols() {
+                    centered[[i, col]] = centered[[j, col]].times(slope);
+                }
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn centered_rows(

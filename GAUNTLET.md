@@ -395,6 +395,20 @@ after reordering channels. The following cases exposed distinct errors.
   at every observation. The [interaction tests](tests/test_gaussian_delta.py)
   check this identity and a weak three-way interaction. The calculation
   now combines the quadratic coefficients before evaluating the scores.
+- **Changing a measurement's units could add an apparent dimension.**
+  During the review, an intermediate build fitted a third dimension
+  when we added a rounded copy of the first channel multiplied by 1.1
+  to a two-dimensional plane. It gave a mean entropy of −43.899674 nats.
+  The correct answer, including the change in area, is −8.669511.
+  The fit now checks whether a multiplier reproduces the copy at every
+  observation and whether an exact relation identifies its source.
+  The [rank tests](tests/test_gaussian_sample_rank.py) also cover a small
+  genuine third direction that a stricter cutoff would remove. The
+  published 0.3.2 wheel already gave the correct answer for this plane.
+- **A nearly symmetric covariance could give different local scores
+  after transposition in the new implementation.** The factorization and local quadratic form now
+  use the same midpoint of the two entries. Covariances outside the
+  symmetry tolerance still fail validation.
 
 Constant channels stay fixed when taking singular limits. The result
 can be infinite if the divergence has a definite sign. It is undefined

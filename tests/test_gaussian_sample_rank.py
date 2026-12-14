@@ -104,3 +104,72 @@ def test_dense_covariance_preserves_an_exact_sum(n, seed):
     assert_allclose(
         g.local_differential_entropy(x), scores + 0.5 * np.log(3), atol=1e-12, rtol=0
     )
+
+
+@pytest.mark.parametrize(
+    "k,j,source,m,offset",
+    [
+        (11, 15, 0, 1.1, 0),
+        (7, 19, 0, 3.7, 16),
+        (13, 16, 1, 1.1, 0),
+        (12, 21, 2, -1.1, 16),
+    ],
+)
+def test_rounded_copy_cannot_inflate_a_resolved_plane(k, j, source, m, offset):
+    x, y, t = np.random.default_rng(3).integers(-7, 8, (3, 37)).astype(float)
+    x += offset
+    p, q = 2.0**-k, 2.0**-j
+    r = p * p / q
+    rows = (x + p * y, (1 + p) * x + p * y, r * (x + (p + q) * y))
+    data = np.stack([*rows, m * rows[source], t])
+    # The fourth measurement changes the plane's area but adds no axis.
+    # Cauchy-Binet gives the area from the three distinct pairs of rows.
+    weights = np.ones(3)
+    weights[source] = np.hypot(1, m)
+    a, b, c = weights
+    area = np.hypot.reduce(
+        (a * b * p * p, a * c * q * r, b * c * r * (p * p + (1 + p) * q))
+    )
+    base = np.stack((x, y, t))
+    h = g.local_differential_entropy(base, idxs=(0, 1)) + np.log(area)
+    hc = g.local_conditional_entropy((0, 1), (2,), base) + np.log(area)
+    for ids in ((0, 1, 2, 3), (3, 2, 1, 0), (1, 3, 2, 0)):
+        assert_allclose(
+            g.local_differential_entropy(data, idxs=ids), h, rtol=0, atol=2e-11
+        )
+        assert_allclose(
+            g.local_conditional_entropy(ids, (4,), data), hc, rtol=0, atol=2e-11
+        )
+        assert_allclose(
+            g.local_mutual_information(ids, (4,), data), h - hc, rtol=0, atol=2e-11
+        )
+
+
+@pytest.mark.parametrize("repeat", [1.0, -2.0])
+def test_repeated_original_does_not_make_a_rounded_copy_ambiguous(repeat):
+    x, y = np.random.default_rng(3).integers(-7, 8, (2, 37)).astype(float)
+    p, q = 2.0**-11, 2.0**-15
+    r = p * p / q
+    a = x + p * y
+    data = np.stack(
+        (a, (1 + p) * x + p * y, r * (x + (p + q) * y), 1.1 * a, repeat * a)
+    )
+    weight = np.hypot.reduce((1.0, 1.1, repeat))
+    area = np.hypot.reduce((weight * p * p, weight * q * r, r * (p * p + (1 + p) * q)))
+    h = g.local_differential_entropy(np.stack((x, y))) + np.log(area)
+    for obs in (data, data[::-1]):
+        assert_allclose(g.local_differential_entropy(obs), h, atol=2e-11, rtol=0)
+
+
+@pytest.mark.parametrize("shift,tilt", [(31, 4), (34, 9), (41, 5)])
+def test_nonorthogonal_mask_must_not_erase_a_real_innovation(shift, tilt):
+    x, y, z = 2.0 * np.indices((2,) * 3).reshape(3, -1) - 1
+    s, t = 2.0**-tilt, 2.0**-shift
+    # Greedy projection leaves O(t²), but in this order the determinant
+    # is s*t² and both small innovations are above sample resolution.
+    data = np.stack((x, x + t * y, x + s * y + s * t * z))
+    expected = 1.5 * np.log(2 * np.pi * np.e) + np.log(s * t * t)
+    for ids in permutations(range(3)):
+        assert_allclose(
+            g.local_differential_entropy(data, idxs=ids), expected, rtol=0, atol=1e-11
+        )

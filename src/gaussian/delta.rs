@@ -19,6 +19,7 @@ use rayon::prelude::*;
 pub(super) struct FastDelta {
     mean: f64,
     k: f64,
+    cov: Array2<f64>,
     s: Array2<f64>,
     g: Vec<f64>,
     q: Vec<f64>,
@@ -30,9 +31,18 @@ impl FastDelta {
         if n < 3 || cov.nrows() != cov.ncols() || ids.iter().any(|&i| i >= cov.nrows()) {
             return None;
         }
-        let c = submatrix(cov, ids);
+        let mut c = submatrix(cov, ids);
         if !finite_symmetric(&c.view()) {
             return None;
+        }
+        // Accepted covariances can differ by roundoff across the diagonal.
+        // Factor and evaluate the kernel on the same symmetric matrix.
+        for i in 0..n {
+            for j in 0..i {
+                let value = c[[i, j]].midpoint(c[[j, i]]);
+                c[[i, j]] = value;
+                c[[j, i]] = value;
+            }
         }
         let mut b = cholesky_lower(&c.view()).ok()?;
         if refine_residuals(&c.view(), &b) {
@@ -82,7 +92,14 @@ impl FastDelta {
         if !mean.is_finite() {
             return None;
         }
-        Some(Self { mean, k, s, g, q })
+        Some(Self {
+            mean,
+            k,
+            cov: c,
+            s,
+            g,
+            q,
+        })
     }
 
     pub(super) fn mean(&self) -> f64 {
@@ -95,8 +112,8 @@ impl FastDelta {
     /// At k=2 the off-diagonal is -A_ij. Since P C = I in correlation
     /// units, the diagonal is sum_{j≠i} A_ij C_ij. This avoids
     /// subtracting three large squared distances for every observation.
-    fn kernel(self, cov: &ArrayView2<f64>, ids: &[usize], std: &[f64]) -> Array2<f64> {
-        let n = ids.len();
+    fn kernel(self, std: &[f64]) -> Array2<f64> {
+        let n = std.len();
         // Only local scores need the inverse factor L⁻¹ = S D⁻¹.
         let mut inverse = self.s;
         let mut excess = self.q;
@@ -120,7 +137,7 @@ impl FastDelta {
                 if i == j {
                     continue;
                 }
-                let corr = cov[[ids[i], ids[j]]] / std[i].min(std[j]) / std[i].max(std[j]);
+                let corr = self.cov[[i, j]] / std[i].min(std[j]) / std[i].max(std[j]);
                 diag += a[[i, j]] * corr;
                 a[[i, j]] = (self.k - 2.0) * f[[i, j]] - a[[i, j]];
             }
@@ -134,7 +151,7 @@ impl FastDelta {
         let m = model.data.ncols();
         let mean = self.mean;
         let std: Vec<_> = ids.iter().map(|&i| model.cov[[i, i]].sqrt()).collect();
-        let kernel = self.kernel(&model.cov.view(), ids, &std);
+        let kernel = self.kernel(&std);
         let centers: Vec<_> = ids.iter().map(|&i| row_center(model.data.row(i))).collect();
         let mut out = vec![0.0; m];
         const CHUNK: usize = 256;

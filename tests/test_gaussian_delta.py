@@ -54,3 +54,19 @@ def test_weak_triple_with_a_separate_strong_pair():
         assert_allclose(g.o_information(c), rho**3, rtol=1e-12, atol=0)
         data = np.zeros((len(ids), 2))
         assert_allclose(g.local_o_information(data, cov=c), rho**3, rtol=1e-12, atol=0)
+
+
+@pytest.mark.parametrize("k", [0, 1, 2, 3])
+def test_both_covariance_triangles_define_the_same_local_interaction(k):
+    cov = np.array([[1.0, 0.4, -0.2], [0.4, 1.0, 0.3], [-0.2, 0.3, 1.0]])
+    cov[0, 1] += 5e-11
+    symmetric = (cov + cov.T) / 2
+    data = np.outer([1.0, -2.0, 3.0], [1e8, -1e8, 1.0, -1.0, 0.0])
+    expected = local_delta_k(k, data, symmetric)
+    for given in (cov, cov.T):
+        assert_allclose(delta_k(k, given), delta_k(k, symmetric), atol=0, rtol=0)
+        assert_allclose(local_delta_k(k, data, given), expected, atol=0, rtol=0)
+        if k == 2:
+            assert_allclose(
+                g.local_o_information(data, cov=given), -expected, atol=0, rtol=0
+            )

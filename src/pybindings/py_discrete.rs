@@ -205,6 +205,17 @@ fn partial_information_decomposition<'py>(
     let (ptw_opt, avg) =
         discrete::partial_information_decomposition(&inputs, &target, &dist, redundancy_function)
             .map_err(err_to_py)?;
+    // The local dictionaries all have the same immutable antichain keys.
+    // Convert each tuple only once, keeping the values separate per state.
+    let avg_py = PyDict::new(py);
+    let mut keys = rustc_hash::FxHashMap::default();
+    for (a, v) in avg {
+        let key = atom_to_py(py, &a)?;
+        avg_py.set_item(&key, v)?;
+        if ptw_opt.is_some() {
+            keys.insert(a, key);
+        }
+    }
     let ptw_py = match ptw_opt {
         None => None,
         Some(ptw) => {
@@ -212,7 +223,7 @@ fn partial_information_decomposition<'py>(
             for ((si, st), atom_vals) in ptw {
                 let inner = PyDict::new(py);
                 for (a, v) in atom_vals {
-                    inner.set_item(atom_to_py(py, &a)?, v)?;
+                    inner.set_item(&keys[&a], v)?;
                 }
                 let key = PyTuple::new(py, [state_to_py(py, &si)?, state_to_py(py, &st)?])?;
                 d.set_item(key, inner)?;
@@ -220,10 +231,6 @@ fn partial_information_decomposition<'py>(
             Some(d)
         }
     };
-    let avg_py = PyDict::new(py);
-    for (a, v) in avg {
-        avg_py.set_item(atom_to_py(py, &a)?, v)?;
-    }
     Ok((ptw_py, avg_py))
 }
 
@@ -545,6 +552,29 @@ fn hsx_discrete_redundancy(
 }
 
 #[pyfunction]
+fn _mmi_redundancy(
+    left: Vec<Vec<usize>>,
+    right: Vec<Vec<usize>>,
+    states: Vec<Vec<i64>>,
+    probs: Vec<f64>,
+) -> PyResult<f64> {
+    if left.is_empty() || right.is_empty() {
+        return Err(err_to_py("MMI requires nonempty antichains".into()));
+    }
+    let dist = dist_from_vecs(states, probs);
+    for group in left.iter().chain(&right) {
+        check_indices(dist.n_vars, &[group]).map_err(err_to_py)?;
+    }
+    let mut minimum = f64::INFINITY;
+    for x in &left {
+        for y in &right {
+            minimum = minimum.min(discrete::mean_mi(x, y, &dist));
+        }
+    }
+    Ok(minimum)
+}
+
+#[pyfunction]
 fn _information_redundancy(
     left: Vec<Vec<usize>>,
     right: Vec<Vec<usize>>,
@@ -612,5 +642,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(local_precompute_sources, m)?)?;
     m.add_function(wrap_pyfunction!(hsx_discrete_redundancy, m)?)?;
     m.add_function(wrap_pyfunction!(_information_redundancy, m)?)?;
+    m.add_function(wrap_pyfunction!(_mmi_redundancy, m)?)?;
     Ok(())
 }

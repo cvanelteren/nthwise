@@ -561,6 +561,20 @@ pub fn mutual_information(
     idxs_y: &[usize],
     dist: &DiscreteDist,
 ) -> (FxHashMap<(State, State), f64>, f64) {
+    mi_scores::<true>(idxs_x, idxs_y, dist)
+}
+
+// Average-only PID scores use the same summation and precision checks.
+// Avoid allocating a separate pair of state vectors for every local value.
+pub(crate) fn mean_mi(x: &[usize], y: &[usize], dist: &DiscreteDist) -> f64 {
+    mi_scores::<false>(x, y, dist).1
+}
+
+fn mi_scores<const LOCAL: bool>(
+    idxs_x: &[usize],
+    idxs_y: &[usize],
+    dist: &DiscreteDist,
+) -> (FxHashMap<(State, State), f64>, f64) {
     let nx = idxs_x.len();
     let mut idxs_xy = Vec::with_capacity(nx + idxs_y.len());
     idxs_xy.extend_from_slice(idxs_x);
@@ -589,7 +603,7 @@ pub fn mutual_information(
             .as_ref()
             .map_or_else(|| p_xy - p_x * p_y, |r| r.delta(sx, sy, p_xy, p_x, p_y));
         let mi = avg.add_delta(p_xy, p_x * p_y, delta, || p_x.ln() + p_y.ln());
-        if p_xy > 0.0 {
+        if LOCAL && p_xy > 0.0 {
             ptw.insert((sx.to_vec(), sy.to_vec()), mi);
         }
     }
@@ -618,6 +632,15 @@ pub fn conditional_mutual_information(
     idxs_z: &[usize],
     dist: &DiscreteDist,
 ) -> (FxHashMap<(State, State, State), f64>, f64) {
+    cmi_scores::<true>(idxs_x, idxs_y, idxs_z, dist)
+}
+
+fn cmi_scores<const LOCAL: bool>(
+    idxs_x: &[usize],
+    idxs_y: &[usize],
+    idxs_z: &[usize],
+    dist: &DiscreteDist,
+) -> (FxHashMap<(State, State, State), f64>, f64) {
     // I(X;Y|Z) is an average of conditional KL divergences. Subtracting
     // nearly equal conditional entropies erases weak associations.
     let mut groups: FxHashMap<State, Vec<(State, f64)>> = FxHashMap::default();
@@ -637,10 +660,12 @@ pub fn conditional_mutual_information(
         for (_, p) in &mut rows {
             *p /= mass;
         }
-        let (local, mi) = mutual_information(idxs_x, idxs_y, &DiscreteDist::from_pairs(rows));
+        let (local, mi) = mi_scores::<LOCAL>(idxs_x, idxs_y, &DiscreteDist::from_pairs(rows));
         avg += mass * mi;
-        for ((sx, sy), value) in local {
-            ptw.insert((sx, sy, sz.clone()), value);
+        if LOCAL {
+            for ((sx, sy), value) in local {
+                ptw.insert((sx, sy, sz.clone()), value);
+            }
         }
     }
     (ptw, avg)
@@ -1538,7 +1563,7 @@ pub fn mmi_discrete_redundancy_pid(
     let mut mn = f64::INFINITY;
     for a in atom {
         let idxs_x: Vec<usize> = a.iter().map(|&x| inputs[x]).collect();
-        let (_, mi) = mutual_information(&idxs_x, target, dist);
+        let mi = mean_mi(&idxs_x, target, dist);
         if mi < mn {
             mn = mi;
         }
@@ -1557,7 +1582,7 @@ pub fn mmi_discrete_redundancy_phiid(
         let idxs_x: Vec<usize> = a.iter().map(|&x| inputs[x]).collect();
         for b in &atom.1 {
             let idxs_y: Vec<usize> = b.iter().map(|&y| target[y]).collect();
-            let (_, mi) = mutual_information(&idxs_x, &idxs_y, dist);
+            let mi = mean_mi(&idxs_x, &idxs_y, dist);
             if mi < mn {
                 mn = mi;
             }
@@ -2061,71 +2086,132 @@ type InformationAtoms<A> = (
 );
 pub type DiscretePidResult = InformationAtoms<Atom>;
 
-fn imin_discrete_redundancy_pid(
-    atom: &Atom,
-    inputs: &[usize],
-    target: &[usize],
-    dist: &DiscreteDist,
-) -> f64 {
-    let target_marg = get_marginal_distribution(target, dist);
-    // Precompute specific information I_spec(source_subset; T = t) for each source in atom
-    let mut specs: Vec<FxHashMap<State, f64>> = Vec::with_capacity(atom.len());
-    for src in atom {
-        let global_src: Vec<usize> = src.iter().map(|&i| inputs[i]).collect();
-        let src_marg = get_marginal_distribution(&global_src, dist);
-        let mut joint_idxs = global_src.clone();
-        joint_idxs.extend_from_slice(target);
-        let joint_marg = get_marginal_distribution(&joint_idxs, dist);
-        let ns = global_src.len();
+// The redundancy lattice depends only on the number of sources. A four-input
+// lattice contains 166 atoms but just 15 different nonempty source subsets.
+// Share only their indices between calls. Every probability and score belongs
+// to the current (possibly reordered or projected) input law.
+struct PidPlan {
+    lattice: crate::lattices::Lattice<Atom>,
+    sources: Vec<Vec<usize>>,
+    members: Vec<Vec<usize>>,
+    inverse: Vec<(usize, usize)>,
+}
 
-        let mut terms: FxHashMap<State, (ProductKl, usize)> = FxHashMap::default();
-        for (st, &p_st) in joint_marg.states.iter().zip(joint_marg.probs.iter()) {
-            let s_part = &st[..ns];
-            let t_part = &st[ns..];
-            let p_s = src_marg.get(s_part).unwrap_or(0.0);
-            let p_t = target_marg.get(t_part).unwrap_or(0.0);
-            if p_t > 0.0 {
-                let (kl, count) = terms.entry(t_part.to_vec()).or_default();
-                kl.add(p_st / p_t, p_s, || p_s.ln());
-                *count += 1;
+impl PidPlan {
+    fn get(n: usize) -> &'static Self {
+        use std::sync::OnceLock;
+        static PLANS: [OnceLock<PidPlan>; 3] = [const { OnceLock::new() }; 3];
+        // The public entry point checks the supported range before indexing.
+        PLANS[n - 2].get_or_init(|| {
+            let lattice = build_single_lattice(n).expect("validated PID source count");
+            let mut sources = Vec::new();
+            let mut indices = FxHashMap::default();
+            let members = lattice
+                .atoms
+                .iter()
+                .map(|atom| {
+                    atom.iter()
+                        .map(|source| {
+                            *indices.entry(source).or_insert_with(|| {
+                                sources.push(source.clone());
+                                sources.len() - 1
+                            })
+                        })
+                        .collect()
+                })
+                .collect();
+            let inverse = crate::lattices::inverse_edges(&lattice);
+            Self {
+                lattice,
+                sources,
+                members,
+                inverse,
+            }
+        })
+    }
+
+    fn mmi(&self, target: &[usize], dist: &DiscreteDist) -> Vec<f64> {
+        let mi: Vec<_> = self
+            .sources
+            .iter()
+            .map(|source| mean_mi(source, target, dist))
+            .collect();
+        self.members
+            .iter()
+            .map(|atom| atom.iter().map(|&i| mi[i]).fold(f64::INFINITY, f64::min))
+            .collect()
+    }
+
+    fn imin(&self, target: &[usize], dist: &DiscreteDist) -> Vec<f64> {
+        let targets = get_marginal_distribution(target, dist);
+        let specs: Vec<_> = self
+            .sources
+            .iter()
+            .map(|src| specific_information(src, target, dist, &targets))
+            .collect();
+        // I_min takes the minimum separately at each target outcome. MMI
+        // above takes it after averaging over the target.
+        let mut totals = vec![0.0; self.members.len()];
+        for (t, &p) in targets.probs.iter().enumerate() {
+            if p <= 0.0 {
+                continue;
+            }
+            for (atom, total) in self.members.iter().zip(&mut totals) {
+                let min = atom
+                    .iter()
+                    .map(|&i| specs[i][t])
+                    .fold(f64::INFINITY, f64::min);
+                if min.is_finite() {
+                    *total += p * min;
+                }
             }
         }
-        let mut map = FxHashMap::default();
-        for (t, (kl, count)) in terms {
-            let value = kl.bits(count == src_marg.len(), || {
+        totals
+    }
+}
+
+fn specific_information(
+    source: &[usize],
+    target: &[usize],
+    dist: &DiscreteDist,
+    targets: &DiscreteDist,
+) -> Vec<f64> {
+    let src_marg = get_marginal_distribution(source, dist);
+    let joint_marg = get_marginal_distribution(&[source, target].concat(), dist);
+    let mut terms: Vec<(ProductKl, usize)> =
+        (0..targets.len()).map(|_| Default::default()).collect();
+    for (state, &p_st) in joint_marg.states.iter().zip(&joint_marg.probs) {
+        let (s, t) = state.split_at(source.len());
+        let i = targets.index[t];
+        let p_t = targets.probs[i];
+        if p_t > 0.0 {
+            let p_s = src_marg.get(s).unwrap_or(0.0);
+            let (kl, count) = &mut terms[i];
+            kl.add(p_st / p_t, p_s, || p_s.ln());
+            *count += 1;
+        }
+    }
+    terms
+        .into_iter()
+        .zip(&targets.states)
+        .map(|((kl, count), t)| {
+            if count == 0 {
+                return 0.0;
+            }
+            kl.bits(count == src_marg.len(), || {
                 src_marg
                     .states
                     .iter()
                     .zip(&src_marg.probs)
                     .filter_map(|(s, &p)| {
                         let mut joint = s.clone();
-                        joint.extend_from_slice(&t);
+                        joint.extend_from_slice(t);
                         joint_marg.get(&joint).is_none().then_some(p)
                     })
                     .sum()
-            });
-            map.insert(t, value);
-        }
-        specs.push(map);
-    }
-
-    let mut total = 0.0;
-    for (t_state, &p_t) in target_marg.states.iter().zip(target_marg.probs.iter()) {
-        if p_t <= 0.0 {
-            continue;
-        }
-        let mut mn = f64::INFINITY;
-        for sp in &specs {
-            let v = *sp.get(t_state).unwrap_or(&0.0);
-            if v < mn {
-                mn = v;
-            }
-        }
-        if mn.is_finite() {
-            total += p_t * mn;
-        }
-    }
-    total
+            })
+        })
+        .collect()
 }
 
 // The inputs and targets define the event space. Summing out unused
@@ -2266,14 +2352,15 @@ pub fn partial_information_decomposition(
         return Err("Currently, nthwise only supports PIDs on 2, 3, and 4 inputs.".into());
     }
 
-    let lattice = build_single_lattice(num_inputs)?;
+    let plan = PidPlan::get(num_inputs);
+    let lattice = &plan.lattice;
     let n_nodes = lattice.atoms.len();
     let law = pid_law(inputs, target, dist);
     let ids: Vec<_> = (0..law.n_vars).collect();
     let relation = block_relation(&law, num_inputs, dist);
     if relation == Relation::Independent {
         return Ok(independent_atoms(
-            lattice.atoms,
+            lattice.atoms.clone(),
             &law,
             num_inputs,
             matches!(redundancy_function, "ipm" | "isx"),
@@ -2292,7 +2379,7 @@ pub fn partial_information_decomposition(
             dist,
             inputs,
             target,
-            &lattice,
+            lattice,
             &events(),
             redundancy_function,
         ));
@@ -2301,24 +2388,17 @@ pub fn partial_information_decomposition(
     let (inputs, target) = ids.split_at(num_inputs);
 
     if redundancy_function == "mmi" || redundancy_function == "imin" {
-        let total: Vec<f64> = lattice
-            .atoms
-            .iter()
-            .map(|atom| {
-                if redundancy_function == "mmi" {
-                    mmi_discrete_redundancy_pid(atom, inputs, target, dist)
-                } else {
-                    imin_discrete_redundancy_pid(atom, inputs, target, dist)
-                }
-            })
-            .collect();
-        let pi = mobius_inversion_scalar(&lattice, &total);
-        let avg = lattice.atoms.into_iter().zip(pi).collect();
+        let total = if redundancy_function == "mmi" {
+            plan.mmi(target, dist)
+        } else {
+            plan.imin(target, dist)
+        };
+        let pi = mobius_inversion_scalar(lattice, &total);
+        let avg = lattice.atoms.iter().cloned().zip(pi).collect();
         return Ok((None, avg));
     }
 
     let events = events();
-    let inverse = crate::lattices::inverse_edges(&lattice);
     let marginals = event_marginals(&events, dist, redundancy_function);
     let mut avg_vals = vec![CompensatedSum::default(); n_nodes];
     let mut ptw: FxHashMap<(State, State), Vec<(Atom, f64)>> = FxHashMap::default();
@@ -2328,7 +2408,7 @@ pub fn partial_information_decomposition(
             continue;
         }
         let total = event_scores(&events, state, dist, marginals.as_ref());
-        let pi = crate::lattices::invert_covers(&inverse, &total);
+        let pi = crate::lattices::invert_covers(&plan.inverse, &total);
         let state_inputs = reduce_state(state, inputs);
         let state_targets = reduce_state(state, target);
         for i in 0..n_nodes {
@@ -2340,7 +2420,8 @@ pub fn partial_information_decomposition(
 
     let avg = lattice
         .atoms
-        .into_iter()
+        .iter()
+        .cloned()
         .zip(avg_vals.into_iter().map(CompensatedSum::total))
         .collect();
     Ok((Some(ptw), avg))
@@ -2504,6 +2585,27 @@ fn grouped_law(dist: &DiscreteDist, groups: [&[usize]; 3]) -> DiscreteDist {
     DiscreteDist::from_map(masses.into_iter().map(|(k, v)| (k, v.total())).collect())
 }
 
+// Grouping three singleton variables is a no-op if the law is already
+// sorted, has positive support and uses consecutive labels in order of
+// first appearance. Otherwise keep the canonical relabeling above.
+fn canonical_triple(dist: &DiscreteDist) -> bool {
+    let mut next = [0; 3];
+    dist.n_vars == 3
+        && dist.states.is_sorted()
+        && dist.probs.iter().all(|&p| p > 0.0)
+        && dist.states.iter().all(|row| {
+            row.iter().zip(&mut next).all(|(&x, n)| {
+                if x < 0 || x > *n {
+                    return false;
+                }
+                if x == *n {
+                    *n += 1;
+                }
+                true
+            })
+        })
+}
+
 /// Estimate the loss of joint MI at the pairwise maximum-entropy edge
 /// using the fraction lost in the binned, three-variable distribution.
 pub(crate) fn binned_dependency_loss(
@@ -2540,18 +2642,24 @@ pub fn idep_partial_information_decomposition(
     if input_0.is_empty() || input_1.is_empty() || target.is_empty() {
         return Err("I_dep requires nonempty input and target groups".into());
     }
-    let p3 = grouped_law(dist, [input_0, input_1, target]);
-    match block_relation(&p3, 2, dist) {
+    let grouped;
+    let p3 = if input_0 == [0] && input_1 == [1] && target == [2] && canonical_triple(dist) {
+        dist
+    } else {
+        grouped = grouped_law(dist, [input_0, input_1, target]);
+        &grouped
+    };
+    match block_relation(p3, 2, dist) {
         Relation::Independent => return IDepResult::from_dependency_edges(0., 0., 0., 0., 0.),
         Relation::Weak => return precise::idep(dist, input_0, input_1, target),
         Relation::General => {}
     }
-    let mi_x0_y = mutual_information(input_0, target, dist).1;
-    let mi_x1_y = mutual_information(input_1, target, dist).1;
+    let mi_x0_y = mean_mi(input_0, target, dist);
+    let mi_x1_y = mean_mi(input_1, target, dist);
     // Edge i: Q_{0Y, 1Y}(a, b, c) = P(a, c) * P(b, c) / P(c)
-    let p_0y = get_marginal_distribution(&[0, 2], &p3);
-    let p_1y = get_marginal_distribution(&[1, 2], &p3);
-    let p_y = get_marginal_distribution(&[2], &p3);
+    let p_0y = get_marginal_distribution(&[0, 2], p3);
+    let p_1y = get_marginal_distribution(&[1, 2], p3);
+    let p_y = get_marginal_distribution(&[2], p3);
 
     // Group p_0y and p_1y by y for fast exact construction
     let mut x0_by_y: FxHashMap<i64, Vec<(i64, f64)>> = FxHashMap::default();
@@ -2582,11 +2690,11 @@ pub fn idep_partial_information_decomposition(
         }
     }
     let q_0y_1y = DiscreteDist::from_pairs(q_0y_1y_pairs);
-    let shared = mutual_information(&[0], &[1], &q_0y_1y).1;
+    let shared = mean_mi(&[0], &[1], &q_0y_1y);
     let (weak, other) = if mi_x0_y <= mi_x1_y { (0, 1) } else { (1, 0) };
-    let q_pair = constrained_maximum_entropy_distributions(&p3, None, Some(2), 50_000, 1e-12)?;
-    let cmi = |d: &DiscreteDist| conditional_mutual_information(&[weak], &[2], &[other], d).1;
-    IDepResult::from_dependency_edges(mi_x0_y, mi_x1_y, shared, cmi(&q_pair), cmi(&p3))
+    let q_pair = constrained_maximum_entropy_distributions(p3, None, Some(2), 50_000, 1e-12)?;
+    let cmi = |d: &DiscreteDist| cmi_scores::<false>(&[weak], &[2], &[other], d).1;
+    IDepResult::from_dependency_edges(mi_x0_y, mi_x1_y, shared, cmi(&q_pair), cmi(p3))
 }
 
 // =========================================================================
@@ -3374,6 +3482,23 @@ pub fn panzeri_treves_mutual_information(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pid_plan_scores_each_distinct_source_once() {
+        for n in 2..=4 {
+            let plan = PidPlan::get(n);
+            assert!(std::ptr::eq(plan, PidPlan::get(n)));
+            let mut sources = plan.sources.clone();
+            sources.sort();
+            sources.dedup();
+            assert_eq!(sources.len(), (1 << n) - 1);
+            assert_eq!(sources.len(), plan.sources.len());
+            assert_eq!(plan.members.len(), plan.lattice.atoms.len());
+            for (ids, atom) in plan.members.iter().zip(&plan.lattice.atoms) {
+                assert!(ids.iter().map(|&i| &plan.sources[i]).eq(atom));
+            }
+        }
+    }
 
     #[test]
     fn complexity_resolves_signal_relative_to_signed_atoms() {

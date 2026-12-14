@@ -9,7 +9,7 @@ from typing import Any, Callable
 from .. import _core
 from ..utils.utils import _representational_complexity
 from ._codec import decode_state, encode_dist, encode_dist_pair
-from .shannon import mutual_information
+from .shannon import mutual_information  # noqa: F401 - Keep the existing re-export.
 
 Atom = tuple[tuple[int, ...], ...]
 DiscreteDist = dict[tuple[Any, ...], float]
@@ -138,9 +138,8 @@ def mmi_discrete_redundancy(
         Minimum mutual information redundancy in bits across sources in `atom`.
     """
     left, right = _event_groups(atom, inputs, target, single_target_flag)
-    return min(
-        mutual_information(a, b, joint_distribution)[1] for a in left for b in right
-    )
+    states, probs, _ = encode_dist(joint_distribution)
+    return _core.discrete._mmi_redundancy(left, right, states, probs)
 
 
 def ipm_discrete_redundancy(

@@ -7,8 +7,7 @@ import numpy as np
 
 from .. import _core
 from .._typing import NDArray
-from ..utils.utils import _representational_complexity
-from .utils import _f64_2d
+from ..utils.utils import _f64_2d, _representational_complexity
 
 Atom = tuple[tuple[int, ...], ...]
 

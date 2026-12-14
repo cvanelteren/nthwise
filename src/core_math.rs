@@ -548,6 +548,113 @@ pub(crate) fn compensated_sum(values: impl IntoIterator<Item = f64>) -> f64 {
     sum.total()
 }
 
+/// Error-free Shewchuk floating-point expansion for cancellation-safe sums
+/// of `CompensatedSum` terms of widely different magnitudes.
+#[derive(Default)]
+pub(crate) struct ExactSum {
+    terms: Vec<f64>,
+}
+
+impl ExactSum {
+    pub(crate) fn clear(&mut self) {
+        self.terms.clear();
+    }
+
+    pub(crate) fn push(&mut self, mut b: f64) {
+        if b == 0.0 {
+            return;
+        }
+        if !b.is_finite() {
+            self.terms.clear();
+            self.terms.push(b);
+            return;
+        }
+        let mut out = 0;
+        for i in 0..self.terms.len() {
+            let a = self.terms[i];
+            let s = a + b;
+            if !s.is_finite() {
+                self.terms.clear();
+                self.terms.push(s);
+                return;
+            }
+            let bv = s - a;
+            let q = (a - (s - bv)) + (b - bv);
+            if q != 0.0 {
+                self.terms[out] = q;
+                out += 1;
+            }
+            b = s;
+        }
+        self.terms.truncate(out);
+        if b != 0.0 {
+            self.terms.push(b);
+        }
+    }
+
+    pub(crate) fn add(&mut self, value: CompensatedSum) {
+        let (hi, lo) = value.parts();
+        self.push(hi);
+        self.push(lo);
+    }
+
+    /// Compress the expansion (Shewchuk `Compress`) and return the top
+    /// non-overlapping components as a `CompensatedSum`.
+    pub(crate) fn to_compensated(&mut self) -> CompensatedSum {
+        let n = self.terms.len();
+        if n == 0 {
+            return CompensatedSum::default();
+        }
+        if n == 1 {
+            return CompensatedSum::from(self.terms[0]);
+        }
+        if !self.terms[n - 1].is_finite() {
+            return CompensatedSum::from(self.terms[n - 1]);
+        }
+        let mut q = self.terms[n - 1];
+        let mut bottom = n - 1;
+        for i in (0..n - 1).rev() {
+            let e = self.terms[i];
+            let next = q + e;
+            if !next.is_finite() {
+                return CompensatedSum::from(next);
+            }
+            let bv = next - q;
+            let err = (q - (next - bv)) + (e - bv);
+            if err != 0.0 {
+                self.terms[bottom] = next;
+                bottom -= 1;
+                q = err;
+            } else {
+                q = next;
+            }
+        }
+        self.terms[bottom] = q;
+        let mut top = 0;
+        for i in (bottom + 1)..n {
+            let e = self.terms[i];
+            let next = e + q;
+            if !next.is_finite() {
+                return CompensatedSum::from(next);
+            }
+            let bv = next - e;
+            let err = (e - (next - bv)) + (q - bv);
+            if err != 0.0 {
+                self.terms[top] = err;
+                top += 1;
+            }
+            q = next;
+        }
+        self.terms[top] = q;
+        self.terms.truncate(top + 1);
+        let mut out = CompensatedSum::default();
+        for &v in self.terms.iter().rev() {
+            out += v;
+        }
+        out
+    }
+}
+
 /// Center against a measured value to preserve small changes on a
 /// large offset. Split the result with TwoSum so the subtraction also
 /// works for an observation much closer to zero than the first one.
@@ -638,15 +745,93 @@ pub(crate) fn scaled_cov_matrix(data: &ArrayView2<f64>, ddof: f64) -> Array2<f64
 
     let denom = (n_samples as f64) - ddof;
     let mut cov = Array2::<f64>::zeros((n_vars, n_vars));
-    for i in 0..n_vars {
-        let (xi, mi) = means[i];
-        for j in i..n_vars {
-            let (xj, mj) = means[j];
-            let val = compensated_sum(
-                (0..n_samples).map(|t| ((data[[i, t]] - xi) - mi) * ((data[[j, t]] - xj) - mj)),
-            ) / denom;
-            cov[[i, j]] = val;
-            cov[[j, i]] = val;
+    let mut used_gemm = false;
+    if n_vars >= 8
+        && n_samples >= 64
+        && n_samples > n_vars
+        && (n_vars as u128) * (n_vars as u128) * (n_samples as u128) >= 32_768
+        && denom > 0.0
+        && denom.is_finite()
+    {
+        let mut centered = Array2::<f64>::zeros((n_vars, n_samples));
+        let mut max_abs = 0.0_f64;
+        let mut all_finite = true;
+        for i in 0..n_vars {
+            let (xi, mi) = means[i];
+            let src = data.row(i);
+            let mut dst = centered.row_mut(i);
+            for (d, &v) in dst.iter_mut().zip(src) {
+                let c = (v - xi) - mi;
+                if !c.is_finite() {
+                    all_finite = false;
+                } else {
+                    let a = c.abs();
+                    if a > max_abs {
+                        max_abs = a;
+                    }
+                }
+                *d = c;
+            }
+        }
+        let safe_hi = (f64::MAX / (4.0 * (n_samples as f64))).sqrt();
+        if all_finite && (max_abs == 0.0 || (max_abs >= 1e-140 && max_abs <= safe_hi)) {
+            use rayon::prelude::*;
+            let work = (n_vars as u128) * (n_vars as u128) * (n_samples as u128);
+            let n_chunks = if work >= 512_000 {
+                rayon::current_num_threads().min(n_samples / 256).max(1)
+            } else {
+                1
+            };
+            let gram = if n_chunks > 1 {
+                let chunk_len = n_samples.div_ceil(n_chunks);
+                (0..n_chunks)
+                    .into_par_iter()
+                    .filter_map(|c| {
+                        let start = c * chunk_len;
+                        let end = (start + chunk_len).min(n_samples);
+                        if start >= end {
+                            return None;
+                        }
+                        let slice = centered.slice(ndarray::s![.., start..end]);
+                        Some(slice.dot(&slice.t()))
+                    })
+                    .reduce(
+                        || Array2::<f64>::zeros((n_vars, n_vars)),
+                        |mut acc, part| {
+                            acc += &part;
+                            acc
+                        },
+                    )
+            } else {
+                centered.dot(&centered.t())
+            };
+            for i in 0..n_vars {
+                cov[[i, i]] = gram[[i, i]] / denom;
+                for j in (i + 1)..n_vars {
+                    let val = 0.5 * (gram[[i, j]] + gram[[j, i]]) / denom;
+                    cov[[i, j]] = val;
+                    cov[[j, i]] = val;
+                }
+            }
+            // Uncompensated products can make an exact multivariate
+            // constraint look like a small positive variance. Pairwise
+            // correlations alone cannot detect constraints such as Z=X+Y.
+            // In that regime recover the compensated moments below.
+            used_gemm =
+                cholesky_lower(&cov.view()).is_ok_and(|l| !refine_residuals(&cov.view(), &l));
+        }
+    }
+    if !used_gemm {
+        for i in 0..n_vars {
+            let (xi, mi) = means[i];
+            for j in i..n_vars {
+                let (xj, mj) = means[j];
+                let val = compensated_sum(
+                    (0..n_samples).map(|t| ((data[[i, t]] - xi) - mi) * ((data[[j, t]] - xj) - mj)),
+                ) / denom;
+                cov[[i, j]] = val;
+                cov[[j, i]] = val;
+            }
         }
     }
     // Nearly collinear coordinates can have a conditional variance
@@ -769,7 +954,7 @@ pub(crate) const REFINE_STD_RATIO: f64 = 1.0 / 16.0;
 // A covariance entry rounded to binary64 has a relative error of at
 // most half an epsilon for normal inputs. Cauchy-Schwarz converts it to
 // a common absolute error in correlation units.
-const COV_ROUNDING: f64 = 0.5 * f64::EPSILON;
+pub(crate) const COV_ROUNDING: f64 = 0.5 * f64::EPSILON;
 
 fn safe_volume(n: usize) -> f64 {
     COV_ROUNDING * (n as f64).powi(2)
@@ -952,22 +1137,29 @@ fn accurate_cholesky(a: &ArrayView2<f64>) -> Result<Array2<f64>, String> {
 /// Invert a lower triangular matrix L (returns L^{-1}).
 pub fn invert_lower_triangular(l: &ArrayView2<f64>) -> Result<Array2<f64>, String> {
     let n = l.nrows();
-    let mut inv = Array2::<f64>::zeros((n, n));
+    let mut inv = vec![0.0_f64; n * n];
     for i in 0..n {
         let diag = l[[i, i]];
         if diag == 0.0 || !diag.is_finite() {
             return Err("Singular triangular matrix".into());
         }
-        inv[[i, i]] = 1.0 / diag;
-        for j in 0..i {
-            let mut s = 0.0;
-            for k in j..i {
-                s += l[[i, k]] * inv[[k, j]];
+        let (prev, rest) = inv.split_at_mut(i * n);
+        let row_i = &mut rest[..n];
+        for k in 0..i {
+            let lik = l[[i, k]];
+            if lik != 0.0 {
+                let row_k = &prev[k * n..k * n + k + 1];
+                for j in 0..=k {
+                    row_i[j] -= lik * row_k[j];
+                }
             }
-            inv[[i, j]] = -s / diag;
         }
+        for v in &mut row_i[..i] {
+            *v /= diag;
+        }
+        row_i[i] = 1.0 / diag;
     }
-    Ok(inv)
+    Array2::from_shape_vec((n, n), inv).map_err(|e| e.to_string())
 }
 
 /// LU decomposition with partial pivoting. Returns (lu_combined, piv, sign).
@@ -1292,6 +1484,51 @@ pub(crate) fn cholesky_logpdf_parts(
         for (s, col) in out.iter_mut().zip(u.columns()) {
             for &zi in col {
                 *s += (-0.5 * zi) * zi;
+            }
+        }
+        return out;
+    }
+    if k >= 8 && n_samples >= 64 {
+        use rayon::prelude::*;
+        const CHUNK: usize = 128;
+        let solve_chunk = |t0: usize, chunk_out: &mut [CompensatedSum]| {
+            let len = chunk_out.len();
+            let mut z = vec![0.0_f64; k * len];
+            for i in 0..k {
+                let m = mean[i];
+                let src = x.row(i);
+                let dst = &mut z[i * len..(i + 1) * len];
+                for c in 0..len {
+                    dst[c] = src[t0 + c] - m;
+                }
+            }
+            for i in 0..k {
+                let (prev, rest) = z.split_at_mut(i * len);
+                let zi = &mut rest[..len];
+                for j in 0..i {
+                    let lij = l[[i, j]];
+                    if lij != 0.0 {
+                        let zj = &prev[j * len..(j + 1) * len];
+                        for c in 0..len {
+                            zi[c] -= lij * zj[c];
+                        }
+                    }
+                }
+                let lii = l[[i, i]];
+                for c in 0..len {
+                    let v = zi[c] / lii;
+                    zi[c] = v;
+                    chunk_out[c] += (-0.5 * v) * v;
+                }
+            }
+        };
+        if (k as u128) * (k as u128) * (n_samples as u128) >= 262_144 {
+            out.par_chunks_mut(CHUNK)
+                .enumerate()
+                .for_each(|(idx, chunk_out)| solve_chunk(idx * CHUNK, chunk_out));
+        } else {
+            for (idx, chunk_out) in out.chunks_mut(CHUNK).enumerate() {
+                solve_chunk(idx * CHUNK, chunk_out);
             }
         }
         return out;
@@ -1670,5 +1907,19 @@ mod tests {
     fn test_rankdata_average() {
         let r = rankdata_average(&[3.0, 1.0, 2.0, 1.0]);
         assert_eq!(r, vec![4.0, 1.5, 3.0, 1.5]);
+    }
+
+    #[test]
+    fn test_exact_sum_preserves_tiny_terms_across_cancellation() {
+        let s = 2.0_f64.powi(-43);
+        let tiny = CompensatedSum::from(s).quotient(CompensatedSum::from(18.0));
+        let mut exact = ExactSum::default();
+        exact.add(CompensatedSum::from(1.0 + s));
+        exact.add(-tiny);
+        exact.add(CompensatedSum::from(-1.0));
+        let got = exact.to_compensated();
+        let expected = CompensatedSum::from(s).subtract(tiny);
+        let diff = got.subtract(expected).total().abs();
+        assert!(diff < 1e-30 * s, "diff={diff:e}");
     }
 }

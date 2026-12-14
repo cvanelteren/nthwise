@@ -133,26 +133,36 @@ impl Engine {
             encoder.copy_buffer_to_buffer(&buffers.results, 0, &buffers.readback, 0, size);
             self.queue.submit([encoder.finish()])
         })?;
-        let slice = buffers.readback.slice(..size);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |status| {
-            let _ = tx.send(status);
-        });
-        self.device
-            .poll(wgpu::PollType::wait())
-            .map_err(|e| e.to_string())?;
-        rx.recv()
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
-        let totals = {
-            let data = slice.get_mapped_range();
-            let counts: &[[u32; 2]] = bytemuck::cast_slice(&data);
-            counts.iter().fold((0, 0), |(a, b), &[x, y]| {
-                (a + u64::from(x), b + u64::from(y))
-            })
+        let poll_res = {
+            let buffers = self.buffers.as_ref().unwrap();
+            let slice = buffers.readback.slice(..size);
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |status| {
+                let _ = tx.send(status);
+            });
+            self.device
+                .poll(wgpu::PollType::wait())
+                .map_err(|e| e.to_string())
+                .and_then(|_| rx.recv().map_err(|e| e.to_string()))
+                .and_then(|r| r.map_err(|e| e.to_string()))
+                .map(|()| {
+                    let data = slice.get_mapped_range();
+                    let counts: &[[u32; 2]] = bytemuck::cast_slice(&data);
+                    counts.iter().fold((0, 0), |(a, b), &[x, y]| {
+                        (a + u64::from(x), b + u64::from(y))
+                    })
+                })
         };
-        buffers.readback.unmap();
-        Ok(totals)
+        match poll_res {
+            Ok(totals) => {
+                self.buffers.as_ref().unwrap().readback.unmap();
+                Ok(totals)
+            }
+            Err(err) => {
+                self.buffers = None;
+                Err(err)
+            }
+        }
     }
 }
 

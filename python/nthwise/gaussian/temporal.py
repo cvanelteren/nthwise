@@ -305,7 +305,7 @@ def o_information_rate(
     )
 
 
-def fftfreqs_hz(nperseg: int, fs: int) -> NDArray[np.floating]:
+def fftfreqs_hz(nperseg: int, fs: float) -> NDArray[np.floating]:
     """Return FFT-shifted frequency bin centers in Hz for a segment of length ``nperseg``.
 
     Parameters

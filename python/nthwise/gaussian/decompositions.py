@@ -60,7 +60,11 @@ class _ExtendedSources(dict):
             def least(groups, i=i):
                 return min(self._extended[k][i] for k in groups)
 
-            score[0, t] = (least(a) + least(b) - least(pairs)) / self._unit
+            delta = least(a) + least(b) - least(pairs)
+            try:
+                score[0, t] = delta / self._unit
+            except OverflowError:
+                score[0, t] = float("inf") if delta > 0 else float("-inf")
 
 
 def local_precompute_sources(

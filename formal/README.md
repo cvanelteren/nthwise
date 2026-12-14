@@ -16,7 +16,7 @@ The first build needs the packages locked in `lake-manifest.json`.
 modules, including generated lemmas, and prints dependencies for the named
 results in `Nthwise`. It fails on new axioms or a proof that depends on
 any axiom beyond `propext`, `Classical.choice` and `Quot.sound`. The
-audit covers 123 named theorems in [Information.lean](Information.lean),
+audit covers 127 named theorems in [Information.lean](Information.lean),
 four in [IdealLattice.lean](IdealLattice.lean) and twelve in
 [TemplateCounts.lean](TemplateCounts.lean). Tests check floating-point
 comparisons and GPU execution for the experimental sample entropy counter.
@@ -32,6 +32,7 @@ comparisons and GPU execution for the experimental sample entropy counter.
 | Class marginalization, independent mixture factors and label uncertainty | `projected_cmi`, `mixture_remainder`, `mixture_factor`, `posterior_surprisal` |
 | Local information and the paired mean for overlapping Gaussian mixtures | `binary_log_score`, `symmetric_normal`, `paired_log_cosh` |
 | Exact centered cross products | `centered_product` |
+| Gaussian interactions from precision diagonals, small terms in the log ratio, local quadratic scores and the singular rank coefficient | `gaussian_delta_precision`, `gaussian_delta_remainder`, `gaussian_delta_diagonal`, `gaussian_delta_nullity` |
 | Gaussian residual variance and sensitivity to errors in the covariance entries | `gaussian_variance_error`, `gaussian_precision_variance`, `gaussian_variance_positive` |
 | Volume change for a Gaussian density on a linear support and its calculation from cross moments | `gaussian_support_volume`, `gaussian_cross_volume` |
 | Common change of coordinates for a marginal and its conditional law, and screening of repeated measurements | `gaussian_coordinate_ratio`, `measurement_distance_filter` |

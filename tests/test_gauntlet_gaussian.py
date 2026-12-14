@@ -2111,3 +2111,685 @@ def test_rank_decision_for_lagged_and_grouped_gaussian_models(a, b, full):
                 gaussian.idep_partial_information_decomposition(
                     (group, (4,)), (3,), data=data
                 )
+
+
+def test_conditional_mi_resolves_weak_innovation_given_conditioning():
+    # Exact dyadic binary64 observations with zero rounding error:
+    # z, s, w in {-1, +1} mutually orthogonal; x = z + 2^-46 * s; y = 4*s + w.
+    bits = 2.0 * np.indices((2, 2, 2)).reshape(3, 8) - 1.0
+    z, s, w = np.tile(bits, 8)
+    x = z + (2.0**-46) * s
+    y = 4.0 * s + w
+    data = np.vstack([z, x, y])
+    expected = 0.5 * np.log(17.0)
+
+    cmi_xy_z = gaussian.local_conditional_mutual_information((1,), (2,), (0,), data)
+    cmi_yx_z = gaussian.local_conditional_mutual_information((2,), (1,), (0,), data)
+    cmi_zx_y_z = gaussian.local_conditional_mutual_information((0, 1), (2,), (0,), data)
+    mi_zx_y = gaussian.local_mutual_information((0, 1), (2,), data)
+    hy_z = gaussian.local_conditional_entropy((2,), (0,), data)
+    hy_zx = gaussian.local_conditional_entropy((2,), (0, 1), data)
+
+    assert_allclose(cmi_xy_z, cmi_yx_z, rtol=0, atol=1e-13)
+    assert_allclose(cmi_xy_z, cmi_zx_y_z, rtol=0, atol=1e-13)
+    assert_allclose(cmi_xy_z, mi_zx_y, rtol=0, atol=1e-13)
+    assert_allclose(cmi_xy_z, hy_z - hy_zx, rtol=0, atol=1e-13)
+    assert_allclose(cmi_xy_z.mean(), expected, rtol=0, atol=1e-13)
+
+    # MMI PID uses Sample::information and must recover the exact same joint MI.
+    pid_mmi = gaussian.partial_information_decomposition(
+        (0, 1), (2,), data=data, redundancy_function="mmi"
+    )
+    assert_allclose(sum(pid_mmi.values()), expected, rtol=0, atol=1e-13)
+    assert_allclose(pid_mmi[((0, 1),)], expected, rtol=0, atol=1e-13)
+
+    # Exact linear dependence given Z still diverges to +inf.
+    dep = np.vstack([z, x, s])
+    assert np.isposinf(
+        gaussian.local_conditional_mutual_information((1,), (2,), (0,), dep)
+    ).all()
+
+    # Sub-resolution innovation (<= 16*eps) remains zero.
+    sub = np.vstack([z, z + 8.0 * np.finfo(float).eps * s, y])
+    assert_allclose(
+        gaussian.local_conditional_mutual_information((1,), (2,), (0,), sub),
+        0.0,
+        atol=0.0,
+    )
+
+    # Conditioning prefix (z0, z1 = z0 + alpha*u1) with alpha >= REFINE_STD_RATIO
+    # must agree with ordered conditional projections and never fail on unprefixed pivoting.
+    bits4 = 2.0 * np.indices((2, 2, 2, 2)).reshape(4, 16) - 1.0
+    u0, u1, u2, u3 = np.tile(bits4, 4)
+    eps = np.finfo(float).eps
+    for alpha in (0.5, 0.25, 0.125, 0.0625):
+        obs = np.vstack([u0, u0 + alpha * u1, u1 + 20.0 * eps * u2, 4.0 * u2 + u3])
+        fwd = gaussian.local_conditional_mutual_information((2,), (3,), (0, 1), obs)
+        rev = gaussian.local_conditional_mutual_information((3,), (2,), (0, 1), obs)
+        assert_allclose(fwd, rev, rtol=0, atol=1e-12)
+        assert_allclose(fwd.mean(), expected, rtol=0, atol=1e-12)
+
+
+def test_overlapping_conditioning_and_source_groups_match_stripped_cmi():
+    rng = np.random.default_rng(42)
+    eps = np.finfo(float).eps
+    n = 128
+    base = rng.standard_normal(n)
+    base -= base.mean()
+    base /= np.std(base)
+    z1 = rng.standard_normal(n)
+    z1 -= z1.mean()
+    z1 -= np.dot(z1, base) / np.dot(base, base) * base
+    z1 /= np.std(z1)
+    z2 = rng.standard_normal(n)
+    z2 -= z2.mean()
+    z2 -= np.dot(z2, base) / np.dot(base, base) * base
+    z2 -= np.dot(z2, z1) / np.dot(z1, z1) * z1
+    z2 /= np.std(z2)
+    r3 = z1 + 0.1 * rng.standard_normal(n)
+
+    for mult in (14.0, 15.0, 16.5):
+        data = np.vstack([base, base + mult * eps * z1, base + mult * eps * z2, r3])
+        cmi_ov = gaussian.local_conditional_mutual_information(
+            (0, 1), (3,), (0, 2), data
+        )
+        cmi_st = gaussian.local_conditional_mutual_information(
+            (1,), (3,), (0, 2), data
+        )
+        cmi_sw = gaussian.local_conditional_mutual_information(
+            (3,), (0, 1), (0, 2), data
+        )
+        assert_allclose(cmi_ov, cmi_st, rtol=0, atol=1e-13)
+        assert_allclose(cmi_ov, cmi_sw, rtol=0, atol=1e-13)
+        assert np.all(np.isfinite(cmi_ov))
+
+
+def test_singular_gaussian_o_information_and_delta_k_limits():
+    from nthwise.gaussian.multivariate_mi import delta_k, local_delta_k
+
+    rng = np.random.default_rng(19)
+    z = rng.standard_normal(64)
+    w_ind = rng.standard_normal(64)
+
+    # (Z, Z, W) with Cov(Z, W) = rho has a unique PSD limit O = CoI = I(Z; W),
+    # including weak correlations (rho = 1e-8) and duplicated index (0, 0, 1).
+    for rho in (0.0, 1e-8, 0.6):
+        cov = np.array([[1.0, 1.0, rho], [1.0, 1.0, rho], [rho, rho, 1.0]])
+        cov2 = np.array([[1.0, rho], [rho, 1.0]])
+        expected = -0.5 * np.log1p(-(rho**2))
+        tol_r = 1e-13 if rho > 0 else 0.0
+        assert_allclose(gaussian.o_information(cov), expected, rtol=tol_r, atol=1e-30)
+        assert_allclose(gaussian.co_information(cov), expected, rtol=tol_r, atol=1e-30)
+        assert_allclose(
+            gaussian.o_information(cov2, idxs=(0, 0, 1)),
+            expected,
+            rtol=tol_r,
+            atol=1e-30,
+        )
+        w = rho * z + np.sqrt(1.0 - rho**2) * w_ind
+        data = np.vstack([z, z, w])
+        lo = gaussian.local_o_information(data, cov=cov)
+        lco = gaussian.local_co_information(data, cov=cov)
+        lmi = gaussian.local_mutual_information((0,), (2,), data, cov=cov)
+        assert_allclose(lo, lmi, rtol=1e-12, atol=1e-15)
+        assert_allclose(lco, lmi, rtol=1e-12, atol=1e-15)
+
+    # (Z, 2.5*Z, W, U) has nullity 1 with one proportional pair -> unique PSD limit
+    # O(Z, 2.5*Z, W, U) = O(Z, W, U) + I(Z; W, U).
+    c3 = np.array([[1.0, 0.5, 0.3], [0.5, 1.0, 0.4], [0.3, 0.4, 1.0]])
+    a4 = np.array([[1.0, 0.0, 0.0], [2.5, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    cov_zzwu = a4 @ c3 @ a4.T
+    ref_zzwu = gaussian.o_information(c3) + gaussian.mutual_information((0,), (1, 2), c3)
+    assert_allclose(gaussian.o_information(cov_zzwu), ref_zzwu, rtol=0, atol=1e-14)
+    xyz = np.linalg.cholesky(c3) @ rng.standard_normal((3, 64))
+    d_zzwu = a4 @ xyz
+    assert_allclose(
+        gaussian.local_o_information(d_zzwu, cov=cov_zzwu),
+        gaussian.local_o_information(xyz, cov=c3)
+        + gaussian.local_mutual_information((0,), (1, 2), xyz, cov=c3),
+        rtol=0,
+        atol=1e-13,
+    )
+
+    # delta_k(3) on (Z, W, Z + W, U) has nullity 1 with support size 3 == k -> unique PSD limit.
+    b4 = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.3, -0.4, 1.0]])
+    cov_k3 = b4 @ b4.T
+    m_e = rng.standard_normal((4, 4))
+    e_psd = m_e @ m_e.T + np.eye(4)
+    assert_allclose(
+        delta_k(3, cov_k3), delta_k(3, cov_k3 + 1e-11 * e_psd), rtol=0, atol=1e-8
+    )
+    d_k3 = b4 @ rng.standard_normal((3, 64))
+    assert_allclose(
+        local_delta_k(3, d_k3, cov_k3),
+        local_delta_k(3, d_k3, cov_k3 + 1e-11 * e_psd),
+        rtol=0,
+        atol=1e-7,
+    )
+
+    # (Z, Z, Z) -> O = CoI = +inf; (Z, W, Z + W) -> O = CoI = -inf; (Z, Z, 0) -> O = CoI = 0.
+    assert gaussian.o_information(np.ones((3, 3))) == np.inf
+    assert gaussian.co_information(np.ones((3, 3))) == np.inf
+    assert np.isposinf(
+        gaussian.local_o_information(np.vstack([z, z, z]), cov=np.ones((3, 3)))
+    ).all()
+    cov_sum = np.array([[1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 1.0, 2.0]])
+    assert gaussian.o_information(cov_sum) == -np.inf
+    assert gaussian.co_information(cov_sum) == -np.inf
+    assert np.isneginf(
+        gaussian.local_o_information(np.vstack([z, w_ind, z + w_ind]), cov=cov_sum)
+    ).all()
+    cov_const = np.array([[1.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 0.0, 0.0]])
+    assert gaussian.o_information(cov_const) == 0.0
+    assert gaussian.co_information(cov_const) == 0.0
+    assert_allclose(
+        gaussian.local_o_information(
+            np.vstack([z, z, np.zeros_like(z)]), cov=cov_const
+        ),
+        0.0,
+        atol=1e-14,
+    )
+
+    # Nullity >= 2 cases have no perturbation-independent PSD limit -> NaN:
+    # (Z, W, Z + W, Z + 2W), tiny-tilt (Z, Z + 2^-17 W, W, W), and (Z, Z, W, W).
+    # Use a dyadic tilt so a_amb @ a_amb.T is exact rank 2 in binary64.
+    for a_amb in (
+        np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 2.0]]),
+        np.array([[1.0, 0.0], [1.0, 2.0**-17], [0.0, 1.0], [0.0, 1.0]]),
+        np.array([[1.0, 0.0], [1.0, 0.0], [0.6, 0.8], [0.6, 0.8]]),
+    ):
+        cov_amb = a_amb @ a_amb.T
+        assert np.isnan(gaussian.o_information(cov_amb))
+        assert np.isnan(
+            gaussian.local_o_information(a_amb @ np.vstack([z, w_ind]), cov=cov_amb)
+        ).all()
+
+
+def test_gaussian_kl_accepts_numpy_scalar_means():
+    cp = np.eye(2)
+    cq = 2.0 * np.eye(2)
+    ref = gaussian.kullback_leibler_divergence(cp, cq, mu_posterior=0.0, mu_prior=0.0)
+    for mu in (np.int64(0), np.int32(0), np.float32(0.0), np.float64(0.0)):
+        got = gaussian.kullback_leibler_divergence(
+            cp, cq, mu_posterior=mu, mu_prior=mu
+        )
+        assert got == pytest.approx(ref, rel=0, abs=1e-15)
+
+
+def test_extended_sources_saturates_overflow_to_infinity():
+    from nthwise.gaussian.decompositions import (
+        ipm_differential_redundancy,
+        local_precompute_sources,
+    )
+
+    cov = np.array([[1.0, 0.5, 0.3], [0.5, 1.0, 0.4], [0.3, 0.4, 1.0]])
+    # Symmetric ±1e160 observations keep the empirical mean at 0 so column 0
+    # stays finite while columns 1 and 2 overflow binary64 in the quadratic form.
+    data = np.array(
+        [[0.0, 1e160, -1e160], [0.0, 1e160, -1e160], [0.0, 1e160, -1e160]]
+    )
+    src = local_precompute_sources(data, cov=cov)
+    r = ipm_differential_redundancy(
+        ((0,), (1,)), (0, 1), (2,), src, single_target_flag=True
+    )
+    assert np.isfinite(r[0, 0])
+    assert r[0, 1] == np.inf and r[0, 2] == np.inf
+
+
+def test_idep_validates_data_shape_when_cov_is_also_supplied():
+    cov = np.array([[1.0, 0.5, 0.3], [0.5, 1.0, 0.4], [0.3, 0.4, 1.0]])
+    with pytest.raises(ValueError, match="dimensionality"):
+        gaussian.idep_partial_information_decomposition(
+            ((0,), (1,)), (2,), data=np.zeros((5, 10)), cov=cov
+        )
+
+
+def test_singular_o_information_preserves_synergy_order_invariance_and_finiteness():
+    # Fitted near-collinear exact synergy [z, z + d*w, z + 2*d*w] must remain -inf,
+    # never reversing to +inf via the rounded covariance.
+    bits = 2.0 * np.indices((2, 2)).reshape(2, 4) - 1.0
+    z, w = np.tile(bits, 8)
+    for shift in (37, 46):
+        d = 2.0 ** (-shift)
+        syn = np.vstack([z, z + d * w, z + 2.0 * d * w])
+        assert np.isneginf(gaussian.local_o_information(syn)).all()
+
+    # Fitted [z, z, z + 2^-37*w] recovers finite local MI(0; 2), not +inf.
+    d37 = 2.0 ** (-37)
+    dup_near = np.vstack([z, z, z + d37 * w])
+    assert_allclose(
+        gaussian.local_o_information(dup_near),
+        gaussian.local_mutual_information((0,), (2,), dup_near),
+        rtol=0,
+        atol=1e-12,
+    )
+
+    # Fitted rank-2 4-channel [z, z, z + 2^-37*w, z + 2*2^-37*w] has nullity 2 -> NaN.
+    amb4 = np.vstack([z, z, z + d37 * w, z + 2.0 * d37 * w])
+    assert np.isnan(gaussian.local_o_information(amb4)).all()
+
+    # Borderline supplied synergistic covariances must never reverse to +inf or 0.
+    d26 = 2.0 ** (-26)
+    a_syn = np.array([[1.0, 0.0], [1.0, d26], [1.0, 2.0 * d26]])
+    cov_syn = a_syn @ a_syn.T
+    assert np.isnan(gaussian.o_information(cov_syn))
+    cov_tilt = np.array([[1.0, 0.0, 1.0], [0.0, 1.0, d26], [1.0, d26, 1.0 + d26 * d26]])
+    assert np.isnan(gaussian.o_information(cov_tilt))
+
+    # Reordering a near-singular covariance must never flip +inf to NaN.
+    rng = np.random.default_rng(77)
+    b1 = np.array([[0.6625], [-1.5223], [-0.2311]])
+    c_near1 = b1 @ b1.T + 6.37e-17 * np.eye(3)
+    c_near1 = 0.5 * (c_near1 + c_near1.T)
+    vals_3 = [
+        gaussian.o_information(c_near1[np.ix_(p, p)])
+        for p in ((0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0))
+    ]
+    assert all(np.isnan(v) for v in vals_3) or all(v == vals_3[0] for v in vals_3)
+
+    b2 = rng.standard_normal((5, 2))
+    c_near2 = b2 @ b2.T + 2.29e-16 * np.eye(5)
+    c_near2 = 0.5 * (c_near2 + c_near2.T)
+    perms = [
+        (0, 1, 2, 3, 4),
+        (3, 2, 0, 4, 1),
+        (4, 3, 2, 1, 0),
+        (1, 4, 0, 2, 3),
+    ]
+    vals_5 = [gaussian.o_information(c_near2[np.ix_(p, p)]) for p in perms]
+    assert all(v == np.inf for v in vals_5)
+
+    # Large identical-channel block must stay O(n^2) memory and return +inf.
+    assert gaussian.o_information(np.ones((64, 64))) == np.inf
+    assert np.isposinf(gaussian.local_o_information(np.tile(z, (64, 1)))).all()
+
+
+def test_local_cmi_rejects_nonfinite_observations_when_group_collapses():
+    for bad in (np.nan, np.inf, -np.inf):
+        data = np.array([[bad, 1.0, 2.0], [0.0, 1.0, 2.0]])
+        for ix, iy, iz in (
+            ((), (1,), (0,)),
+            ((0,), (), (1,)),
+            ((0,), (1,), (0,)),
+            ((1,), (0,), (0,)),
+        ):
+            with pytest.raises(ValueError, match="finite"):
+                gaussian.local_conditional_mutual_information(ix, iy, iz, data)
+
+
+def test_o_information_and_delta_k_small_loadings_units_and_k3_limits():
+    from nthwise.gaussian.multivariate_mi import delta_k, local_delta_k
+
+    eps = np.finfo(float).eps
+    h = np.array([[1.0, 1.0], [1.0, -1.0]])
+    for _ in range(5):
+        h = np.kron(h, [[1.0, 1.0], [1.0, -1.0]])
+    u0, w0, w1, w2 = h[1], h[2], h[3], h[4]
+
+    # Small linear loadings in well-conditioned multi-nullity systems (n=5 d=2, n=7 d=3)
+    # must stay pure synergy (-inf), never dropping dependent coordinates and flipping to +inf.
+    for d in (1e-3, 1e-5, 2.0**-20, 1e-7, 2.0**-37, 2.0**-46):
+        x5 = np.vstack([u0, u0 + d * w0, u0 + d * w1, w0, w1])
+        m5 = np.array(
+            [
+                [1.0, 0.0, 0.0],
+                [1.0, d, 0.0],
+                [1.0, 0.0, d],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ]
+        )
+        c5 = m5 @ m5.T
+        assert np.isneginf(gaussian.local_o_information(x5)).all()
+        o5 = gaussian.o_information(c5)
+        lo5 = gaussian.local_o_information(x5, cov=c5)
+        if d >= 2.0**-37:
+            assert o5 == -np.inf
+            assert np.isneginf(lo5).all()
+        else:
+            assert not np.isposinf(o5)
+            assert not np.isposinf(lo5).any()
+
+    for shift in (21, 24, 30, 37, 46):
+        d = 2.0 ** (-shift)
+        x7 = np.vstack([u0, u0 + d * w0, u0 + d * w1, u0 + d * w2, w0, w1, w2])
+        c7 = (x7 @ x7.T) / x7.shape[1]
+        assert np.isneginf(gaussian.local_o_information(x7)).all()
+        o7 = gaussian.o_information(c7)
+        if shift <= 37:
+            assert o7 == -np.inf
+        else:
+            assert not np.isposinf(o7)
+
+    # Measurement-unit changes (including non-powers of 2) must not turn valid -inf/+inf into NaN.
+    x3 = np.vstack([u0, w0, u0 + 1.5e-3 * w0])
+    for scale in (1.0, 1.5, 2.0, 3.0, 10.0, 1e-6, 1e6, 1e-100, 1e100):
+        xs = x3.copy()
+        xs[1] *= scale
+        assert np.isneginf(gaussian.local_o_information(xs)).all()
+        assert np.isneginf(gaussian.local_co_information(xs)).all()
+    for scale_vec in (
+        np.array([1.0, 0.3, 0.7, 1.3]),
+        np.array([1e-30, -3.7, 1e30, 0.11]),
+    ):
+        assert gaussian.o_information(np.outer(scale_vec, scale_vec)) == np.inf
+
+    # Borderline near-rank-1 covariances must return NaN, never falsely returning +inf.
+    for c_bad in (
+        (lambda a: a @ a.T)(
+            np.array([[1.0, 0.0], [1.0, 2.0**-26], [1.0, -(2.0**-26)], [1.0, 0.0]])
+        ),
+        (lambda a: a @ a.T)(
+            np.array([[1.0, 0.0], [1.0, 0.7 * 2.0**-26], [1.0, 1.4 * 2.0**-26]])
+        ),
+        np.array(
+            [
+                [1.0, 1.0, 1.0],
+                [1.0, 1.0 + eps, 1.0 + eps],
+                [1.0, 1.0 + eps, 1.0 + 2.0 * eps],
+            ]
+        ),
+    ):
+        assert np.isnan(gaussian.o_information(c_bad))
+
+    # Third-order delta_3 (and k >= 3) with d = 1 and 2 <= m_dep < k must return -inf, not NaN.
+    c_zzwu = np.array(
+        [[1.0, 1.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+    )
+    d_zzwu = np.vstack([u0, u0, w0, w1])
+    assert delta_k(3, c_zzwu) == -np.inf
+    assert np.isneginf(local_delta_k(3, d_zzwu, c_zzwu)).all()
+    assert np.isneginf(local_delta_k(3, d_zzwu)).all()
+
+    c_zz00 = np.array(
+        [[1.0, 1.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]
+    )
+    d_zz00 = np.vstack([u0, u0, np.zeros_like(u0), np.zeros_like(u0)])
+    assert delta_k(3, c_zz00) == -np.inf
+    assert np.isneginf(local_delta_k(3, d_zz00, c_zz00)).all()
+    assert np.isneginf(local_delta_k(3, d_zz00)).all()
+
+    a5 = np.array(
+        [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+    )
+    assert delta_k(4, a5 @ a5.T) == -np.inf
+
+    # delta_3 on d = 1, m_dep = 4 with small loading must never return a bogus finite number.
+    for shift in (21, 25, 26):
+        d = 2.0 ** (-shift)
+        x4 = np.vstack([u0, w0, w1, u0 + w0 + d * w1])
+        c4 = (x4 @ x4.T) / x4.shape[1]
+        assert np.isposinf(local_delta_k(3, x4)).all()
+        assert not np.isfinite(delta_k(3, c4))
+        assert not np.isfinite(local_delta_k(3, x4, c4)).any()
+
+    # Order invariance for borderline fitted near-copies.
+    x_border = np.vstack([u0, u0 + (2.0**-49) * w0, u0 + (2.0**-28) * w0])
+    for perm in ((0, 1, 2), (1, 0, 2), (2, 0, 1), (2, 1, 0)):
+        assert np.isnan(gaussian.local_o_information(x_border[list(perm)])).all()
+
+
+def test_local_conditional_entropy_identities_for_nearly_dependent_variables():
+    bits = 2.0 * np.indices((2, 2, 2)).reshape(3, 8) - 1.0
+    z, s, w = np.tile(bits, 8)
+    eps = np.finfo(float).eps
+
+    for shift in (45, 46, 47):
+        data = np.vstack([z, z + (2.0**-shift) * s, 4.0 * s + w])
+        cmi = gaussian.local_conditional_mutual_information((1,), (2,), (0,), data)
+        hx_z = gaussian.local_conditional_entropy((1,), (0,), data)
+        hx_zy = gaussian.local_conditional_entropy((1,), (0, 2), data)
+        hx_yz = gaussian.local_conditional_entropy((1,), (2, 0), data)
+        hy_z = gaussian.local_conditional_entropy((2,), (0,), data)
+        hy_zx = gaussian.local_conditional_entropy((2,), (0, 1), data)
+        hxy_z = gaussian.local_conditional_entropy((1, 2), (0,), data)
+        hyx_z = gaussian.local_conditional_entropy((2, 1), (0,), data)
+
+        assert_allclose(hx_zy, hx_yz, rtol=0, atol=1e-13)
+        assert_allclose(hx_z - hx_zy, cmi, rtol=0, atol=1e-12)
+        assert_allclose(hy_z - hy_zx, cmi, rtol=0, atol=1e-12)
+        assert_allclose(hxy_z, hx_z + hy_zx, rtol=0, atol=1e-12)
+        assert_allclose(hxy_z, hy_z + hx_zy, rtol=0, atol=1e-12)
+        assert_allclose(hxy_z, hyx_z, rtol=0, atol=1e-12)
+
+    # Exact linear dependence and sub-resolution residuals must still return -inf.
+    assert np.isneginf(
+        gaussian.local_conditional_entropy(
+            (1,), (0, 2), np.vstack([z, z + (2.0**-46) * s, s])
+        )
+    ).all()
+    assert np.isneginf(
+        gaussian.local_conditional_entropy(
+            (1,), (0, 2), np.vstack([z, z + 8.0 * eps * s, 4.0 * s + w])
+        )
+    ).all()
+
+    # Prefix conditioning (z0, z0 + 0.5*u1) with weak conditional innovation.
+    bits4 = 2.0 * np.indices((2, 2, 2, 2)).reshape(4, 16) - 1.0
+    u0, u1, u2, u3 = np.tile(bits4, 4)
+    obs = np.vstack([u0, u0 + 0.5 * u1, u1 + 20.0 * eps * u2, 4.0 * u2 + u3])
+    cmi_a = gaussian.local_conditional_mutual_information((2,), (3,), (0, 1), obs)
+    hx_z_a = gaussian.local_conditional_entropy((2,), (0, 1), obs)
+    hx_zy_a = gaussian.local_conditional_entropy((2,), (0, 1, 3), obs)
+    hy_z_a = gaussian.local_conditional_entropy((3,), (0, 1), obs)
+    hy_zx_a = gaussian.local_conditional_entropy((3,), (0, 1, 2), obs)
+    hxy_z_a = gaussian.local_conditional_entropy((2, 3), (0, 1), obs)
+    assert_allclose(hx_z_a - hx_zy_a, cmi_a, rtol=0, atol=1e-11)
+    assert_allclose(hy_z_a - hy_zx_a, cmi_a, rtol=0, atol=1e-11)
+    assert_allclose(hxy_z_a, hy_z_a + hx_zy_a, rtol=0, atol=1e-11)
+
+    # Conditioning basis invariance across multi-scale chains (t = 2^-30 and 2^-43).
+    expected_17 = 0.5 * np.log(17.0)
+    for shift in (30, 43):
+        t = 2.0 ** (-shift)
+        x = u1 + t * u2
+        y = u1 + t * (4.0 * u2 + u3)
+        for z_pair in ((u0, u1), (u0, u0 + t * u1)):
+            rows = np.stack((x, y, *z_pair))
+            cmi_b = gaussian.local_conditional_mutual_information(
+                (0,), (1,), (2, 3), rows
+            )
+            hx_b = gaussian.local_conditional_entropy((0,), (2, 3), rows)
+            hxy_b = gaussian.local_conditional_entropy((0,), (2, 3, 1), rows)
+            hy_b = gaussian.local_conditional_entropy((1,), (2, 3), rows)
+            hyx_b = gaussian.local_conditional_entropy((1,), (2, 3, 0), rows)
+            assert_allclose(cmi_b.mean(), expected_17, rtol=0, atol=1e-11)
+            assert_allclose(hx_b - hxy_b, cmi_b, rtol=0, atol=1e-11)
+            assert_allclose(hy_b - hyx_b, cmi_b, rtol=0, atol=1e-11)
+
+
+def test_rank_three_small_third_direction_preserves_negative_o_information():
+    from itertools import permutations
+
+    z, w, u = 2.0 * np.indices((2, 2, 2)).reshape(3, -1) - 1.0
+    h = 2.0**-24
+    x = np.stack((z, w, z + w, z + h * u, w + h * u))
+    c = (x @ x.T) / x.shape[1]
+    for order in permutations(range(5)):
+        rows = x[list(order)]
+        cov = c[np.ix_(order, order)]
+        assert gaussian.o_information(cov) == -np.inf
+        assert np.isneginf(gaussian.local_o_information(rows, cov=cov)).all()
+        assert np.isneginf(gaussian.local_o_information(rows)).all()
+
+    # Even smaller h = 2^-25 must never flip to +inf on supplied covariance.
+    h25 = 2.0**-25
+    x25 = np.stack((z, w, z + w, z + h25 * u, w + h25 * u))
+    c25 = (x25 @ x25.T) / x25.shape[1]
+    assert not np.isposinf(gaussian.o_information(c25))
+    assert np.isneginf(gaussian.local_o_information(x25)).all()
+
+
+def test_gaussian_kl_rejects_complex_inputs():
+    cp = np.eye(2)
+    cq = 2.0 * np.eye(2)
+    for bad in (
+        1 + 5j,
+        np.complex128(1 + 5j),
+        np.complex64(1 + 5j),
+        np.complex128(1 + 0j),
+        np.array([1 + 5j, 0.0]),
+        [1 + 5j, 0.0],
+        np.array([np.complex128(1 + 2j), 0.0], dtype=object),
+        np.array([np.complex64(1 + 2j), 0.0], dtype=object),
+    ):
+        with pytest.raises(TypeError, match="complex"):
+            gaussian.kullback_leibler_divergence(cp, cq, mu_posterior=bad)
+        with pytest.raises(TypeError, match="complex"):
+            gaussian.kullback_leibler_divergence(cp, cq, mu_prior=bad)
+    for bad_cov in (
+        cp + 1j * np.eye(2),
+        np.array([[np.complex128(1 + 1j), 0.0], [0.0, 1.0]], dtype=object),
+    ):
+        with pytest.raises(TypeError, match="complex"):
+            gaussian.kullback_leibler_divergence(bad_cov, cq)
+        with pytest.raises(TypeError, match="complex"):
+            gaussian.kullback_leibler_divergence(cp, bad_cov)
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_kl_rejects_boxed_complex_arrays_before_casting(dtype):
+    cov = np.eye(2)
+    nested = np.empty((), dtype=object)
+    nested[()] = np.array(1 + 2j, dtype=dtype)
+    for boxed in (nested[()], nested):
+        mean = np.zeros(2, dtype=object)
+        mean[0] = boxed
+        bad_cov = cov.astype(object)
+        bad_cov[0, 0] = boxed
+        for kwargs in ({"mu_prior": mean}, {"mu_posterior": mean}):
+            with pytest.raises(TypeError, match="complex"):
+                gaussian.kullback_leibler_divergence(cov, cov, **kwargs)
+        with pytest.raises(TypeError, match="complex"):
+            gaussian.kullback_leibler_divergence(bad_cov, cov)
+
+
+def test_kl_broadcasts_real_zero_dimensional_arrays_only():
+    cov = np.eye(3)
+    kl = gaussian.kullback_leibler_divergence
+    assert kl(cov, cov, np.array(2), np.array(1.0)) == pytest.approx(1.5)
+    with pytest.raises(ValueError):
+        kl(cov, cov, np.array([2.0]))
+
+
+@pytest.mark.parametrize("shape", [(3,), (1, 3)])
+def test_local_gaussian_entropy_rejects_complex_samples(shape):
+    with pytest.raises(TypeError, match="complex"):
+        gaussian.local_differential_entropy(np.array([1.0, 2.0j, 3.0]).reshape(shape))
+
+
+@pytest.mark.parametrize("scale_mode", ["unit", "wide", "weak"])
+def test_large_n_gaussian_fast_paths_match_exact_formulas(scale_mode):
+    """Exercise GEMM covariance, chunked SIMD Cholesky, and O(N^3) delta_k paths."""
+    rng = np.random.default_rng(20261214)
+
+    def ref_tc_global(c):
+        return 0.5 * (np.log(np.diag(c)).sum() - np.linalg.slogdet(c)[1])
+
+    def ref_tc_local(x, c):
+        xm = x - x.mean(axis=1, keepdims=True)
+        ld = np.linalg.slogdet(c)[1]
+        q_full = np.sum(xm * np.linalg.solve(c, xm), axis=0)
+        q_marg = np.sum(xm**2 / np.diag(c)[:, None], axis=0)
+        return 0.5 * (np.log(np.diag(c)).sum() - ld + q_marg - q_full)
+
+    # 1. Global & local delta_k (k = 0, 1, 2, 3) across N = 4, 12, 24.
+    for n, t in ((4, 96), (12, 512), (24, 1024)):
+        a = rng.standard_normal((n, n))
+        if scale_mode == "weak":
+            cov = np.eye(n) + 1e-6 * (a @ a.T) / n
+        else:
+            cov = a @ a.T / n + 0.5 * np.eye(n)
+            if scale_mode == "wide":
+                scales = 10.0 ** np.linspace(-30, 30, n)
+                cov = (cov * scales[:, None]) * scales[None, :]
+        x = np.linalg.cholesky(cov) @ rng.standard_normal((n, t))
+
+        # Verify chunked SIMD Cholesky log-pdf & GEMM covariance on large (n, t).
+        xm = x - x.mean(axis=1, keepdims=True)
+        _, ld = np.linalg.slogdet(cov)
+        expected_h = 0.5 * (
+            n * np.log(2.0 * np.pi) + ld + np.sum(xm * np.linalg.solve(cov, xm), axis=0)
+        )
+        assert_allclose(
+            gaussian.local_differential_entropy(x, cov=cov)[0],
+            expected_h,
+            rtol=1e-11,
+            atol=1e-11,
+        )
+        if scale_mode != "wide":
+            # Fitted path exercises GEMM + Rayon scaled_cov_matrix.
+            c_emp = np.cov(x, bias=True)
+            _, ld_emp = np.linalg.slogdet(c_emp)
+            expected_h_emp = 0.5 * (
+                n * np.log(2.0 * np.pi)
+                + ld_emp
+                + np.sum(xm * np.linalg.solve(c_emp, xm), axis=0)
+            )
+            assert_allclose(
+                gaussian.local_differential_entropy(x)[0],
+                expected_h_emp,
+                rtol=1e-11,
+                atol=1e-11,
+            )
+
+        tc_all = ref_tc_global(cov)
+        tc_loo = sum(
+            ref_tc_global(np.delete(np.delete(cov, i, 0), i, 1)) for i in range(n)
+        )
+        ltc_all = ref_tc_local(x, cov)
+        ltc_loo = sum(
+            ref_tc_local(np.delete(x, i, 0), np.delete(np.delete(cov, i, 0), i, 1))
+            for i in range(n)
+        )
+        for k, fn_g, fn_l in (
+            (0, gaussian.s_information, gaussian.local_s_information),
+            (1, gaussian.dual_total_correlation, gaussian.local_dual_total_correlation),
+            (
+                2,
+                lambda c: -gaussian.o_information(c),
+                lambda d, cov: -gaussian.local_o_information(d, cov=cov),
+            ),
+            (
+                3,
+                lambda c: gaussian.multivariate_mi.delta_k(3, c),
+                lambda d, cov: gaussian.multivariate_mi.local_delta_k(3, d, cov=cov),
+            ),
+        ):
+            ref_g = (n - k) * tc_all - tc_loo
+            ref_l = (n - k) * ltc_all - ltc_loo
+            assert_allclose(fn_g(cov), ref_g, rtol=1e-11, atol=1e-11)
+            assert_allclose(fn_l(x, cov=cov)[0], ref_l, rtol=1e-10, atol=1e-10)
+
+    # 2. Fast paths cleanly fall back on non-finite observations, duplicates, and constants.
+    if scale_mode == "unit":
+        cov4 = np.eye(4) + 0.2 * np.ones((4, 4))
+        x4 = rng.standard_normal((4, 64))
+        x4_bad = x4.copy()
+        x4_bad[2, 10] = np.nan
+        with pytest.raises(ValueError, match="finite"):
+            gaussian.local_o_information(x4_bad, cov=cov4)
+        # Constant channel falls back cleanly without breaking finite O-information.
+        cov_const = cov4.copy()
+        cov_const[3, :] = 0.0
+        cov_const[:, 3] = 0.0
+        x4_const = x4.copy()
+        x4_const[3, :] = 0.0
+        assert_allclose(
+            gaussian.o_information(cov_const),
+            gaussian.o_information(cov4[:3, :3]),
+            rtol=0,
+            atol=1e-12,
+        )
+        assert_allclose(
+            gaussian.local_o_information(x4_const, cov=cov_const),
+            gaussian.local_o_information(x4[:3], cov=cov4[:3, :3]),
+            rtol=0,
+            atol=1e-12,
+        )

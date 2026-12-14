@@ -1548,6 +1548,95 @@ theorem periodic_quadrature {ι : Type} [Fintype ι] (v : ι → ℝ) (next : ι
 
 end Corrections
 
+section GaussianDelta
+
+/-- Write each Gaussian deletion gain as half the log of a precision
+diagonal. Its two positive factors give the global interaction formula
+used by the triangular solve. -/
+theorem gaussian_delta_precision {α : Type} [DecidableEq α]
+    (H : Finset α → ℝ) (s : Finset α) (k : ℝ) (g q : α → ℝ)
+    (hg : ∀ i ∈ s, 0 ≤ g i) (hq : ∀ i ∈ s, 0 ≤ q i)
+    (joint : tc H s = (∑ i ∈ s, log (1 + g i)) / 2)
+    (gain : ∀ i ∈ s, tc H s - tc H (s.erase i) =
+      log ((1 + g i) * (1 + q i)) / 2) :
+    delta H s k = (∑ i ∈ s, (log (1 + q i) - log (1 + g i))) / 2 +
+      (2 - k) * tc H s := by
+  have leave : (∑ i ∈ s, tc H (s.erase i)) =
+      ∑ i ∈ s, (tc H s - (log (1 + g i) + log (1 + q i)) / 2) := by
+    refine sum_congr rfl fun i hi => ?_
+    have h := gain i hi
+    rw [log_mul (by linarith [hg i hi] : 1 + g i ≠ 0)
+      (by linarith [hq i hi] : 1 + q i ≠ 0)] at h
+    linarith
+  unfold delta
+  rw [leave, sum_sub_distrib, sum_const, nsmul_eq_mul, joint]
+  simp only [div_eq_mul_inv, ← Finset.sum_mul, sum_add_distrib, sum_sub_distrib]
+  ring
+
+/-- For unit triangular factors I+B and I+S that are inverses, the
+strictly lower parts satisfy B+S = -B S. The difference of their
+squared norms then needs no subtraction of nearly equal squares. -/
+theorem gaussian_delta_remainder {α : Type} [Fintype α]
+    (B S : α → α → ℝ) (g q : α → ℝ)
+    (rows : ∀ i, g i = ∑ j, (B i j)^2) (cols : ∀ j, q j = ∑ i, (S i j)^2)
+    (inv : ∀ i j, B i j + S i j = -(∑ r, B i r * S r j)) :
+    (∑ i, (log (1 + q i) - log (1 + g i))) =
+      (∑ i, ((g i - log (1 + g i)) - (q i - log (1 + q i)))) +
+      ∑ i, ∑ j, (∑ r, B i r * S r j) * (B i j - S i j) := by
+  have sq : ∀ i j, (∑ r, B i r * S r j) * (B i j - S i j) =
+      (S i j)^2 - (B i j)^2 := by
+    intro i j
+    rw [show (∑ r, B i r * S r j) = -(B i j + S i j) by rw [inv, neg_neg]]
+    ring
+  simp only [sq, sum_sub_distrib, ← rows]
+  rw [sum_comm (f := fun i j => (S i j)^2)]
+  simp only [← cols]
+  ring
+
+/-- If the precision matrix has diagonal p and off-diagonal part F,
+then A = F diag(p)⁻¹ F determines the pointwise quadratic correction.
+Use the column of the correlation matrix C to recover its diagonal
+without subtracting nearly equal contributions. -/
+theorem gaussian_delta_diagonal {α : Type} [Fintype α] [DecidableEq α]
+    (F C A : α → α → ℝ) (p : α → ℝ) (i : α) (k : ℝ)
+    (hp : ∀ r, p r ≠ 0) (zero : F i i = 0) (unit : C i i = 1)
+    (inv : ∀ r, (∑ j, F r j * C j i) + p r * C r i = if r = i then 1 else 0)
+    (form : ∀ j, A i j = ∑ r, (F i r / p r) * F r j) :
+    (k - 1) * (p i - 1) - A i i = (k - 2) * (p i - 1) +
+      ∑ j ∈ univ.erase i, A i j * C j i := by
+  have prod : (∑ j, A i j * C j i) = p i - 1 := by
+    simp only [form, Finset.sum_mul, mul_assoc]
+    rw [sum_comm]
+    have entry : ∀ r, (∑ j, F i r / p r * (F r j * C j i)) =
+        -(F i r * C r i) := by
+      intro r
+      rw [← Finset.mul_sum]
+      by_cases h : r = i
+      · subst r
+        simp [zero]
+      · have row := inv r
+        rw [ite_eq_right h] at row
+        rw [show (∑ j, F r j * C j i) = -(p r * C r i) by linarith,
+          mul_neg, ← mul_assoc, div_mul_cancel₀ _ (hp r)]
+    simp only [entry, sum_neg_distrib]
+    have row := inv i
+    rw [ite_eq_left rfl, unit] at row
+    linarith
+  rw [Finset.sum_erase_eq_sub (mem_univ i), prod, unit]
+  ring
+
+/-- For nullity d, a deletion removes either zero or one relation.
+The sum of these rank changes fixes the logarithmic coefficient in
+the singular interaction, including ties. -/
+theorem gaussian_delta_nullity {α : Type} (s : Finset α) (k d : ℝ)
+    (loss : α → ℝ) :
+    (s.card - k) * d - (∑ i ∈ s, (d - loss i)) = (∑ i ∈ s, loss i) - k * d := by
+  rw [sum_sub_distrib, sum_const, nsmul_eq_mul]
+  ring
+
+end GaussianDelta
+
+
 section FittedGaussian
 
 /-- A componentwise error bound for the variance of a linear combination.

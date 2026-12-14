@@ -8,8 +8,31 @@ from .. import _core
 from .._typing import NDArray
 
 
+def _real_array(val: object, name: str = "Gaussian input") -> np.ndarray:
+    """Validate before casting, including NumPy scalars boxed in object arrays."""
+    arr = np.asarray(val)
+    if arr.dtype.kind == "c":
+        raise TypeError(f"{name} must be real-valued, not complex")
+    if arr.dtype == object:
+        # A zero-dimensional array can be cast to a scalar with a warning
+        # that discards its imaginary part. Inspect nested boxes first.
+        pending = [arr]
+        seen = set()
+        while pending:
+            box = pending.pop()
+            if id(box) in seen:
+                continue
+            seen.add(id(box))
+            for item in box.flat:
+                if isinstance(item, np.ndarray) and item.dtype == object:
+                    pending.append(item)
+                elif np.iscomplexobj(item):
+                    raise TypeError(f"{name} must be real-valued, not complex")
+    return arr
+
+
 def _f64_2d(arr: NDArray[np.floating]) -> NDArray[np.float64]:
-    return np.ascontiguousarray(np.atleast_2d(arr), dtype=np.float64)
+    return np.ascontiguousarray(np.atleast_2d(_real_array(arr)), dtype=np.float64)
 
 
 def check_cov(

@@ -51,6 +51,79 @@ pub(super) fn differences(
     Ok(values)
 }
 
+/// For one repeated axis X and remaining variables Y, let R = (X, Y).
+/// Removing the copy gives Δ₂(X, X, Y) = Δ₂(R) − I(X; Y). Expanding
+/// the right hand side cancels TC(Y), leaving (|R|−3) TC(R) minus
+/// TC(R without j) for each j in Y. All these forms are full rank.
+/// Use this only when ordinary Cholesky lost a certified direction.
+pub(super) fn copy_delta(
+    cov: &ArrayView2<f64>,
+    independent: &[usize],
+    data: Option<&ArrayView2<f64>>,
+) -> Result<Vec<f64>, String> {
+    let c = super::submatrix(cov, independent);
+    let r = independent.len();
+    let points = match data {
+        Some(data) => centered(
+            &super::subrows(data, independent).view(),
+            &(0..data.ncols()).collect::<Vec<_>>(),
+        )?,
+        None => Vec::new(),
+    };
+    let mut log_volume = CompensatedSum::default();
+    let mut corrections = vec![Rational::zero(); points.len()];
+    let variances = c
+        .diag()
+        .iter()
+        .map(|&v| rational(v))
+        .collect::<Result<Vec<_>, _>>()?;
+    let full = Form::new(&c.view(), (0..r).collect(), 0)?;
+    let det = full.determinant();
+    let floor = rational(crate::core_math::COV_ROUNDING)?;
+    for j in 0..=r {
+        let ids: Vec<_> = (0..r).filter(|&i| j != i).collect();
+        let reduced;
+        let (joint, weight) = if j == r {
+            (&full, r as i64 - 3)
+        } else {
+            reduced = Form::new(&c.view(), ids.clone(), 0)?;
+            // det(C) / det(C without j) is Var(j | all others).
+            // A rounded covariance can create a spurious last direction.
+            // Test every coordinate, including the retained copy.
+            if det <= &floor * &variances[j] * reduced.determinant() {
+                return Ok(vec![f64::NAN; points.len().max(1)]);
+            }
+            (&reduced, if j == 0 { 0 } else { -1 })
+        };
+        if weight == 0 || ids.len() < 2 {
+            continue;
+        }
+        let product: Rational = ids.iter().map(|&i| &variances[i]).product();
+        log_volume += weight as f64 * log_ratio(&(product / joint.determinant()));
+        for (sum, point) in corrections.iter_mut().zip(&points) {
+            let separate: Rational = ids
+                .iter()
+                .map(|&i| &point[i] * &point[i] / &variances[i])
+                .sum();
+            *sum += (separate - joint.distance(point)) * Rational::from_integer(weight.into());
+        }
+    }
+    let mean = 0.5 * log_volume.total();
+    if data.is_none() {
+        return Ok(vec![mean]);
+    }
+    corrections
+        .into_iter()
+        .map(|q| {
+            let half = q / Rational::from_integer(2.into());
+            Ok(mean
+                + half
+                    .to_f64()
+                    .ok_or("Gaussian density ratio is out of range")?)
+        })
+        .collect()
+}
+
 fn centered(data: &ArrayView2<f64>, columns: &[usize]) -> Result<Vec<Vec<Rational>>, String> {
     let count = Rational::from_integer(data.ncols().into());
     let mut out = vec![Vec::with_capacity(data.nrows()); columns.len()];

@@ -93,7 +93,13 @@ fn representative(mut values: Vec<Vec<BigRational>>) -> Option<Vec<f64>> {
 }
 
 impl LocalGaussian<'_> {
-    fn pool_group(&self, group: &[usize], data: &mut Option<Array2<f64>>, units: &mut [f64]) {
+    fn pool_group(
+        &self,
+        group: &[usize],
+        shared: &[bool],
+        data: &mut Option<Array2<f64>>,
+        units: &mut [f64],
+    ) {
         let n = group.len();
         if n < 2 || group.iter().any(|&i| !self.cov[[i, i]].is_finite()) {
             return;
@@ -176,7 +182,7 @@ impl LocalGaussian<'_> {
         // closure could merge the ends of a chain of close rows.
         ids.sort_unstable_by_key(|&p| &neighbors[p]);
         for ties in ids.chunk_by(|&p, &q| neighbors[p] == neighbors[q]) {
-            if ties.len() < 2 {
+            if ties.len() < 2 || ties.iter().any(|&p| shared[group[p]]) {
                 continue;
             }
             let root = group[ties[0]];
@@ -214,13 +220,24 @@ impl LocalGaussian<'_> {
 
     /// Keep target, source and conditioning blocks separate.
     pub(super) fn pooled_measurements(&self, groups: &[&[usize]]) -> Option<Self> {
+        let mut counts = vec![0usize; self.data.nrows()];
+        for &group in groups {
+            let mut seen = vec![false; self.data.nrows()];
+            for &i in group {
+                if i < counts.len() && !seen[i] {
+                    seen[i] = true;
+                    counts[i] += 1;
+                }
+            }
+        }
+        let shared: Vec<bool> = counts.into_iter().map(|c| c > 1).collect();
         let mut data = None;
         let mut units = self
             .units
             .clone()
             .unwrap_or_else(|| vec![1.0; self.data.nrows()]);
         for &group in groups {
-            self.pool_group(group, &mut data, &mut units);
+            self.pool_group(group, &shared, &mut data, &mut units);
         }
         let data = data?;
         Some(Self {

@@ -7,7 +7,8 @@ and a measurement. That's about 5.63 bits. The corrected estimate is
 0.692948 nats, just under one bit. You can reproduce the answer from
 the four transition counts between consecutive labels.
 
-This report covers the fixes since 0.3.1, checked on 13 December 2026.
+This report covers the fixes since 0.3.1, checked on 13 December 2026
+with a [Gaussian follow-up](#gaussian-follow-up-on-14-december) the next day.
 The [mathematical audit](MEASURE_AUDIT.md#coverage) gives the definitions,
 assumptions and sources for each estimator. The examples below isolate
 specific failures. They tell us how far a result could move on those
@@ -369,7 +370,50 @@ it gives $-\log(220/441)$ nats.
 
 ## Verification
 
-The final local checks used optimized builds on Linux. Both Python
+### Gaussian follow-up on 14 December
+
+Recheck Gaussian results if several channels were nearly identical,
+if one channel was a sum of others, or if you saw a change of sign
+after reordering channels. The following cases exposed distinct errors.
+
+- **A weak third direction could reverse the sign of O-information.**
+  For independent standard Gaussians $Z,W,U$ and $h=2^{-26}$, the
+  channels $(Z,W,Z+W,Z+hU,W+hU)$ have rank three. So does every
+  four-channel subset. The coefficient of $\log \epsilon$ in
+  O-information under a small positive definite covariance perturbation
+  is $1/2$, giving $-\infty$. The [rank tests](tests/test_gaussian_exact_rank.py)
+  check all 120 orders, including fits from observations.
+- **Fitted total correlation could become infinite for a finite law.**
+  In six independent blocks of $(X,X+2^{-47}Y,4Y+Z)$, with independent
+  standard Gaussian inputs, the correct value is 203.967145 nats.
+  The [sample tests](tests/test_gaussian_sample_rank.py) also check the
+  opposite error. Dense matrix multiplication can make an exact sum
+  look like a noisy one, so the implementation recomputes sensitive
+  covariances with compensated sums.
+- **Large observations could create a spurious local interaction.**
+  A correlated pair plus independent channels has zero O-information
+  at every observation. The [interaction tests](tests/test_gaussian_delta.py)
+  check this identity and a weak three-way interaction. The calculation
+  now combines the quadratic coefficients before evaluating the scores.
+
+Constant channels stay fixed when taking singular limits. The result
+can be infinite if the divergence has a definite sign. It is undefined
+(`NaN`) when the limit depends on the perturbation or the available
+precision cannot establish the rank.
+
+The CPython 3.12 GPU build passed 1,242 tests, including all 1,203
+test IDs from the earlier handoff. All 265 public Python functions
+returned a result. Rust 1.85.1 and 1.96.1 passed 60 tests each with
+default features, and Rust 1.96.1 passed 63 with GPU support.
+The [Lean audit](formal/README.md) now checks 143
+named results. Its four additional proofs cover the Gaussian deletion
+formula, cancellation of weak terms, the local quadratic diagonal and
+the singular rank coefficient. Floating-point behavior is checked
+separately by the numerical tests.
+
+### Initial checks on 13 December
+
+The initial local checks used optimized builds on Linux. Both Python
 wheels included the last changes to Gaussian rank, KL and Welch rates.
 The GPU build enables the optional sample entropy counter. It was built
 for local testing on Linux.
@@ -512,8 +556,8 @@ and the [formal calculation](formal/Information.lean).
 
 ### Formal checks and limits
 
-[Lean 4.36.0 and mathlib 4.36.0](formal/README.md) checked **139 named
-results** with warnings treated as errors. The [axiom audit](formal/AxiomAudit.lean)
+The initial [Lean 4.36.0 and mathlib 4.36.0](formal/README.md) run checked
+**139 named results** with warnings treated as errors. The [axiom audit](formal/AxiomAudit.lean)
 allowed only `propext`, `Classical.choice` and `Quot.sound`. The proofs
 include constrained fits with matched moments, inversion on finite
 lattices, the conditional product, Gaussian innovations, mixture
@@ -530,6 +574,19 @@ a fitted decay remain sources of uncertainty. A passing test on one
 set of inputs does not guarantee every possible input.
 
 ## Reproduction
+
+For quick local checks, use the incremental Rust profile and the Python
+test extra. The extra includes `psutil` so pytest can choose a worker
+per physical core when the system reports that count. Each worker uses
+one numerical thread. Run the coverage check separately in a single
+process so it can observe calls to the public API.
+
+```sh
+cargo test --locked --profile dev-opt --lib
+python -m pip install '.[test]'
+RAYON_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+  python -m pytest tests/ -n auto -q
+```
 
 The full run used Linux, CPython 3.12.16, NumPy 2.5.5, SciPy 1.18.1,
 NetworkX 3.7, pytest 9.2.0, mpmath 1.4.1, dit 2.4, rustc 1.96.1 and

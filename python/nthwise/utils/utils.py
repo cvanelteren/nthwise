@@ -12,6 +12,10 @@ import numpy as np
 from .._typing import NDArray
 
 
+def _f64_2d(data: NDArray[np.floating]) -> NDArray[np.float64]:
+    return np.ascontiguousarray(np.atleast_2d(data), dtype=np.float64)
+
+
 def _integer_labels(data) -> NDArray[np.int64]:
     """Keep integer labels exact when signed and unsigned inputs mix."""
     a = np.asarray(data)

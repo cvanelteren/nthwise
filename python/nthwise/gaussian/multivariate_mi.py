@@ -89,6 +89,12 @@ def local_delta_k(
     -------
     NDArray[np.floating]
         Pointwise ``delta_k`` values of shape ``(1, n_samples)`` in nats.
+
+    Notes
+    -----
+    Constant channels stay fixed. For singular models the limit follows
+    the convention in ``delta_k``. When fitting a model, the observations
+    can resolve directions lost in a rounded covariance matrix.
     """
     c_arg = _f64_2d(cov) if cov is not None else None
     return _core.gaussian.local_delta_k(
@@ -117,6 +123,14 @@ def delta_k(
     -------
     float
         Expected ``delta_k`` value in nats.
+
+    Notes
+    -----
+    Constant channels stay fixed. On the remaining channels we consider
+    adding a fixed positive definite covariance multiplied by a scalar
+    that tends to zero from above. A common limit may be finite or
+    infinite. The result is NaN when the limit depends on the perturbation
+    or the available precision cannot resolve the rank.
     """
     return _core.gaussian.delta_k(
         k, _f64_2d(cov), list(idxs) if idxs is not None else None
@@ -251,6 +265,12 @@ def local_o_information(
         Pointwise O-information of shape ``(1, n_samples)`` in nats. Positive
         values indicate redundancy dominance, and negative values indicate
         synergy dominance.
+
+    Notes
+    -----
+    For singular covariances, constant channels stay fixed. For example,
+    the O-information of two copies of a variable and a constant is zero.
+    See ``delta_k`` for the limit convention.
     """
     c_arg = _f64_2d(cov) if cov is not None else None
     return _core.gaussian.local_o_information(
@@ -277,6 +297,12 @@ def o_information(
         O-information (total correlation minus dual total correlation) in
         nats. Positive values indicate redundancy dominance, and negative
         values indicate synergy dominance.
+
+    Notes
+    -----
+    For singular covariances, constant channels stay fixed. For example,
+    the O-information of two copies of a variable and a constant is zero.
+    See ``delta_k`` for the limit convention.
     """
     return _core.gaussian.o_information(
         _f64_2d(cov), list(idxs) if idxs is not None else None

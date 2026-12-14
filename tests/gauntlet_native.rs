@@ -330,4 +330,31 @@ fn knn_rates_and_static_estimators_share_input_restrictions() {
     assert!(k::differential_entropy_rate(&[2], &x, 1, 1, 2.).is_err());
     assert!(k::differential_entropy_rate(&[0], &x, 4, 1, 2.).is_err());
     assert!(k::differential_entropy_rate(&[0], &x, 3, 1, 2.).is_ok());
+    assert!(k::o_information_rate(&[0], &x, 0, 1, 2.).is_err());
+    assert!(k::o_information_rate(&[2], &x, 1, 1, 2.).is_err());
+    assert_eq!(
+        k::sample_entropy(0, &x, 2, -1.0, false, f64::INFINITY),
+        f64::INFINITY
+    );
+    assert_eq!(
+        k::sample_entropy(0, &x, 2, f64::NAN, false, f64::INFINITY),
+        f64::INFINITY
+    );
+}
+
+#[test]
+fn sample_entropy_rejects_bad_rows_and_zero_length_templates() {
+    use nthwise::knn as k;
+    let data = array![[0., 1., 2., 3., 4.], [3., 1., 2., 5., 7.]];
+    let x = data.view();
+    for (row, len, p) in [(2, 1, 1.), (0, 0, 1.), (0, 2, 0.5), (0, 1, f64::NAN)] {
+        assert!(k::sample_entropy(row, &x, len, 1., false, p).is_nan());
+        assert!(k::cross_sample_entropy(0, row, &x, len, 1., p).is_nan());
+        assert!(k::cross_sample_entropy(row, 0, &x, len, 1., p).is_nan());
+    }
+    let bad = array![[1., 2., 3.], [1., f64::NAN, 1.]];
+    assert!(k::sample_entropy(1, &bad.view(), 1, 0.2, true, 2.).is_nan());
+    assert!(k::cross_sample_entropy(0, 1, &bad.view(), 1, 0.2, 2.).is_nan());
+    assert_eq!(k::sample_entropy(0, &x, 2, 0., false, 1.), f64::INFINITY);
+    assert_eq!(k::cross_sample_entropy(0, 1, &x, 2, 0., 1.), f64::INFINITY);
 }

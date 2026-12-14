@@ -6,8 +6,8 @@
 //! Keep the low parts from centering through the triangular solve.
 use super::{Innovations, LocalGaussian, Scores, submatrix};
 use crate::core_math::{
-    CompensatedSum, CovarianceFactors, LN_TWO_PI, REFINE_STD_RATIO, SAMPLE_RESOLUTION, Support,
-    binary_unit, covariance_cholesky, eliminate_scaled, refine_residuals,
+    CompensatedSum, CovarianceFactors, ExactSum, LN_TWO_PI, REFINE_STD_RATIO, SAMPLE_RESOLUTION,
+    Support, binary_unit, covariance_cholesky, eliminate_scaled, refine_residuals,
 };
 use ndarray::{Array2, ArrayView1, ArrayView2, s};
 use num_rational::BigRational;
@@ -15,6 +15,7 @@ use num_traits::Zero;
 
 pub(crate) struct Sample {
     units: Vec<f64>,
+    rescaled: Vec<f64>,
     centered: Array2<CompensatedSum>,
     gram: Array2<CompensatedSum>,
 }
@@ -23,15 +24,33 @@ pub(crate) struct Sample {
 /// support. Calls on an already independent basis need no copy of them.
 type Observations<'a, 'd> = (&'a LocalGaussian<'d>, &'a [usize]);
 
+fn innovation_with(
+    f: &CovarianceFactors,
+    value: CompensatedSum,
+    previous: &[CompensatedSum],
+    exact: &mut ExactSum,
+) -> CompensatedSum {
+    match previous.len() {
+        0 => value,
+        1 => value.subtract(f.work[[1, 0]].times(previous[0])),
+        k => {
+            exact.clear();
+            exact.add(value);
+            for (j, &v) in previous.iter().enumerate() {
+                exact.add(-f.work[[k, j]].times(v));
+            }
+            exact.to_compensated()
+        }
+    }
+}
+
 pub(super) fn innovation(
     f: &CovarianceFactors,
-    mut value: CompensatedSum,
+    value: CompensatedSum,
     previous: &[CompensatedSum],
 ) -> CompensatedSum {
-    for (j, &v) in previous.iter().enumerate() {
-        value += -f.work[[previous.len(), j]].times(v);
-    }
-    value
+    let mut exact = ExactSum::default();
+    innovation_with(f, value, previous, &mut exact)
 }
 
 impl Sample {
@@ -41,10 +60,12 @@ impl Sample {
             .iter()
             .map(|&v| if v > 0.0 { binary_unit(v.sqrt()) } else { 1.0 })
             .collect();
+        let rescaled = vec![1.0; units.len()];
         let centered = Self::centered_rows(data, ids, &units)?;
         let gram = Self::moments(&centered);
         Ok(Self {
             units,
+            rescaled,
             centered,
             gram,
         })
@@ -101,8 +122,18 @@ impl Sample {
         Self::new(data, &(0..data.nrows()).collect::<Vec<_>>(), cov)
     }
 
+    fn sub_sample(&self, ids: &[usize]) -> Self {
+        let n = ids.len();
+        Self {
+            units: ids.iter().map(|&i| self.units[i]).collect(),
+            rescaled: ids.iter().map(|&i| self.rescaled[i]).collect(),
+            centered: self.centered.select(ndarray::Axis(0), ids),
+            gram: Array2::from_shape_fn((n, n), |(i, j)| self.gram[[ids[i], ids[j]]]),
+        }
+    }
+
     fn support(&self, order: &[usize], prefix: usize) -> Result<Support<'static>, String> {
-        Support::observed(&self.centered, &self.units, order, prefix)
+        Support::observed_with_scales(&self.centered, &self.units, order, prefix, &self.rescaled)
     }
 
     fn select(
@@ -136,7 +167,14 @@ impl Sample {
         if related.iter().all(|&b| b) || !related.iter().any(|&b| b) {
             return Ok(support);
         }
-        Support::observed_with_evidence(&self.centered, &self.units, order, prefix, &related)
+        Support::observed_with_evidence_and_scales(
+            &self.centered,
+            &self.units,
+            order,
+            prefix,
+            &related,
+            &self.rescaled,
+        )
     }
 
     fn independent(
@@ -184,30 +222,134 @@ impl Sample {
             if block.len() < 2 {
                 continue;
             }
-            let f = self.factors(block)?;
-            let scale: Vec<_> = (0..block.len())
+            let mut f = self.factors(block)?;
+            let mut scale: Vec<_> = (0..block.len())
                 .map(|i| binary_unit(f.work[[i, i]].total().sqrt()))
                 .collect();
             if scale.iter().all(|&s| s >= REFINE_STD_RATIO) {
                 continue;
             }
+            // Orthogonalize nearly parallel pairs before non-orthogonal O(1)
+            // directions so cancellation happens directly (at full 106-bit
+            // precision) rather than through an intermediate non-dyadic
+            // linear combination of unrelated channels.
+            let mut ordered: Vec<usize> = block.to_vec();
+            if block.len() > 2 {
+                let sin2 = |u: usize, v: usize| {
+                    let guu = self.gram[[u, u]];
+                    let gvv = self.gram[[v, v]];
+                    let guv = self.gram[[u, v]];
+                    let norm = guu.times(gvv);
+                    norm.subtract(guv.times(guv)).quotient(norm).total()
+                };
+                let mut best_pair = (0usize, 1usize, f64::INFINITY);
+                for a in 0..block.len() {
+                    for b in (a + 1)..block.len() {
+                        let d = sin2(block[a], block[b]);
+                        if d < best_pair.2 {
+                            best_pair = (a, b, d);
+                        }
+                    }
+                }
+                if best_pair.2 < 1e-6 {
+                    let mut used = vec![false; block.len()];
+                    ordered.clear();
+                    ordered.push(block[best_pair.0]);
+                    ordered.push(block[best_pair.1]);
+                    used[best_pair.0] = true;
+                    used[best_pair.1] = true;
+                    while ordered.len() < block.len() {
+                        let mut best_next = (0usize, f64::INFINITY);
+                        for (k, &id) in block.iter().enumerate() {
+                            if used[k] {
+                                continue;
+                            }
+                            let d = ordered
+                                .iter()
+                                .map(|&u| sin2(id, u))
+                                .fold(f64::INFINITY, f64::min);
+                            if d < best_next.1 {
+                                best_next = (k, d);
+                            }
+                        }
+                        used[best_next.0] = true;
+                        ordered.push(block[best_next.0]);
+                    }
+                    f = self.ordered_factors(&ordered)?;
+                    scale = (0..ordered.len())
+                        .map(|i| binary_unit(f.work[[i, i]].total().sqrt()))
+                        .collect();
+                }
+            }
             changed = true;
-            let mut residual = vec![CompensatedSum::default(); block.len()];
+            let mut residual = vec![CompensatedSum::default(); ordered.len()];
+            let mut exact = ExactSum::default();
             for mut col in self.centered.columns_mut() {
-                for (i, &id) in block.iter().enumerate() {
-                    let d = innovation(&f, col[id], &residual[..i]);
+                for (i, &id) in ordered.iter().enumerate() {
+                    let d = innovation_with(&f, col[id], &residual[..i], &mut exact);
                     residual[i] = d;
                     col[id] = d.divided(scale[i]);
                 }
             }
-            for (&id, s) in block.iter().zip(scale) {
+            for (&id, s) in ordered.iter().zip(scale) {
                 self.units[id] *= s;
+                if s < 1.0 {
+                    self.rescaled[id] *= s;
+                }
             }
         }
         if changed {
             self.gram = Self::moments(&self.centered);
         }
         Ok(())
+    }
+
+    /// Resolve each conditional block against `given` before checking
+    /// whether the remaining blocks are jointly independent. `given`
+    /// stays unchanged while each resolved block becomes orthogonal to
+    /// `given` and keeps its own binary scale.
+    fn prepare_conditional(&mut self, given: &[usize], blocks: &[&[usize]]) -> Result<(), String> {
+        if given.is_empty() {
+            return Ok(());
+        }
+        let g = given.len();
+        let mut changed = false;
+        for &block in blocks {
+            if block.is_empty() {
+                continue;
+            }
+            let order = [given, block].concat();
+            let f = self.ordered_factors(&order)?;
+            let scale: Vec<_> = (g..order.len())
+                .map(|i| binary_unit(f.work[[i, i]].total().sqrt()))
+                .collect();
+            changed = true;
+            let mut residual = vec![CompensatedSum::default(); order.len()];
+            let mut exact = ExactSum::default();
+            for mut col in self.centered.columns_mut() {
+                for (i, &id) in order.iter().enumerate() {
+                    let d = innovation_with(&f, col[id], &residual[..i], &mut exact);
+                    residual[i] = d;
+                    if i >= g {
+                        col[id] = d.divided(scale[i - g]);
+                    }
+                }
+            }
+            for (&id, s) in block.iter().zip(scale) {
+                self.units[id] *= s;
+                if s < 1.0 {
+                    self.rescaled[id] *= s;
+                }
+            }
+        }
+        if changed {
+            self.gram = Self::moments(&self.centered);
+        }
+        Ok(())
+    }
+
+    fn ordered_factors(&self, order: &[usize]) -> Result<CovarianceFactors, String> {
+        Support::project_ordered(&self.centered, &self.units, order)
     }
 
     pub(super) fn factors(&self, order: &[usize]) -> Result<CovarianceFactors, String> {
@@ -227,7 +369,7 @@ impl Sample {
         }) {
             return Ok(f);
         }
-        Support::observed_factors(&self.centered, &self.units, order)
+        Support::observed_factors_with_scales(&self.centered, &self.units, order, &self.rescaled)
     }
 
     pub(crate) fn information(&self, x: &[usize], y: &[usize], z: &[usize]) -> Result<f64, String> {
@@ -236,13 +378,29 @@ impl Sample {
         }
         let order = [z, x, y].concat();
         let Ok(full) = self.factors(&order) else {
-            let [a, b, g] = self.reduce(x, y, z, None)?;
-            if a.len() + b.len() + g.len() == order.len() {
-                return Ok(f64::INFINITY);
+            let nz = z.len();
+            let xy = nz + x.len();
+            let mut work = self.sub_sample(&order);
+            let z_ids: Vec<_> = (0..nz).collect();
+            let x_ids: Vec<_> = (nz..xy).collect();
+            let y_ids: Vec<_> = (xy..order.len()).collect();
+            let z = work.independent(&[], &z_ids, None)?;
+            let x = work.independent(&[], &x_ids, None)?;
+            let y = work.independent(&[], &y_ids, None)?;
+            work.prepare_marginals(&[&z, &x, &y])?;
+            let [x, y, z] = work.reduce(&x, &y, &z, None)?;
+            if x.is_empty() || y.is_empty() {
+                return Ok(0.0);
             }
-            return self.information(&a, &b, &g);
+            work.prepare_conditional(&z, &[&x, &y])?;
+            let order = [&z[..], &x, &y].concat();
+            let Ok(full) = work.factors(&order) else {
+                return Ok(f64::INFINITY);
+            };
+            let reduced = work.ordered_factors(&[z.as_slice(), &y].concat())?;
+            return Innovations::ratio_against(&full, &reduced, z.len(), x.len(), None);
         };
-        let reduced = self.factors(&[z, y].concat())?;
+        let reduced = self.ordered_factors(&[z, y].concat())?;
         Innovations::ratio_against(&full, &reduced, z.len(), x.len(), None)
     }
 
@@ -352,9 +510,10 @@ impl Sample {
     ) -> Array2<f64> {
         let mut out = Array2::zeros((order.len() - skip, centered.ncols()));
         let mut residual = vec![CompensatedSum::default(); order.len()];
+        let mut exact = ExactSum::default();
         for (t, col) in centered.columns().into_iter().enumerate() {
             for (i, &id) in order.iter().enumerate() {
-                let d = innovation(f, col[id], &residual[..i]);
+                let d = innovation_with(f, col[id], &residual[..i], &mut exact);
                 residual[i] = d;
                 if i >= skip {
                     out[[i - skip, t]] = d.total() / f.work[[i, i]].total().sqrt();
@@ -545,6 +704,33 @@ impl LocalGaussian<'_> {
         check
     }
 
+    /// Nullity `d = m - rank` and dependent coordinate positions (in `0..active.len()`)
+    /// resolved directly from centered sample observations via exact triangular
+    /// back-substitution in `CompensatedSum`. Invariant to measurement units and
+    /// free of `1 - row_sq` cancellation. Returns `Ok(None)` if full rank or if
+    /// the rank / nullspace support is borderline.
+    pub(super) fn fitted_nullspace(
+        &self,
+        active: &[usize],
+    ) -> Result<Option<(usize, Vec<usize>)>, String> {
+        let m = active.len();
+        if m < 2 {
+            return Ok(None);
+        }
+        let sample = Sample::new(
+            &self.data.view(),
+            active,
+            &submatrix(&self.cov.view(), active),
+        )?;
+        let order: Vec<usize> = (0..m).collect();
+        let support = sample.support(&order, 0)?;
+        if support.basis().len() >= m {
+            return Ok(None);
+        }
+        let gram_diag: Vec<f64> = (0..m).map(|i| sample.gram[[i, i]].total()).collect();
+        Ok(support.nullspace_support(&gram_diag))
+    }
+
     pub(super) fn singular_information(
         &self,
         x: &[usize],
@@ -567,11 +753,12 @@ impl LocalGaussian<'_> {
         if x.is_empty() || y.is_empty() {
             return Ok(scores);
         }
+        sample.prepare_conditional(&z, &[&x, &y])?;
         let order = [&z[..], &x, &y].concat();
         let Ok(full) = sample.factors(&order) else {
             return Ok(vec![CompensatedSum::from(f64::INFINITY); self.data.ncols()]);
         };
-        let reduced = sample.factors(&[z.as_slice(), &y].concat())?;
+        let reduced = sample.ordered_factors(&[z.as_slice(), &y].concat())?;
         let obs = sample.standardized(&order, &full, z.len());
         Innovations::ratio_against(&full, &reduced, z.len(), x.len(), Some((&obs, &mut scores)))?;
         Ok(scores)

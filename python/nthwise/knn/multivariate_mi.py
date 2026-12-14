@@ -6,7 +6,7 @@ import numpy as np
 
 from .. import _core
 from .._typing import NDArray
-from .utils import _f64_2d
+from ..utils.utils import _f64_2d
 
 
 def total_correlation(

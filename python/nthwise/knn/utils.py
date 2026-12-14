@@ -9,10 +9,6 @@ from .. import _core
 from .._typing import NDArray
 
 
-def _f64_2d(data: NDArray[np.floating]) -> NDArray[np.float64]:
-    return np.ascontiguousarray(np.atleast_2d(data), dtype=np.float64)
-
-
 def build_tree_and_get_distances(
     data: NDArray[np.floating], k: int, p: float = np.inf
 ) -> tuple[cKDTree, NDArray[np.floating], NDArray[np.integer]]:

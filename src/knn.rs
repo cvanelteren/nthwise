@@ -1222,6 +1222,9 @@ pub fn partial_information_spectra(
 // Temporal: Sample Entropy, Cross Sample Entropy + NEW KSG Information Rates
 // =========================================================================
 
+/// Sample entropy of one row, in nats. Invalid row indices, a zero
+/// template length, an invalid norm or nonfinite observations return
+/// NaN. No matching templates gives positive infinity.
 pub fn sample_entropy(
     idx: usize,
     data: &ArrayView2<f64>,
@@ -1231,11 +1234,17 @@ pub fn sample_entropy(
     norm: f64,
 ) -> f64 {
     let total = data.ncols();
-    if total <= m {
+    if idx >= data.nrows() || m == 0 || norm.is_nan() || norm < 1.0 {
+        return f64::NAN;
+    }
+    if total <= m || r.is_nan() || r < 0.0 {
         return f64::INFINITY;
     }
     let n = total - m;
     let mut series = data.row(idx).to_vec();
+    if series.iter().any(|v| !v.is_finite()) {
+        return f64::NAN;
+    }
     let r = if normalize_r && r > 0.0 {
         templates::sample_radius(&mut series, r)
     } else {
@@ -1254,8 +1263,10 @@ pub fn sample_entropy(
     let tree_small = KdTree::for_counts(embed_small, n, m, norm);
     let tree_big = KdTree::for_counts(embed_big, n, m + 1, norm);
 
-    let counts_small = tree_small.count_self_pairs(r, norm) - (n as u64);
-    let counts_big = tree_big.count_self_pairs(r, norm) - (n as u64);
+    let counts_small = tree_small
+        .count_self_pairs(r, norm)
+        .saturating_sub(n as u64);
+    let counts_big = tree_big.count_self_pairs(r, norm).saturating_sub(n as u64);
 
     if counts_big == 0 || counts_small == 0 {
         f64::INFINITY
@@ -1264,6 +1275,8 @@ pub fn sample_entropy(
     }
 }
 
+/// Cross-sample entropy of two rows, with the same invalid-input and
+/// empty-match conventions as [`sample_entropy`].
 pub fn cross_sample_entropy(
     idx_x: usize,
     idx_y: usize,
@@ -1273,13 +1286,19 @@ pub fn cross_sample_entropy(
     norm: f64,
 ) -> f64 {
     let total = data.ncols();
-    if total <= m {
+    if idx_x >= data.nrows() || idx_y >= data.nrows() || m == 0 || norm.is_nan() || norm < 1.0 {
+        return f64::NAN;
+    }
+    if total <= m || r.is_nan() || r < 0.0 {
         return f64::INFINITY;
     }
     let n = total - m;
 
     let mut sx = data.row(idx_x).to_vec();
     let mut sy = data.row(idx_y).to_vec();
+    if sx.iter().chain(&sy).any(|v| !v.is_finite()) {
+        return f64::NAN;
+    }
     let ball = templates::cross_ball(&mut sx, &mut sy, r, norm);
 
     let mut ex_small = Vec::with_capacity(n * m);
@@ -1318,6 +1337,9 @@ fn delay_embed(idxs: &[usize], data: &ArrayView2<f64>, lag: usize) -> Result<Arr
     let total = data.ncols();
     if lag == 0 || lag >= total.saturating_sub(1) {
         return Err("lag must be >= 1 and < n_samples - 1".into());
+    }
+    if idxs.iter().any(|&ch| ch >= data.nrows()) {
+        return Err("Select distinct, in-range variables".into());
     }
     let d = idxs.len();
     let n = total - lag;
@@ -1398,6 +1420,8 @@ fn delta_k_rate(
 ) -> Result<(Array2<f64>, f64), String> {
     let n = idxs.len();
     if n < 2 {
+        check_parameters(data.ncols().saturating_sub(lag), k, p)?;
+        check_query(data, k, p, &[idxs])?;
         let emb = delay_embed(idxs, data, lag)?;
         return Ok((Array2::zeros((1, emb.ncols())), 0.0));
     }
@@ -1416,6 +1440,9 @@ fn delta_k_rate(
     }
 
     let (h_whole_p, h_whole_a) = differential_entropy_rate(idxs, data, k, lag, p)?;
+    if n == 2 && order_k == 2 {
+        return Ok((Array2::zeros(h_whole_p.raw_dim()), 0.0));
+    }
     let tc_whole_p = &sum_marg_p - &h_whole_p;
     let tc_whole_a = sum_marg_a - h_whole_a;
 

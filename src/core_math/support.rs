@@ -1,6 +1,6 @@
 //! Gaussian densities on a positive-rank affine support.
 use super::{
-    CompensatedSum, LN_TWO_PI, binary_unit, covariance_rank, moments::Form, scale_pow_two,
+    CompensatedSum, ExactSum, LN_TWO_PI, binary_unit, covariance_rank, moments::Form, scale_pow_two,
 };
 use ndarray::{Array2, ArrayView2};
 use num_rational::BigRational;
@@ -115,27 +115,150 @@ impl<'a> Support<'a> {
         &self.pivots
     }
 
+    /// Compute nullity `d = m - rank` and the sorted dependent coordinate
+    /// indices in `0..m` from the exact compensated triangular loadings
+    /// `L` (`X_scaled = L E + R`) without squaring or `1 - row_sq` cancellation.
+    ///
+    /// For each non-pivot row `q`, solve `w^T L_P = L_{q, :}` in `CompensatedSum`
+    /// and measure each pivot's dimensionless contribution
+    /// `Delta_q(p_a) = |w_a| * std(X_{p_a} | X_{P \ {p_a}}) / std(X_q)`, which
+    /// is invariant to measurement units and binary scaling.
+    pub(crate) fn nullspace_support(&self, gram_diag: &[f64]) -> Option<(usize, Vec<usize>)> {
+        let m = self.scales.len();
+        let r = self.pivots.len();
+        if m < 2 || r == 0 || r >= m || gram_diag.len() != m {
+            return None;
+        }
+        let d = m - r;
+        let mut stds = Vec::with_capacity(m);
+        for &v in gram_diag {
+            if !(v > 0.0) || !v.is_finite() {
+                return None;
+            }
+            stds.push(v.sqrt());
+        }
+        let mut is_pivot = vec![false; m];
+        for &p in &self.pivots {
+            is_pivot[p] = true;
+        }
+        // Reject borderline rank decisions where a dropped coordinate still has
+        // unresolved deviation well above ordinary rounding noise.
+        let mut res_norms = vec![0.0; m];
+        for q in 0..m {
+            if !is_pivot[q] {
+                let rn = self.residual[q] / stds[q];
+                if !rn.is_finite() || rn > 0.5 * SAMPLE_RESOLUTION {
+                    return None;
+                }
+                res_norms[q] = rn;
+            }
+        }
+        // Invert the unit lower-triangular pivot block L_P in CompensatedSum
+        // to obtain exact conditional standard deviations s_a = std(X_{p_a} | X_{P \ {p_a}}).
+        let mut inv = Array2::<CompensatedSum>::default((r, r));
+        for col in 0..r {
+            inv[[col, col]] = CompensatedSum::from(1.0);
+            for row in (col + 1)..r {
+                let p_row = self.pivots[row];
+                let mut sum = CompensatedSum::default();
+                for k in col..row {
+                    sum += self.lower[[p_row, k]].times(inv[[k, col]]);
+                }
+                inv[[row, col]] = -sum;
+            }
+        }
+        let mut cond_std = Vec::with_capacity(r);
+        for a in 0..r {
+            let mut prec_diag = 0.0_f64;
+            for j in a..r {
+                let v = self.variances[j].total();
+                if !(v > 0.0) || !v.is_finite() {
+                    return None;
+                }
+                let entry = inv[[j, a]].total();
+                prec_diag += (entry * entry) / v;
+            }
+            if !(prec_diag > 0.0) || !prec_diag.is_finite() {
+                return None;
+            }
+            cond_std.push(prec_diag.sqrt().recip());
+        }
+        let dep_limit = 2.0 * SAMPLE_RESOLUTION;
+        let mut pivot_dep = vec![false; r];
+        let mut pivot_borderline = vec![false; r];
+        let mut w = vec![CompensatedSum::default(); r];
+        for q in 0..m {
+            if is_pivot[q] {
+                continue;
+            }
+            for j in (0..r).rev() {
+                let mut val = self.lower[[q, j]];
+                for a in (j + 1)..r {
+                    val += -w[a].times(self.lower[[self.pivots[a], j]]);
+                }
+                w[j] = val;
+            }
+            let noise_limit = (4.0 * f64::EPSILON).max(2.0 * res_norms[q]);
+            for a in 0..r {
+                let delta = (w[a].total().abs() * cond_std[a]) / stds[q];
+                if !delta.is_finite() {
+                    return None;
+                }
+                if delta > dep_limit {
+                    pivot_dep[a] = true;
+                } else if delta > noise_limit {
+                    pivot_borderline[a] = true;
+                }
+            }
+        }
+        let mut dep = Vec::new();
+        for a in 0..r {
+            if pivot_dep[a] {
+                dep.push(self.pivots[a]);
+            } else if pivot_borderline[a] {
+                return None;
+            }
+        }
+        for q in 0..m {
+            if !is_pivot[q] {
+                dep.push(q);
+            }
+        }
+        dep.sort_unstable();
+        Some((d, dep))
+    }
+
     /// Project the centered sample rows directly. Squaring a small
     /// innovation can lose it entirely when a Gram matrix is formed.
     /// Each row is already expressed in its own binary unit. Use two
     /// projection passes to keep small directions orthogonal.
-    pub(crate) fn observed(
+    pub(crate) fn observed_with_scales(
         centered: &Array2<CompensatedSum>,
         units: &[f64],
         ids: &[usize],
         prefix: usize,
+        row_scales: &[f64],
     ) -> Result<Self, String> {
-        Self::observed_with_evidence(centered, units, ids, prefix, &[])
+        Self::observed_with_evidence_and_scales(centered, units, ids, prefix, &[], row_scales)
     }
 
-    pub(crate) fn observed_with_evidence(
+    pub(crate) fn observed_with_evidence_and_scales(
         centered: &Array2<CompensatedSum>,
         units: &[f64],
         ids: &[usize],
         prefix: usize,
         related: &[bool],
+        row_scales: &[f64],
     ) -> Result<Self, String> {
-        Self::project(centered, units, ids, prefix, related, SAMPLE_RESOLUTION)
+        Self::project(
+            centered,
+            units,
+            ids,
+            prefix,
+            related,
+            row_scales,
+            SAMPLE_RESOLUTION,
+        )
     }
 
     /// Full-dimensional estimators must make the rank decision before
@@ -147,18 +270,41 @@ impl<'a> Support<'a> {
         units: &[f64],
         ids: &[usize],
     ) -> Result<super::CovarianceFactors, String> {
+        Self::observed_factors_with_scales(centered, units, ids, &[])
+    }
+
+    pub(crate) fn observed_factors_with_scales(
+        centered: &Array2<CompensatedSum>,
+        units: &[f64],
+        ids: &[usize],
+        row_scales: &[f64],
+    ) -> Result<super::CovarianceFactors, String> {
         let n = ids.len();
         if n >= centered.ncols() {
             return Err("Singular Gaussian sample".into());
         }
-        let support = Self::observed(centered, units, ids, 0)?;
+        let support = Self::observed_with_scales(centered, units, ids, 0, row_scales)?;
         if support.pivots.len() != n {
             return Err("Singular Gaussian sample".into());
         }
         if support.pivots.iter().copied().eq(0..n) {
             return Ok(support.into_factors());
         }
-        Self::project(centered, units, ids, n, &[], 0.0).map(Self::into_factors)
+        Self::project(centered, units, ids, n, &[], row_scales, 0.0).map(Self::into_factors)
+    }
+
+    /// Compute triangular factors in the exact given order when the rank
+    /// of `ids` has already been established under a compatible prefix.
+    pub(crate) fn project_ordered(
+        centered: &Array2<CompensatedSum>,
+        units: &[f64],
+        ids: &[usize],
+    ) -> Result<super::CovarianceFactors, String> {
+        let n = ids.len();
+        if n >= centered.ncols() {
+            return Err("Singular Gaussian sample".into());
+        }
+        Self::project(centered, units, ids, n, &[], &[], 0.0).map(Self::into_factors)
     }
 
     fn project(
@@ -167,11 +313,34 @@ impl<'a> Support<'a> {
         ids: &[usize],
         prefix: usize,
         related: &[bool],
+        row_scales: &[f64],
         resolution: f64,
+    ) -> Result<Self, String> {
+        let initial: Vec<usize> = (0..prefix).collect();
+        let rescues = if prefix == 0 && resolution > 0.0 {
+            ids.len()
+        } else {
+            0
+        };
+        Self::project_with_initial(
+            centered, units, ids, &initial, related, row_scales, resolution, rescues,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn project_with_initial(
+        centered: &Array2<CompensatedSum>,
+        units: &[f64],
+        ids: &[usize],
+        initial: &[usize],
+        related: &[bool],
+        row_scales: &[f64],
+        resolution: f64,
+        rescues_left: usize,
     ) -> Result<Self, String> {
         let n = ids.len();
         let m = centered.ncols();
-        if prefix >= m {
+        if initial.len() >= m {
             return Err("Singular Gaussian sample".into());
         }
         let scales: Vec<_> = ids.iter().map(|&i| units[i]).collect();
@@ -191,7 +360,7 @@ impl<'a> Support<'a> {
         // sines depends on the angles, not the physical units. Keep the
         // low parts to separate the endpoints of a nearly parallel chain.
         let mut separation = vec![CompensatedSum::default(); n];
-        if prefix == 0 && n > 2 {
+        if initial.is_empty() && n > 2 {
             for i in 0..n {
                 if constant[i] {
                     continue;
@@ -212,14 +381,16 @@ impl<'a> Support<'a> {
         let mut pivots = Vec::new();
         let mut variances = Vec::new();
         let mut selected = constant.clone();
+        let mut exact = ExactSum::default();
         for col in 0..n.min(m - 1) {
             let fraction = |i: usize| diag[i].total() / original[i].total();
             let eligible = |i: usize| !selected[i] && fraction(i) > resolution.powi(2);
-            let p = if col < prefix {
-                if !eligible(col) {
+            let p = if col < initial.len() {
+                let forced = initial[col];
+                if !eligible(forced) {
                     return Err("Singular Gaussian sample".into());
                 }
-                col
+                forced
             } else {
                 let best = |i: &usize, j: &usize| {
                     let compare = |a: CompensatedSum, b| {
@@ -253,6 +424,8 @@ impl<'a> Support<'a> {
             selected[p] = true;
             diag[p] = CompensatedSum::default();
             lower[[p, col]] = CompensatedSum::from(1.);
+            pivots.push(p);
+            variances.push(variance);
             for i in 0..n {
                 if selected[i] {
                     continue;
@@ -266,9 +439,235 @@ impl<'a> Support<'a> {
                     }
                 }
                 diag[i] = dot(&rows, i, i);
+                // When projecting out a large component after an earlier tiny
+                // projection (e.g. `a + 2^-43*b` projected onto `b + 4*u + v`
+                // before `a`), sequential `CompensatedSum` updates truncate the
+                // tiny component before cancellation. Reconstruct from the
+                // untouched centered row with an exact expansion.
+                if col >= 1 && diag[i].total() < 1e-6 * original[i].total() {
+                    let reconstruct = |rows: &mut Array2<CompensatedSum>,
+                                       lower: &Array2<CompensatedSum>,
+                                       exact: &mut ExactSum| {
+                        for t in 0..m {
+                            exact.clear();
+                            exact.add(centered[[ids[i], t]]);
+                            for k in 0..=col {
+                                exact.add(-lower[[i, k]].times(rows[[pivots[k], t]]));
+                            }
+                            rows[[i, t]] = exact.to_compensated();
+                        }
+                    };
+                    reconstruct(&mut rows, &lower, &mut exact);
+                    let mut refined = false;
+                    for k in 0..=col {
+                        let pk = pivots[k];
+                        let dcoef = dot(&rows, i, pk).quotient(variances[k]);
+                        if dcoef.total() != 0.0 {
+                            lower[[i, k]] += dcoef;
+                            refined = true;
+                        }
+                    }
+                    if refined {
+                        reconstruct(&mut rows, &lower, &mut exact);
+                    }
+                    diag[i] = dot(&rows, i, i);
+                }
             }
-            pivots.push(p);
-            variances.push(variance);
+        }
+        // Greedy max-separation pivoting can drop a genuine multi-scale direction
+        // (e.g. `a + t*b` after picking `b + t*u` and `a`, shrinking the residual to
+        // O(t^2) even though `b + t*u` has an O(t) innovation given `a, a + t*b`).
+        // Check if moving an unselected candidate `q` before one (or two) existing
+        // pivots resolves all pivots above `resolution`, respecting any rescaling
+        // applied by `prepare_marginals` so sub-resolution noise is never amplified.
+        if rescues_left > 0 && resolution > 0.0 && !pivots.is_empty() && pivots.len() < n.min(m - 1)
+        {
+            let r = pivots.len();
+            let tau2 = resolution * resolution;
+            let row_scale = |idx: usize| row_scales.get(ids[idx]).copied().unwrap_or(1.0);
+            let mut inv = Array2::<CompensatedSum>::default((r, r));
+            for col in 0..r {
+                inv[[col, col]] = CompensatedSum::from(1.0);
+                for row in (col + 1)..r {
+                    let p_row = pivots[row];
+                    let mut sum = CompensatedSum::default();
+                    for k in col..row {
+                        sum += lower[[p_row, k]].times(inv[[k, col]]);
+                    }
+                    inv[[row, col]] = -sum;
+                }
+            }
+            let mut cond_var = vec![0.0_f64; r];
+            for a in 0..r {
+                let mut prec = 0.0_f64;
+                for j in a..r {
+                    let vj = variances[j].total();
+                    if !(vj > 0.0) || !vj.is_finite() {
+                        prec = f64::NAN;
+                        break;
+                    }
+                    let entry = inv[[j, a]].total();
+                    prec += (entry * entry) / vj;
+                }
+                if prec > 0.0 && prec.is_finite() {
+                    cond_var[a] = 1.0 / prec;
+                }
+            }
+            let mut best_order: Option<(Vec<usize>, f64)> = None;
+            let mut w = vec![CompensatedSum::default(); r];
+            for q in 0..n {
+                if selected[q] || row_scale(q) < 1.0 {
+                    continue;
+                }
+                let rq2 = diag[q].total();
+                let orig_q = original[q].total();
+                if !(rq2 > 0.0) || !rq2.is_finite() || !(orig_q > 0.0) {
+                    continue;
+                }
+                for j in (0..r).rev() {
+                    let mut val = lower[[q, j]];
+                    for a in (j + 1)..r {
+                        val += -w[a].times(lower[[pivots[a], j]]);
+                    }
+                    w[j] = val;
+                }
+                // Do not rescue a residual below the amplified CompensatedSum
+                // rounding floor inherited from any previously rescaled pivot.
+                let mut noise_floor = 0.0_f64;
+                for k in 0..r {
+                    let rs = row_scale(pivots[k]);
+                    if rs < 1.0 {
+                        let contrib = w[k].total().abs()
+                            * original[pivots[k]].total().sqrt()
+                            * (64.0 * f64::EPSILON * f64::EPSILON / rs);
+                        if contrib > noise_floor {
+                            noise_floor = contrib;
+                        }
+                    }
+                }
+                if rq2 <= noise_floor * noise_floor {
+                    continue;
+                }
+                // A new target can change the pivot order among nearly
+                // parallel measurements. Check the cluster in isolation
+                // before promoting q. Rows parallel at covariance precision
+                // still get the usual, finer sample-resolution test.
+                let mut cluster = vec![q];
+                for &p in &pivots {
+                    let cross = dot(centered, ids[q], ids[p]);
+                    let norm = original[q].times(original[p]);
+                    if norm.subtract(cross.times(cross)).total()
+                        <= super::COV_ROUNDING * norm.total()
+                    {
+                        cluster.push(p);
+                    }
+                }
+                // A pair's angle is symmetric. Only larger clusters can
+                // change their measured rank when their order changes.
+                if cluster.len() > 2 {
+                    let group: Vec<_> = cluster.iter().map(|&i| ids[i]).collect();
+                    let evidence: Vec<_> = cluster
+                        .iter()
+                        .filter_map(|&i| related.get(i).copied())
+                        .collect();
+                    let check = Self::project_with_initial(
+                        centered,
+                        units,
+                        &group,
+                        &[],
+                        &evidence,
+                        row_scales,
+                        resolution,
+                        0,
+                    )?;
+                    if check.pivots.len() < group.len() {
+                        continue;
+                    }
+                }
+                for a in 0..r {
+                    if row_scale(pivots[a]) < 1.0 {
+                        continue;
+                    }
+                    let sa2 = cond_var[a];
+                    let wa = w[a].total();
+                    if !(sa2 > 0.0) || wa == 0.0 || !wa.is_finite() {
+                        continue;
+                    }
+                    let wa2 = wa * wa;
+                    let prec_pa = (1.0 / sa2) + (wa2 / rq2);
+                    let frac_pa = 1.0 / (original[pivots[a]].total() * prec_pa);
+                    if !(frac_pa > tau2) {
+                        continue;
+                    }
+                    let rq2_s = rq2 + wa2 * sa2;
+                    let frac_q = rq2_s / orig_q;
+                    if frac_q > tau2 {
+                        let score = frac_q.min(frac_pa);
+                        if best_order.as_ref().is_none_or(|(_, s)| score > *s) {
+                            let mut reordered = Vec::with_capacity(r + 1);
+                            for (k, &pk) in pivots.iter().enumerate() {
+                                if k != a {
+                                    reordered.push(pk);
+                                }
+                            }
+                            reordered.push(q);
+                            reordered.push(pivots[a]);
+                            best_order = Some((reordered, score));
+                        }
+                    } else if wa2 * sa2 > 1e-6 * rq2 {
+                        // Two-step rescue when `q` is also masked by a second
+                        // pivot `p_b` with larger loading on a shared axis.
+                        for b in 0..r {
+                            if b == a || row_scale(pivots[b]) < 1.0 {
+                                continue;
+                            }
+                            let sb2 = cond_var[b];
+                            let wb = w[b].total();
+                            if !(sb2 > 0.0) || wb == 0.0 || !wb.is_finite() {
+                                continue;
+                            }
+                            let wb2 = wb * wb;
+                            let frac_q2 = (rq2_s + wb2 * sb2) / orig_q;
+                            if !(frac_q2 > tau2) {
+                                continue;
+                            }
+                            let prec_pb = (1.0 / sb2) + (wb2 / rq2_s);
+                            let frac_pb = 1.0 / (original[pivots[b]].total() * prec_pb);
+                            if !(frac_pb > tau2) {
+                                continue;
+                            }
+                            let score = frac_q2.min(frac_pb).min(frac_pa);
+                            if best_order.as_ref().is_none_or(|(_, s)| score > *s) {
+                                let mut reordered = Vec::with_capacity(r + 1);
+                                for (k, &pk) in pivots.iter().enumerate() {
+                                    if k != a && k != b {
+                                        reordered.push(pk);
+                                    }
+                                }
+                                reordered.push(q);
+                                reordered.push(pivots[b]);
+                                reordered.push(pivots[a]);
+                                best_order = Some((reordered, score));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(rescued) = best_order.and_then(|(reordered, _)| {
+                Self::project_with_initial(
+                    centered,
+                    units,
+                    ids,
+                    &reordered,
+                    related,
+                    row_scales,
+                    resolution,
+                    rescues_left - 1,
+                )
+                .ok()
+            }) {
+                return Ok(rescued);
+            }
         }
         Ok(Self {
             cov: None,

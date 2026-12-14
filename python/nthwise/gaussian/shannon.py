@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import math
+
 import numpy as np
 
 from .. import _core
 from .._typing import NDArray
-from .utils import _f64_2d
+from .utils import _f64_2d, _real_array
 
 LN_TWO_PI_E: float = math.log(2.0 * math.pi * math.e)
 TWO_PI: float = 2.0 * math.pi
@@ -67,7 +68,7 @@ def local_differential_entropy(
         Pointwise differential entropy in nats, with shape ``(1, n_samples)``
         for 2D ``data`` or ``(n_samples,)`` for 1D ``data``.
     """
-    arr = np.asarray(data, dtype=np.float64)
+    arr = np.asarray(_real_array(data), dtype=np.float64)
     if arr.ndim == 1:
         if idxs is not None:
             raise ValueError("idxs must be None for 1D data")
@@ -264,8 +265,8 @@ def local_conditional_mutual_information(
 def kullback_leibler_divergence(
     cov_posterior: NDArray[np.floating],
     cov_prior: NDArray[np.floating],
-    mu_posterior: NDArray[np.floating] | int | float = 0,
-    mu_prior: NDArray[np.floating] | int | float = 0,
+    mu_posterior: NDArray[np.floating] | float = 0,
+    mu_prior: NDArray[np.floating] | float = 0,
 ) -> float:
     """Compute Gaussian Kullback-Leibler divergence in nats between two ``(d, d)`` covariance models.
 
@@ -290,14 +291,15 @@ def kullback_leibler_divergence(
     cp = _f64_2d(cov_posterior)
     cq = _f64_2d(cov_prior)
     k = cp.shape[0]
-    if isinstance(mu_posterior, (int, float)):
-        mp = np.full(k, float(mu_posterior), dtype=np.float64)
-    else:
-        mp = np.ascontiguousarray(mu_posterior, dtype=np.float64).ravel()
-    if isinstance(mu_prior, (int, float)):
-        mq = np.full(k, float(mu_prior), dtype=np.float64)
-    else:
-        mq = np.ascontiguousarray(mu_prior, dtype=np.float64).ravel()
+
+    def mean_vector(value: object, name: str) -> NDArray[np.float64]:
+        mean = _real_array(value, name)
+        if mean.ndim == 0:
+            return np.full(k, mean.item(), dtype=np.float64)
+        return np.ascontiguousarray(mean, dtype=np.float64).ravel()
+
+    mp = mean_vector(mu_posterior, "mu_posterior")
+    mq = mean_vector(mu_prior, "mu_prior")
     return _core.gaussian.kullback_leibler_divergence(cp, cq, mp, mq)
 
 

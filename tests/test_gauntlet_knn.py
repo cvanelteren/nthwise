@@ -525,3 +525,13 @@ def test_knn_decay_checks_the_aligned_data_for_nonfinite_observations():
     data[0, 1] = np.nan
     with pytest.raises(ValueError, match="finite"):
         knn.information_decay(data, **opts)
+
+
+def test_knn_o_information_rate_is_identically_zero_for_two_variables():
+    data = np.random.default_rng(77).standard_normal((2, 120))
+    ptw, avg = knn.o_information_rate((0, 1), data, k=5, lag=1)
+    assert avg == 0.0
+    assert (ptw == 0.0).all()
+    for bad_idxs, bad_k in [((0,), 0), ((2,), 1)]:
+        with pytest.raises(ValueError):
+            knn.o_information_rate(bad_idxs, data, k=bad_k, lag=1)

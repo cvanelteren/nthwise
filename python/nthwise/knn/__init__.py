@@ -99,3 +99,16 @@ __all__ = [
     "information_impact",
     "asymptotic_information",
 ]
+
+
+def __getattr__(name: str):
+    # Only the public tree helpers in knn.utils need scipy.spatial.
+    if name == "utils":
+        from importlib import import_module
+
+        return import_module(".utils", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()).union({"utils"}))

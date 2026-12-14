@@ -12,6 +12,7 @@
   <a href="https://nthwise.readthedocs.io"><img src="https://img.shields.io/readthedocs/nthwise?style=flat&labelColor=290C56&logo=readthedocs&logoColor=white" alt="Documentation" /></a>
   <a href="https://pepy.tech/projects/nthwise"><img src="https://static.pepy.tech/personalized-badge/nthwise?period=total&amp;units=none&amp;left_color=black&amp;right_color=orange&amp;left_text=Downloads" alt="Total PyPI downloads" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/cvanelteren/nthwise.svg?style=flat&color=808080" alt="License: MIT" /></a>
+  <a href="https://doi.org/10.5281/zenodo.25145876"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25145876.svg" alt="Zenodo archive" /></a>
 </p>
 
 **nthwise** is a Rust and Python library for multivariate information theory. Measure how much information variables share, separate redundancy from synergy, and trace information flow through networks. It works with discrete, continuous and mixed data.
@@ -55,18 +56,18 @@ print(pid["syn"])  # 1.0
 
 ## Citation
 
-Please cite [nthwise on Zenodo](https://doi.org/10.5281/zenodo.25145877) and the [original papers for the measures you use](MEASURE_AUDIT.md).
+<!-- start generated release citation -->
+Please cite [nthwise 0.3.2 on GitHub](https://github.com/cvanelteren/nthwise/releases/tag/v0.3.2) and the [original papers for the measures you use](MEASURE_AUDIT.md).
 
 ```bibtex
-@software{nthwise-0.3.1,
+@software{nthwise-0.3.2,
   author = {van Elteren, Casper},
   title = {{nthwise: High-Speed Multivariate Information Theory in Rust and Python}},
-  version = {0.3.1},
+  version = {0.3.2},
   year = {2026},
-  publisher = {Zenodo},
-  doi = {10.5281/zenodo.25145877},
-  url = {https://doi.org/10.5281/zenodo.25145877}
+  url = {https://github.com/cvanelteren/nthwise/releases/tag/v0.3.2}
 }
 ```
+<!-- end generated release citation -->
 
 In Python, `nthwise.cite()` returns BibTeX and `nthwise.cite("text")` returns plain text.

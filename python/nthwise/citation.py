@@ -4,8 +4,13 @@ _AUTHOR = "van Elteren, Casper"
 _TITLE = "nthwise: High-Speed Multivariate Information Theory in Rust and Python"
 _REPOSITORY = "https://github.com/cvanelteren/nthwise"
 
-# A version DOI identifies only the source snapshot deposited for that version.
-_ARCHIVES = {"0.3.1": ("2026", "10.5281/zenodo.25145877")}
+# Release dates and version DOIs are embedded so citation never needs a network.
+# Begin generated releases
+_RELEASES = {
+    "0.3.1": ("2026-12-13", "10.5281/zenodo.25145877"),
+    "0.3.2": ("2026-12-13", ""),
+}
+# End generated releases
 
 
 def cite(format: str = "bibtex") -> str:
@@ -16,23 +21,32 @@ def cite(format: str = "bibtex") -> str:
     """
     from . import __version__
 
-    year, doi = _ARCHIVES.get(__version__, (None, None))
-    url = f"https://doi.org/{doi}" if doi else _REPOSITORY
+    return _citation(__version__, format)
+
+
+def _citation(version: str, format: str = "bibtex") -> str:
+    date, doi = _RELEASES.get(version, ("", ""))
+    year = date[:4]
+    url = _REPOSITORY
+    if doi:
+        url = f"https://doi.org/{doi}"
+    elif date:
+        url += f"/releases/tag/v{version}"
     if format == "text":
         date = f" ({year})" if year else ""
         publisher = " Zenodo." if doi else ""
-        return f"{_AUTHOR}{date}. {_TITLE} (version {__version__}).{publisher} {url}"
+        return f"{_AUTHOR}{date}. {_TITLE} (version {version}).{publisher} {url}"
     if format != "bibtex":
         raise ValueError("format must be 'bibtex' or 'text'")
 
     fields = {
         "author": _AUTHOR,
         "title": f"{{{_TITLE}}}",
-        "version": __version__,
+        "version": version,
         "year": year,
         "publisher": "Zenodo" if doi else None,
         "doi": doi,
         "url": url,
     }
     entries = [f"  {key} = {{{value}}}" for key, value in fields.items() if value]
-    return f"@software{{nthwise-{__version__},\n" + ",\n".join(entries) + "\n}"
+    return f"@software{{nthwise-{version},\n" + ",\n".join(entries) + "\n}"

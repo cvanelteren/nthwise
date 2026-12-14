@@ -18,13 +18,73 @@ permissions:
 
 env:
   RELEASE_TAG: ${{ github.ref_name }}
+  RELEASED_AT: ${{ github.event.release.published_at || github.event.head_commit.timestamp }}
 
 jobs:
+  # Zenodo archives published releases through its GitHub integration. Only
+  # read public records here. Running manually on main refreshes citations only.
+  citation:
+    name: Sync the latest release citation
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      archive: ${{ steps.zenodo.outputs.archive }}
+    steps:
+      - name: Identify the latest published release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STABLE_RELEASE: ${{ github.event_name == 'release' && !github.event.release.prerelease }}
+        run: |
+          if [[ "$STABLE_RELEASE" != true && ! ( "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ) ]]; then
+            exit 0
+          fi
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest")
+          tag=$(jq -er .tag_name <<< "$release")
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          if [[ "$GITHUB_EVENT_NAME" == release && "$tag" != "$RELEASE_TAG" ]]; then
+            echo "Leaving the current citation in place for a historical release."
+            exit 0
+          fi
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "RELEASED_AT=$(jq -er .published_at <<< "$release")" >> "$GITHUB_ENV"
+          echo "current=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.latest.outputs.current == 'true'
+        with:
+          ref: main
+      - name: Wait for the matching Zenodo archive
+        id: zenodo
+        if: steps.latest.outputs.current == 'true'
+        run: python .github/scripts/zenodo_citation.py
+      - name: Update the README, citation and package metadata on main
+        if: steps.latest.outputs.current == 'true'
+        env:
+          RELEASE_ARCHIVE: ${{ steps.zenodo.outputs.archive }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python .github/scripts/release_version.py
+          python benchmarks/update_readme.py --check
+          git add README.md CITATION.cff python/nthwise/citation.py Cargo.toml Cargo.lock
+          git diff --cached --quiet && exit 0
+          # A newer release may have appeared while Zenodo was archiving.
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" == "$RELEASE_TAG" ]] || exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Sync the nthwise $RELEASE_TAG citation and package version"
+          git push origin HEAD:main
+
   plan:
     name: Check tagged versions
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: citation
+    # A tag push has no archive. A delayed citation must not block the builds.
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
+    env:
+      RELEASE_ARCHIVE: ${{ needs.citation.outputs.archive }}
     outputs:
+      archive: ${{ needs.citation.outputs.archive }}
       pypi: ${{ steps.registry.outputs.pypi }}
       crate: ${{ steps.registry.outputs.crate }}
     steps:
@@ -42,6 +102,8 @@ jobs:
 
   linux:
     needs: plan
+    env:
+      RELEASE_ARCHIVE: ${{ needs.plan.outputs.archive }}
     if: needs.plan.outputs.pypi == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -73,6 +135,8 @@ jobs:
 
   macos:
     needs: plan
+    env:
+      RELEASE_ARCHIVE: ${{ needs.plan.outputs.archive }}
     if: needs.plan.outputs.pypi == 'true'
     runs-on: ${{ matrix.os.runner }}
     strategy:
@@ -105,6 +169,8 @@ jobs:
 
   windows:
     needs: plan
+    env:
+      RELEASE_ARCHIVE: ${{ needs.plan.outputs.archive }}
     if: needs.plan.outputs.pypi == 'true'
     runs-on: windows-latest
     strategy:
@@ -133,6 +199,8 @@ jobs:
 
   sdist:
     needs: plan
+    env:
+      RELEASE_ARCHIVE: ${{ needs.plan.outputs.archive }}
     if: needs.plan.outputs.pypi == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -173,6 +241,8 @@ jobs:
   publish-crate:
     name: Upload release to crates.io
     needs: [plan, publish]
+    env:
+      RELEASE_ARCHIVE: ${{ needs.plan.outputs.archive }}
     # A previous attempt may already have uploaded Python distributions.
     if: >-
       !cancelled() && needs.plan.result == 'success' &&

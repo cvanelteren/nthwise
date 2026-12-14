@@ -406,18 +406,19 @@ after reordering channels. The following cases exposed distinct errors.
   genuine third direction that a stricter cutoff would remove. The
   published 0.3.2 wheel already gave the correct answer for this plane.
 - **A nearly symmetric covariance could give different local scores
-  after transposition in the new implementation.** The factorization and local quadratic form now
-  use the same midpoint of the two entries. Covariances outside the
-  symmetry tolerance still fail validation.
+  after transposition in the new implementation.** The factorization
+  and local quadratic form now use the same midpoint of the two entries.
+  Covariances outside the symmetry tolerance still fail validation.
 
 Constant channels stay fixed when taking singular limits. The result
 can be infinite if the divergence has a definite sign. It is undefined
 (`NaN`) when the limit depends on the perturbation or the available
 precision cannot establish the rank.
 
-The CPython 3.12 GPU build passed 1,242 tests, including all 1,203
-test IDs from the earlier handoff. All 265 public Python functions
-returned a result. Rust 1.85.1 and 1.96.1 passed 60 tests each with
+The CPython 3.12 GPU build passed 1,267 tests with both dit and
+Syntropy installed. A separate sweep checked 11,016 scaled copies
+against the area of their two-dimensional support. All 265 public
+Python functions returned a result. Rust 1.85.1 and 1.96.1 passed 60 tests each with
 default features, and Rust 1.96.1 passed 63 with GPU support.
 The [Lean audit](formal/README.md) now checks 143
 named results. Its four additional proofs cover the Gaussian deletion

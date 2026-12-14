@@ -7,9 +7,8 @@ authors:
     given-names: "Casper"
     orcid: "https://orcid.org/0000-0001-9862-8936"
     affiliation: "Computational Science Lab, University of Amsterdam"
-version: "0.3.1"
-date-released: "2026-12-13"
-doi: 10.5281/zenodo.25145877
+# Project DOI. The release tag and Zenodo determine version-specific metadata.
+doi: 10.5281/zenodo.25145876
 repository-code: "https://github.com/cvanelteren/nthwise"
 url: "https://nthwise.readthedocs.io"
 license: MIT

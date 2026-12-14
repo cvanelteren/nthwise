@@ -4,8 +4,10 @@ import argparse
 import json
 import os
 import re
+import runpy
 import tarfile
 import zipfile
+from datetime import date
 from email.parser import BytesParser
 from pathlib import Path
 from urllib.error import HTTPError
@@ -47,6 +49,95 @@ def set_version(root, tag):
     for path, text in updated.items():
         path.write_text(text, encoding="utf-8")
     print(f"Building nthwise {version} from {tag}")
+
+
+def sync_citation(root, tag, released_at, doi="", concept=""):
+    """Update the public citation and the offline lookup for a stable release."""
+    version = cargo_version(tag)
+    if "-" in version:
+        raise ValueError("Only stable releases can replace the default citation")
+    day = date.fromisoformat(released_at[:10]).isoformat()
+    if bool(doi) != bool(concept) or doi and doi == concept:
+        raise ValueError("Expected a distinct version DOI and project DOI")
+    for identifier in (doi, concept):
+        if identifier and not re.fullmatch(r"10\.5281/zenodo\.[1-9]\d*", identifier):
+            raise ValueError("Expected a Zenodo DOI")
+
+    citation = root / "python/nthwise/citation.py"
+    cff = root / "CITATION.cff"
+    readme = root / "README.md"
+    module = runpy.run_path(str(citation))
+    releases = module["_RELEASES"]
+    for other, (_, other_doi) in releases.items():
+        if doi and doi == other_doi and other != version:
+            raise ValueError("A version DOI cannot be shared across releases")
+    if version in releases:
+        saved_day, saved_doi = releases[version]
+        if saved_doi and doi and saved_doi != doi:
+            raise ValueError("The archived DOI changed for this version")
+        day, doi = saved_day, saved_doi or doi
+    releases[version] = (day, doi)
+    rows = "".join(
+        f'    "{v}": ("{d}", "{identifier}"),\n'
+        for v, (d, identifier) in releases.items()
+    )
+    table = (
+        "# Begin generated releases\n_RELEASES = {\n"
+        + rows
+        + "}\n# End generated releases"
+    )
+    bibtex = module["_citation"](version)
+    link = (
+        f"https://doi.org/{doi}"
+        if doi
+        else f"{module['_REPOSITORY']}/releases/tag/{tag}"
+    )
+    label = "Zenodo" if doi else "GitHub"
+    citation_block = (
+        f"Please cite [nthwise {version} on {label}]({link}) and the "
+        "[original papers for the measures you use](MEASURE_AUDIT.md).\n\n"
+        + "```bibtex\n"
+        + bibtex
+        + "\n```"
+    )
+
+    def replace_one(path, pattern, replacement, text=None):
+        if text is None:
+            text = path.read_text(encoding="utf-8")
+        new, count = re.subn(
+            pattern, lambda _: replacement, text, flags=re.MULTILINE | re.DOTALL
+        )
+        if count != 1:
+            raise ValueError(f"Expected one generated citation in {path.name}")
+        return new
+
+    updated = {
+        citation: replace_one(
+            citation,
+            r"^# Begin generated releases\n.*?^# End generated releases$",
+            table,
+        ),
+        readme: replace_one(
+            readme,
+            r"^<!-- start generated release citation -->\n.*?^<!-- end generated release citation -->$",
+            "<!-- start generated release citation -->\n"
+            + citation_block
+            + "\n<!-- end generated release citation -->",
+        ),
+    }
+    if concept:
+        updated[cff] = replace_one(
+            cff, r"^doi: 10\.5281/zenodo\.\d+$", f"doi: {concept}"
+        )
+        updated[readme] = replace_one(
+            readme,
+            r'^  <a href="https://doi.org/10\.5281/zenodo\.\d+"><img [^\n]+alt="Zenodo archive" /></a>$',
+            f'  <a href="https://doi.org/{concept}"><img src="https://zenodo.org/badge/DOI/{concept}.svg" alt="Zenodo archive" /></a>',
+            updated[readme],
+        )
+    for path, text in updated.items():
+        path.write_text(text, encoding="utf-8")
+    print(f"Citing nthwise {version} on {label}")
 
 
 def missing(url, expected, keys):
@@ -118,4 +209,8 @@ if __name__ == "__main__":
     elif args.verify_dist:
         verify_dist(args.verify_dist, cargo_version(tag))
     else:
+        published = os.environ.get("RELEASED_AT")
+        if published and "-" not in cargo_version(tag):
+            archive = json.loads(os.environ.get("RELEASE_ARCHIVE") or "{}")
+            sync_citation(Path.cwd(), tag, published, **archive)
         set_version(Path.cwd(), tag)

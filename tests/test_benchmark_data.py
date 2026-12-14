@@ -92,9 +92,10 @@ def test_revision_timings():
     assert sum(t[-1] < t[1] for t in medians) == 17
 
 
-def test_release_comparison():
+@pytest.mark.parametrize("source", ["", "pypi"])
+def test_release_comparison(source):
     def load(name):
-        return json.loads((BENCH / "revisions" / f"{name}.json").read_text())
+        return json.loads((BENCH / "revisions" / source / f"{name}.json").read_text())
 
     pair, pid, suite = map(load, ("releases", "pid", "suite"))
     assert pair["versions"] == pid["versions"]
@@ -108,6 +109,13 @@ def test_release_comparison():
     times = suite["samples"]
     assert len([name for name in times if not name.startswith("Extra /")]) == 21
     assert suite["rounds"] % 4 == 0
+    if source == "pypi":
+        assert sum(r["rounds"] for r in suite["runs"]) == suite["rounds"]
+        for r in suite["runs"]:
+            assert r["rounds"] > 0 and r["rounds"] % 4 == 0
+            assert len(r["counts"]) == len(times)
+            assert min(r["counts"]) > 0
+            assert 0 < r["benchmark_cores"] <= r["busy_cores"] <= len(suite["cpus"])
     for rows in times.values():
         assert len(rows) == suite["rounds"]
         assert all(len(row) == len(suite["labels"]) for row in rows)

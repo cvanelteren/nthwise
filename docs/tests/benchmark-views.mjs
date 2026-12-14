@@ -8,9 +8,27 @@ import { chromium } from 'playwright-core';
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 const results = (file) => JSON.parse(read('../../benchmarks/' + file + '.json'));
-const releases = results('revisions/releases');
-const pid = results('revisions/pid');
+const releases = results('revisions/pypi/releases');
+const pid = results('revisions/pypi/pid');
+const suite = results('revisions/pypi/suite');
+const candidate = results('revisions/suite');
 const gpu = csvParse(read('../public/benchmarks/sample-entropy.csv'));
+
+// Sum the per-task medians directly from the raw rounds. The pooled result
+// is independent of the order in which the three runs appear in the file.
+function totals({ samples }, start, count) {
+  const rows = Object.entries(samples).filter(([name]) => !name.startsWith('Extra /'));
+  assert.equal(rows.length, 21);
+  return [2, 3].map(i => {
+    let ms = 0;
+    for (const [, values] of rows) {
+      const sorted = values.slice(start, start + count).map(row => row[i]).sort((a, b) => a - b);
+      assert.equal(sorted.length, count);
+      ms += (sorted[count / 2 - 1] + sorted[count / 2]) / 2;
+    }
+    return ms.toFixed(1) + ' ms';
+  });
+}
 
 async function checkTimings(page) {
   const series = JSON.parse(await page.locator('#d3-bench').getAttribute('data-bench'));
@@ -29,6 +47,22 @@ async function checkTimings(page) {
   assert.equal(await table.locator('tbody tr').nth(2).locator('td').last().textContent(), speedup + '×');
   for (const summary of await section.locator('summary').all()) await summary.click();
   assert.equal(await section.locator('#pid-benchmarks tbody tr').count(), pid.tasks.length);
+  const allTasks = await section.locator('.history tbody tr').first().locator('td').allTextContents();
+  assert.deepEqual(allTasks.slice(-2), totals(suite, 0, suite.rounds));
+  const lines = await section.locator('#suite-runs tbody tr').all();
+  assert.equal(lines.length, 1 + suite.runs.length);
+  let start = 0;
+  for (const [j, line] of lines.entries()) {
+    const actual = (await line.locator('td').allTextContents()).slice(0, 2);
+    if (j === 0) {
+      assert.deepEqual(actual, totals(candidate, 0, candidate.rounds));
+    } else {
+      const { rounds } = suite.runs[j - 1];
+      assert.deepEqual(actual, totals(suite, start, rounds));
+      start += rounds;
+    }
+  }
+  assert.equal(start, suite.rounds);
   assert.ok(await section.locator('table').evaluateAll(tables => tables.every(table =>
     table.getBoundingClientRect().right <= document.documentElement.clientWidth &&
     [...table.querySelectorAll('td, th:not(:first-child)')].every(cell => cell.scrollWidth <= cell.clientWidth + 1)

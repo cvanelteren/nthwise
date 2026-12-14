@@ -30,7 +30,7 @@ Both sets use the same distributions, machine and versions. Background activity 
 
 The JSON files also contain process CPU time per call in `nthwise_cpu_rounds_ms` and `baseline_cpu_rounds_ms`. CPU time sums across all threads and can exceed elapsed time. All speedups use elapsed time. In the 16-thread dit run, other work used an estimated 1.85 of 16 logical CPUs on average. For the syntropy run the estimate was 1.88. These estimates subtract the benchmark's CPU time from system-wide busy time. The [pinned PID checks](revisions/README.md#discrete-pid) measured scheduling delay for each worker.
 
-The two ratios answer different questions. On the four-source MMI example, the default run took 0.186 ms for nthwise and 144 ms for dit, a ratio of 774×. In the separate test against the previous release, v0.4.0 took 0.168 ms and v0.3.2 took 2.96 ms, a ratio of 17.6×.
+The two ratios answer different questions. On the four-source MMI example, the default run took 0.186 ms for nthwise and 144 ms for dit, a ratio of 774×. In a separate test of the two published PyPI wheels, v0.4.0 took 0.161 ms and v0.3.2 took 2.87 ms, a ratio of 17.8×.
 
 ## Repeat the CPU run
 

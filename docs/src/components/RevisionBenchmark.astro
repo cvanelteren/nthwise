@@ -1,8 +1,9 @@
 ---
 import { median, sum } from 'd3';
-import pair from '../../../benchmarks/revisions/releases.json';
-import pid from '../../../benchmarks/revisions/pid.json';
-import suite from '../../../benchmarks/revisions/suite.json';
+import pair from '../../../benchmarks/revisions/pypi/releases.json';
+import pid from '../../../benchmarks/revisions/pypi/pid.json';
+import suite from '../../../benchmarks/revisions/pypi/suite.json';
+import candidate from '../../../benchmarks/revisions/suite.json';
 
 const [before, after] = pair.versions.map(v => 'v' + v);
 if (pid.versions.join() !== pair.versions.join() || suite.labels.slice(-2).join() !== [before, after].join()) {
@@ -43,10 +44,25 @@ function subtotal(title: string, rows: typeof tasks) {
 }
 const totals = [
   subtotal(`All ${main.length} tasks`, main),
-  subtotal('Nearest neighbors', main.filter(row => row.name.startsWith('KNN /'))),
   subtotal('Discrete PID', main.filter(row => row.name.startsWith('Discrete / PID '))),
+  subtotal('Nearest neighbors', main.filter(row => row.name.startsWith('KNN /'))),
+  subtotal('Gaussian partial entropy decomposition', main.filter(row => row.name.startsWith('Gaussian / PED '))),
   subtotal('ePID network (separate)', tasks.filter(row => row.name === 'Extra / ePID 8x25k ternary')),
 ];
+const perRun = (samples: Record<string, number[][]>, start: number, end: number) =>
+  [2, 3].map(i => sum(main, ({ name }) => median(samples[name].slice(start, end), r => r[i])!));
+let offset = 0;
+const repeats = suite.runs.map(({ rounds }, index) => {
+  const start = offset;
+  offset += rounds;
+  return { title: 'PyPI run ' + (index + 1), ms: perRun(suite.samples, start, offset) };
+});
+const firstTest = perRun(candidate.samples, 0, candidate.rounds);
+const total = totals[0].ms.slice(2);
+const change = (ms: number[]) => {
+  const pct = 100 * (ms[1] / ms[0] - 1);
+  return Math.abs(pct) < 0.05 ? 'Same' : Math.abs(pct).toFixed(1) + '% ' + (pct > 0 ? 'longer' : 'shorter');
+};
 ---
 
 <section id="release-benchmarks" aria-labelledby="release-title">
@@ -76,9 +92,11 @@ const totals = [
     </table>
   </div>
   <p class="note">
-    These are median CPU times on the same laptop. The two-source batches use precomputed
+    We timed both PyPI wheels on the same laptop. The two-source batches use precomputed
     binary distributions with 128 observations each. The Gaussian examples use {pair.rayon_threads}
-    Rayon threads and one BLAS thread. Speedups depend on the input size.
+    Rayon threads and one BLAS thread. Across the separate {main.length}-task CPU suite,
+    {after} took <strong>{change(total)}</strong> overall, from {total[0].toFixed(1)} ms
+    in {before} to {total[1].toFixed(1)} ms.
   </p>
   <details id="pid-benchmarks">
     <summary>All six PID comparisons and CPU load</summary>
@@ -131,8 +149,8 @@ const totals = [
     <summary>How long did all {main.length} CPU tasks take?</summary>
     <p>
       With {suite.threads} threads, {after} took less time than {before} on {faster} of
-      {main.length} tasks. We summed each task’s median over {suite.rounds} rounds,
-      counting connected information once. The original code predates the measure audit.
+      {main.length} tasks. We combined {repeats.length} runs of {suite.runs[0].rounds} rounds
+      each, then summed the median time for each task. The original code predates the measure audit.
     </p>
     <table class="history" aria-label="Sum of median CPU times by revision">
       <thead>
@@ -149,10 +167,28 @@ const totals = [
       </tbody>
     </table>
     <p>
-      This suite uses the earlier benchmark inputs. It excludes package imports, the large
-      local Gaussian examples above and the separate ePID network. The nearest-neighbor and
-      discrete PID rows are part of the total.
+      The six PID tasks together ran {ratio(totals[1].ms.slice(2))} faster.
+      Gaussian partial entropy decomposition and the nearest-neighbor tests took longer.
+      This suite excludes package imports, the large local Gaussian examples above and
+      the separate ePID network.
     </p>
+    <p>
+      The first comparison used a local build of {after}. We repeated the test with the
+      published wheels. The table shows how much the result changed between runs.
+    </p>
+    <table aria-label="CPU suite times for each run" id="suite-runs">
+      <thead>
+        <tr><th scope="col">CPU suite</th><th scope="col">{before}</th><th scope="col">{after}</th><th scope="col">Change</th></tr>
+      </thead>
+      <tbody>
+        {[{ title: 'Before release', ms: firstTest }, ...repeats].map(({ title, ms }) => (
+          <tr>
+            <th scope="row">{title}</th>
+            {ms.map(t => <td>{t.toFixed(1)} ms</td>)}<td>{change(ms)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   </details>
 </section>
 <style>
@@ -170,6 +206,7 @@ const totals = [
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
   th, td { padding: 0.72rem 1.25rem; text-align: right; white-space: nowrap; font-size: 0.94rem; }
   th:first-child { text-align: left; }
+  .history tbody th { white-space: normal; }
   th { font-weight: 600; }
   thead { background: var(--bg-inset); }
   td, tbody th { border-top: 1px solid var(--border); }

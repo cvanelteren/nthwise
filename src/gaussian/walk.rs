@@ -1,3 +1,4 @@
+use super::schur::MAX_DIM;
 use crate::core_math::CompensatedSum as D;
 use ndarray::ArrayView2;
 
@@ -15,7 +16,7 @@ fn dd_sqrt(v: f64) -> D {
     s
 }
 
-/// Evaluate weak-coupling Gaussian co-information (`4 <= n <= 8`) via the
+/// Evaluate weak-coupling Gaussian co-information (`4 <= n <= 10`) via the
 /// visited-vertex walk series for `log det(I + E)` and `(I + E)^{-1}`.
 /// Alternating subset sums eliminate every walk missing at least one vertex,
 /// avoiding catastrophic cancellation without arbitrary-precision arithmetic.
@@ -25,9 +26,14 @@ pub(super) fn weak(
     data: Option<&ArrayView2<f64>>,
 ) -> Option<Vec<f64>> {
     let n = ids.len();
-    if !(4..=8).contains(&n) {
+    if !(4..=MAX_DIM).contains(&n) {
         return None;
     }
+    // For 9–10 variables this is the fallback after the Schur products
+    // nearly cancel. One moderate pair can mask much weaker connections.
+    // The infinity norm bounds each successive power of the off-diagonal
+    // matrix, so a limit of 1/4 still gives geometric convergence.
+    let (entry_limit, row_limit) = if n > 8 { (0.25, 0.25) } else { (0.005, 0.025) };
     let mut units = Vec::with_capacity(n);
     for &i in ids {
         let v = c[[i, i]];
@@ -61,7 +67,7 @@ pub(super) fn weak(
             };
             let x = D::from(v).quotient(lo).quotient(hi);
             let xf = x.total();
-            if !xf.is_finite() || xf.abs() > 0.005 {
+            if !xf.is_finite() || xf.abs() > entry_limit {
                 return None;
             }
             r[i * n + j] = x;
@@ -69,7 +75,7 @@ pub(super) fn weak(
         }
         row_norm = row_norm.max(row);
     }
-    if row_norm > 0.025 {
+    if row_norm > row_limit {
         return None;
     }
     if let Some(x) = data {
@@ -90,24 +96,41 @@ pub(super) fn weak(
     let mut prec = vec![D::default(); n * n];
     let mut delta = D::default();
     for start in 0..n {
+        let start_bit = 1usize << start;
         now.fill(D::default());
-        now[(1 << start) * n + start] = D::from(1.0);
+        now[start_bit * n + start] = D::from(1.0);
         for k in 1..=last {
             next.fill(D::default());
+            // A step can add at most one vertex. Skip masks that cannot
+            // reach the full set in the remaining series terms.
+            let min_visited = n.saturating_sub(last - k + 1);
+            let max_visited = k.min(n);
             for mask in 1..=all {
-                if mask & (1 << start) == 0 {
+                if mask & start_bit == 0 {
                     continue;
                 }
-                for i in 0..n {
+                let visited = mask.count_ones() as usize;
+                if visited < min_visited || visited > max_visited {
+                    continue;
+                }
+                let must_expand = visited + (last - k) < n;
+                let mut rem = mask;
+                while rem != 0 {
+                    let i = rem.trailing_zeros() as usize;
+                    rem &= rem - 1;
                     let z = now[mask * n + i];
                     if z.total() == 0.0 {
                         continue;
                     }
                     for j in 0..n {
-                        if i == j || r[i * n + j].total() == 0.0 {
+                        if i == j || (must_expand && (mask & (1 << j)) != 0) {
                             continue;
                         }
-                        next[(mask | (1 << j)) * n + j] += z.times(r[i * n + j]);
+                        let weight = r[i * n + j];
+                        if weight.total() == 0.0 {
+                            continue;
+                        }
+                        next[(mask | (1 << j)) * n + j] += z.times(weight);
                     }
                 }
             }

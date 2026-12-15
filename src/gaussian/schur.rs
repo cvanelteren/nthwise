@@ -1,19 +1,21 @@
 use crate::core_math::{CompensatedSum as D, ExactSum, binary_unit, row_center};
 use ndarray::ArrayView2;
-type Work = [[D; 8]; 8];
+
+pub(super) const MAX_DIM: usize = 10;
+type Work<const CAP: usize> = [[D; CAP]; CAP];
 
 /// Each determinant for a set S excluding the last variable cancels
 /// against the same factor in the determinant for S and the last variable.
 /// Only its conditional variance for each S remains. Reuse the Schur
 /// complement for S when adding one more conditioning variable.
-fn visit<const LOCAL: bool>(
-    c: &Work,
+fn visit<const LOCAL: bool, const CAP: usize>(
+    c: &Work<CAP>,
     start: usize,
     last: usize,
     odd: bool,
     products: &mut [D; 2],
-    residual: &Work,
-    kernel: &mut Work,
+    residual: &Work<CAP>,
+    kernel: &mut Work<CAP>,
 ) -> Option<()> {
     let v = c[last][last];
     if !(v.total() >= 0.1 && v.total() <= 4.0) {
@@ -39,8 +41,8 @@ fn visit<const LOCAL: bool>(
         if !(p.total() >= 0.1) {
             return None;
         }
-        let mut next = Work::default();
-        let mut coeff = Work::default();
+        let mut next = [[D::default(); CAP]; CAP];
+        let mut coeff = [[D::default(); CAP]; CAP];
         for j in i + 1..=last {
             let beta = c[j][i].quotient(p);
             if LOCAL {
@@ -53,21 +55,21 @@ fn visit<const LOCAL: bool>(
                 next[j][k] = c[j][k].subtract(beta.times(c[k][i]));
             }
         }
-        visit::<LOCAL>(&next, i + 1, last, !odd, products, &coeff, kernel)?;
+        visit::<LOCAL, CAP>(&next, i + 1, last, !odd, products, &coeff, kernel)?;
     }
     Some(())
 }
 
-fn assemble<const LOCAL: bool>(
+fn assemble<const LOCAL: bool, const CAP: usize>(
     cov: &ArrayView2<f64>,
     ids: &[usize],
-) -> Option<(f64, Work, [f64; 8])> {
+) -> Option<(f64, Work<CAP>, [f64; CAP])> {
     let n = ids.len();
-    if !(4..=8).contains(&n) {
+    if !(4..=CAP).contains(&n) {
         return None;
     }
-    let mut c = Work::default();
-    let mut u = [0.; 8];
+    let mut c = [[D::default(); CAP]; CAP];
+    let mut u = [0.; CAP];
     for (i, &a) in ids.iter().enumerate() {
         let var = cov[[a, a]];
         if !(var.is_finite() && var > 0.) {
@@ -85,14 +87,14 @@ fn assemble<const LOCAL: bool>(
         }
     }
     let mut products = [D::from(1.0); 2];
-    let mut residual = Work::default();
-    let mut kernel = Work::default();
+    let mut residual = [[D::default(); CAP]; CAP];
+    let mut kernel = [[D::default(); CAP]; CAP];
     if LOCAL {
         for i in 0..n {
             residual[i][i] = D::from(1.0);
         }
     }
-    visit::<LOCAL>(&c, 0, n - 1, false, &mut products, &residual, &mut kernel)?;
+    visit::<LOCAL, CAP>(&c, 0, n - 1, false, &mut products, &residual, &mut kernel)?;
     let delta = products[0]
         .subtract(products[1])
         .quotient(products[1])
@@ -102,7 +104,11 @@ fn assemble<const LOCAL: bool>(
 }
 
 pub(super) fn fast(cov: &ArrayView2<f64>, ids: &[usize]) -> Option<f64> {
-    assemble::<false>(cov, ids).map(|p| p.0)
+    match ids.len() {
+        4..=8 => assemble::<false, 8>(cov, ids).map(|p| p.0),
+        9..=MAX_DIM => assemble::<false, MAX_DIM>(cov, ids).map(|p| p.0),
+        _ => None,
+    }
 }
 
 /// The matching conditional quadratic term for each subset is a rank-one
@@ -112,7 +118,19 @@ pub(super) fn local(
     ids: &[usize],
     data: &ArrayView2<f64>,
 ) -> Option<Vec<f64>> {
-    let (mean, kernel, units) = assemble::<true>(cov, ids)?;
+    match ids.len() {
+        4..=8 => local_with_capacity::<8>(cov, ids, data),
+        9..=MAX_DIM => local_with_capacity::<MAX_DIM>(cov, ids, data),
+        _ => None,
+    }
+}
+
+fn local_with_capacity<const CAP: usize>(
+    cov: &ArrayView2<f64>,
+    ids: &[usize],
+    data: &ArrayView2<f64>,
+) -> Option<Vec<f64>> {
+    let (mean, kernel, units) = assemble::<true, CAP>(cov, ids)?;
     scores(
         ids,
         data,
@@ -133,9 +151,12 @@ pub(super) fn scores(
     kernel: impl Fn(usize, usize) -> D,
 ) -> Option<Vec<f64>> {
     let n = ids.len();
+    if n > MAX_DIM {
+        return None;
+    }
     let mu: Vec<_> = ids.iter().map(|&i| row_center(data.row(i))).collect();
     let mut out = Vec::with_capacity(data.ncols());
-    let mut z = [D::default(); 8];
+    let mut z = [D::default(); MAX_DIM];
     let mut exact = ExactSum::default();
     for t in 0..data.ncols() {
         let mut sum = delta;

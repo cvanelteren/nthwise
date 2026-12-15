@@ -2572,6 +2572,14 @@ pub fn co_information(cov: &ArrayView2<f64>, idxs: Option<&[usize]>) -> f64 {
     if !is_covariance_connected(cov, &idxs_) {
         return 0.0;
     }
+    // At orders 9 and 10 the subset sum and the walk series are
+    // expensive. Try the conditional products first and fall back when
+    // their ratio is too close to one to retain the significant digits.
+    if (9..=schur::MAX_DIM).contains(&idxs_.len()) {
+        if let Some(value) = schur::fast(cov, &idxs_) {
+            return value;
+        }
+    }
     if let Some(vals) = walk::weak(cov, &idxs_, None) {
         return vals[0];
     }
@@ -2739,10 +2747,14 @@ pub fn local_co_information(
     if !model.fitted && !is_covariance_connected(&model.cov.view(), &ids) {
         return Ok(Array2::zeros((1, data.ncols())));
     }
-    if let Some(vals) = walk::weak(&model.cov.view(), &ids, Some(&model.data.view())) {
-        return Ok(Array1::from_vec(vals).insert_axis(ndarray::Axis(0)));
-    }
-    if let Some(vals) = schur::local(&model.cov.view(), &ids, &model.data.view()) {
+    let fast = if ids.len() > 8 {
+        schur::local(&model.cov.view(), &ids, &model.data.view())
+            .or_else(|| walk::weak(&model.cov.view(), &ids, Some(&model.data.view())))
+    } else {
+        walk::weak(&model.cov.view(), &ids, Some(&model.data.view()))
+            .or_else(|| schur::local(&model.cov.view(), &ids, &model.data.view()))
+    };
+    if let Some(vals) = fast {
         return Ok(Array1::from_vec(vals).insert_axis(ndarray::Axis(0)));
     }
     if is_weakly_joined(&model.cov.view(), &ids, 0.002) {

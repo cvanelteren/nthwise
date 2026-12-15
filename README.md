@@ -35,7 +35,7 @@ pip install nthwise
 
 On an AMD Ryzen 9 4900HS with 16 threads, nthwise achieved median speedups of **409.3×** over dit (9 tasks) and **26.6×** over syntropy (13 tasks). We timed each task over 20 rounds on identical inputs.
 
-[Release build benchmarks over 12 rounds](https://cvanelteren.github.io/nthwise/#release-benchmarks) — From v0.4.0 to v0.4.5, the 6 discrete PID tasks together ran **1.05× faster**. The full 21-task CPU suite took **6.7% less time** (194.0 ms → 181.0 ms).
+[PyPI benchmarks over 36 rounds](https://cvanelteren.github.io/nthwise/#release-benchmarks) — From v0.4.0 to v0.4.5, the 6 discrete PID tasks together ran **1.02× faster**. The full 21-task CPU suite took **1.4% longer** (176.1 ms → 178.7 ms).
 <!-- end generated CPU benchmarks -->
 
 [Speedup vs dit](https://cvanelteren.github.io/nthwise/?view=dit#speedups) — [Speedup vs syntropy](https://cvanelteren.github.io/nthwise/?view=syntropy#speedups) — [Run times](https://cvanelteren.github.io/nthwise/?view=runtime#speedups)

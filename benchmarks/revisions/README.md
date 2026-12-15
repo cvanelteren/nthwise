@@ -1,6 +1,6 @@
 # CPU performance across releases
 
-[The homepage](https://cvanelteren.github.io/nthwise/#release-benchmarks) compares the PyPI CPU wheel for v0.4.0 with a local CPU release build of v0.4.5. We used CPython 3.12.16 on Linux x86-64, an AMD Ryzen 9 4900HS with eight physical cores and 16 hardware threads, NumPy 2.5.5 and SciPy 1.18.1. BLAS used one thread. We ran each benchmark separately from builds and tests.
+[The homepage](https://cvanelteren.github.io/nthwise/#release-benchmarks) compares the CPU wheels published on PyPI for v0.4.0 and v0.4.5. We used CPython 3.12.16 on Linux x86-64, an AMD Ryzen 9 4900HS with eight physical cores and 16 hardware threads, NumPy 2.5.5 and SciPy 1.18.1. BLAS used one thread. We ran each benchmark separately from builds and tests.
 
 ## Discrete PID
 
@@ -8,41 +8,45 @@ The fixed four-source example has 32 joint states and 166 atoms. Both versions r
 
 | Task | v0.4.0 | v0.4.5 | Speedup |
 |---|---:|---:|---:|
-| Dependency PID, two sources | 23.8 µs | 24.9 µs | 0.957× |
-| Williams–Beer, three sources | 32.1 µs | 33.3 µs | 0.963× |
-| MMI, four sources | 166 µs | 167 µs | 0.994× |
-| Williams–Beer, four sources | 165 µs | 165 µs | 0.997× |
-| Shared exclusions, three sources | 137 µs | 140 µs | 0.979× |
-| Pointwise specificity and ambiguity, three sources | 168 µs | 172 µs | 0.978× |
+| Dependency PID, two sources | 24 µs | 25.2 µs | 0.953× |
+| Williams–Beer, three sources | 32 µs | 34.1 µs | 0.937× |
+| MMI, four sources | 166 µs | 170 µs | 0.977× |
+| Williams–Beer, four sources | 166 µs | 170 µs | 0.978× |
+| Shared exclusions, three sources | 139 µs | 141 µs | 0.988× |
+| Pointwise specificity and ambiguity, three sources | 171 µs | 174 µs | 0.98× |
 
-The [two runs](pid.json) used [logical CPU 15](pid-15.json) and [CPU 9](pid-9.json) on different physical cores. We rotated four builds through every timing position and randomized task order over 32 rounds per core. The two controls were v0.3.2 and a v0.4.5 build with the optional GPU feature enabled. The [comparison with dit](../results_dit.json) used default CPU affinity and separate rounds.
+The [two runs](pypi/pid.json) used [logical CPU 11](pypi/pid-11.json) and [CPU 15](pypi/pid-15.json) on different physical cores. We rotated four builds through every timing position and randomized task order over 32 rounds per core. The two controls were v0.3.2 and the local v0.4.5 CPU build. The [comparison with dit](../results_dit.json) used default CPU affinity and separate rounds.
 
-Including the benchmark, the system used 2.32 of 16 logical CPUs on average. No timed worker spent more than 0.159% of elapsed time waiting for the CPU. We measured CPU use from Linux `/proc/stat` and scheduling delays from `/proc/thread-self/schedstat`. Background processes and CPU boost clocks can still affect results.
+Including the benchmark, the system used 3.56 of 16 logical CPUs on average. No timed worker spent more than 0.195% of elapsed time waiting for the CPU. We measured CPU use from Linux `/proc/stat` and scheduling delays from `/proc/thread-self/schedstat`. Background processes and CPU boost clocks can still affect results.
+
+The six PID tasks together took 1.7% less time in the 16-thread suite below. On a single pinned core each of the six medians was slightly higher in v0.4.5. Four-source MMI took 2.4% longer. The small differences depend on the setup.
 
 ## Imports, MMI batches and Gaussian O-information
 
-[The release timings](releases.json) cover imports and the first call in fresh interpreters. We excluded Python startup. For two-source MMI we timed ten alternating rounds on 156 and 5,850 precomputed distributions. Each distribution contains 128 observations. The Gaussian tests used five Rayon threads and five rounds after warmup. The largest absolute difference between the local scores was 0 nats.
+[The release timings](pypi/releases.json) cover imports and the first call in fresh interpreters. We excluded Python startup. For two-source MMI we timed ten alternating rounds on 156 and 5,850 precomputed distributions. Each distribution contains 128 observations. The Gaussian tests used five Rayon threads and five rounds after warmup. The largest absolute difference between the local scores was 0 nats.
 
 ## Four builds on the same 21 tasks
 
-We summed the median time per task across 12 rounds in the [full suite](suite.json). The total counts connected information once and excludes imports, the large Gaussian cases above and the 18 extra experiments. Other work used an estimated 1.50 of the 16 logical CPUs on average. The [original implementation](https://github.com/cvanelteren/nthwise/commit/330ba0f) predates the [measure audit](../../MEASURE_AUDIT.md).
+We summed the median time per task across 36 rounds in the [full suite](pypi/suite.json). The total counts connected information once and excludes imports, the large Gaussian cases above and the 18 extra experiments. Other work used an estimated 2.52 of the 16 logical CPUs on average. The [original implementation](https://github.com/cvanelteren/nthwise/commit/330ba0f) predates the [measure audit](../../MEASURE_AUDIT.md).
 
 | Sum of median times | Original | v0.3.2 | v0.4.0 | v0.4.5 |
 |---|---:|---:|---:|---:|
-| All 21 tasks | 299.3 ms | 169.8 ms | 194.0 ms | 181.0 ms |
-| Six discrete PID tasks | 6.425 ms | 6.717 ms | 0.809 ms | 0.768 ms |
-| Nearest neighbors | 166.0 ms | 77.3 ms | 79.5 ms | 77.9 ms |
-| Gaussian partial entropy decomposition | 81.3 ms | 55.7 ms | 83.8 ms | 69.9 ms |
+| All 21 tasks | 321.8 ms | 178.2 ms | 176.1 ms | 178.7 ms |
+| Six discrete PID tasks | 6.519 ms | 6.824 ms | 0.820 ms | 0.806 ms |
+| Nearest neighbors | 172.4 ms | 79.9 ms | 80.2 ms | 79.5 ms |
+| Gaussian partial entropy decomposition | 89.6 ms | 60.2 ms | 64.2 ms | 64.3 ms |
 
-To repeat the tests, unpack each wheel into its own directory. The instructions below explain how to build the original version and obtain the benchmark inputs at revision `4ee57fe`. Set `CONTROL` to a v0.4.5 build with the optional GPU feature enabled and run the pinned test separately on each core.
+The published comparison pools 3 runs of 12 rounds each. The [local build comparison](suite.json), [pinned PID checks](pid.json) and [startup and Gaussian tests](releases.json) were recorded before publication and remain separate.
+
+To repeat the tests, unpack each wheel into its own directory. The instructions below explain how to build the original version and obtain the benchmark inputs at revision `4ee57fe`. Set `CONTROL` to the local v0.4.5 CPU build and run the pinned test separately on each core.
 
 ```sh
 export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONHASHSEED=0
-python benchmarks/revisions/compare_release.py "$V40" "$V45" releases.json --cpu 13
+python benchmarks/revisions/compare_release.py "$V40" "$V45" releases.json --cpu 3
 REVISION_LABELS=original,v0.3.2,v0.4.0,v0.4.5 RAYON_NUM_THREADS=16 \
   python benchmarks/revisions/compare.py "$BASE" "$ORIGINAL" "$V32" "$V40" "$V45" suite.json 12
-ONLY='^Discrete / PID ' REVISION_LABELS=v0.3.2,v0.4.0,local-gpu,v0.4.5 RAYON_NUM_THREADS=1 \
-  taskset -c 15 python benchmarks/revisions/compare.py "$BASE" "$V32" "$V40" "$CONTROL" "$V45" pid-15.json 32
+ONLY='^Discrete / PID ' REVISION_LABELS=v0.3.2,v0.4.0,local,v0.4.5 RAYON_NUM_THREADS=1 \
+  taskset -c 11 python benchmarks/revisions/compare.py "$BASE" "$V32" "$V40" "$CONTROL" "$V45" pid-11.json 32
 ```
 
 ## Historical comparison before v0.3.1

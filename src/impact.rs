@@ -476,15 +476,9 @@ fn refine_decay(u: &[f64], y: &[f64], max_rate: f64, c: &mut f64, e: &mut f64, x
 /// - `"infinite"` (default): integrates transient excess over $[\Delta_0, \infty)$
 /// - `"finite"`: integrates transient excess over $[\Delta_0, \Delta_{\max}]$
 /// - "discrete_infinite" and "discrete_finite": unit-step sums including the first lag
-pub fn fit_decay_curve(
-    lags: &[f64],
-    values: &[f64],
-    model: &str,
-    horizon: &str,
-) -> Result<DecayFit, String> {
-    let n = lags.len();
-    if n == 0 || n != values.len() {
-        return Err("lags and values must be non-empty and have the same length.".into());
+fn validate_decay_spec(lags: &[f64], model: &str, horizon: &str) -> Result<(), String> {
+    if lags.is_empty() {
+        return Err("lags must be non-empty.".into());
     }
     if !matches!(model, "double_exp" | "single_exp" | "numerical" | "trapz") {
         return Err(
@@ -497,10 +491,7 @@ pub fn fit_decay_curve(
     ) {
         return Err("Use 'infinite', 'finite', 'discrete_infinite' or 'discrete_finite'.".into());
     }
-    if lags.iter().any(|&t| !t.is_finite() || t < 0.0)
-        || lags.windows(2).any(|w| w[0] >= w[1])
-        || values.iter().any(|v| !v.is_finite())
-    {
+    if lags.iter().any(|&t| !t.is_finite() || t < 0.0) || lags.windows(2).any(|w| w[0] >= w[1]) {
         return Err(
             "Fit requires finite values and strictly increasing nonnegative finite lags.".into(),
         );
@@ -516,6 +507,27 @@ pub fn fit_decay_curve(
     {
         return Err("Numerical discrete sums need a finite horizon and consecutive lags.".into());
     }
+    Ok(())
+}
+
+pub fn fit_decay_curve(
+    lags: &[f64],
+    values: &[f64],
+    model: &str,
+    horizon: &str,
+) -> Result<DecayFit, String> {
+    let n = lags.len();
+    if n == 0 || n != values.len() {
+        return Err("lags and values must be non-empty and have the same length.".into());
+    }
+    validate_decay_spec(lags, model, horizon)?;
+    if values.iter().any(|v| !v.is_finite()) {
+        return Err(
+            "Fit requires finite values and strictly increasing nonnegative finite lags.".into(),
+        );
+    }
+    let discrete = horizon.starts_with("discrete_");
+    let numerical = matches!(model, "numerical" | "trapz");
 
     // Clamp tiny negative estimation noise to 0 for physical MI curves.
     let y: Vec<f64> = values.iter().map(|&v| v.max(0.0)).collect();
@@ -1051,7 +1063,18 @@ fn match_transients(curves: &ArrayView2<f64>, fits: &mut [DecayFit]) {
             if matched[j] {
                 continue;
             }
-            let eps = 128.0 * f64::EPSILON * peak[i].max(peak[j]);
+            // Never merge a constant curve (span == 0) with a non-constant decaying curve,
+            // and bound the shift tolerance relative to the smaller transient amplitude so
+            // a large constant/high-floor curve cannot transitively swallow smaller decays.
+            if (span[i] == 0.0) != (span[j] == 0.0) {
+                continue;
+            }
+            let min_span = span[i].min(span[j]);
+            let eps = if min_span == 0.0 {
+                0.0
+            } else {
+                (128.0 * f64::EPSILON * peak[i].max(peak[j])).min(1e-3 * min_span)
+            };
             let delta = peak[j] - peak[i];
             let offset = if delta.abs() <= eps { 0.0 } else { delta };
             if !curves
@@ -1121,6 +1144,7 @@ pub fn fit_information_decay_matrix(
     if n_lags != lags.len() {
         return Err("mi_curves.shape[1] must equal len(lags).".into());
     }
+    validate_decay_spec(lags, model, horizon)?;
     let mut fits = (0..n_targets)
         .into_par_iter()
         .map(|i| fit_decay_curve(lags, &mi_curves.row(i).to_vec(), model, horizon))
@@ -1242,15 +1266,11 @@ pub fn mutual_information_decay_from_conditional(
     let (n_lags, n_nodes, n_states) = conditionals[active].dim();
     let mut px = Array3::<f64>::zeros((n_lags, n_nodes, n_states));
     let mut totals = Vec::with_capacity(conditionals.len());
-    for (cond, &ps) in conditionals.iter().zip(snapshot_probs) {
-        if ps == 0.0 {
-            totals.push(Array2::zeros((0, 0)));
-            continue;
-        }
-        totals.push(tensor_totals(cond)?);
+    for cond in conditionals {
         if cond.dim() != (n_lags, n_nodes, n_states) {
             return Err("All conditional tensors must share shape (n_lags, n_nodes, n_states).".into());
         }
+        totals.push(tensor_totals(cond)?);
     }
 
     let mut mi = Array2::<f64>::zeros((n_lags, n_nodes));
@@ -1287,21 +1307,31 @@ pub fn pt_bayescount(probs: &[f64], nt: usize) -> f64 {
         .collect();
     let mut r_naive = pr_nz.len() as f64;
     if r_naive < dim {
-        let mut r_expected = r_naive - pr_nz.iter().map(|&p| (1.0 - p).powf(nt_f)).sum::<f64>();
+        let prob_occ = |p: f64| -> f64 {
+            if p >= 1.0 {
+                1.0
+            } else if p <= 0.0 {
+                0.0
+            } else {
+                -(nt_f * (-p).ln_1p()).exp_m1()
+            }
+        };
+        let mut r_expected: f64 = pr_nz.iter().map(|&p| prob_occ(p)).sum();
         let mut delta_r_prev = dim;
         let mut delta_r = (r_naive - r_expected).abs();
         let mut xtr = 0.0;
+        let p_unocc = -(-(r_naive / nt_f).ln_1p() / nt_f).exp_m1();
+        let occ_unocc = r_naive / (nt_f + r_naive);
         while delta_r < delta_r_prev && (r_naive + xtr) < dim {
             xtr += 1.0;
-            let gamma = xtr * (1.0 - (nt_f / (nt_f + r_naive)).powf(1.0 / nt_f));
+            let gamma = xtr * p_unocc;
             let scale = (1.0 - gamma) / (nt_f + r_naive);
             let mut sum_occ = 0.0;
             for &p in &pr_nz {
                 let p_bayes = scale * (p * nt_f + 1.0);
-                sum_occ += 1.0 - (1.0 - p_bayes).powf(nt_f);
+                sum_occ += prob_occ(p_bayes);
             }
-            let p_unocc = gamma / xtr;
-            r_expected = sum_occ + xtr * (1.0 - (1.0 - p_unocc).powf(nt_f));
+            r_expected = sum_occ + xtr * occ_unocc;
             delta_r_prev = delta_r;
             delta_r = (r_naive - r_expected).abs();
         }
@@ -1943,6 +1973,9 @@ pub fn mixed_information_decay(
     }
 
     let source_mode = is_source_mode(mode);
+    if continuous_vars.iter().any(|v| !v.is_finite()) {
+        return Err("Continuous observations must be finite.".into());
+    }
     let n_targets = targets.len();
     let n_lags = lags.len();
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import copy
+import math
 from typing import Any, Callable
 import networkx as nx
 import numpy as np
@@ -47,8 +48,14 @@ def mobius_inversion(
         for child in nodes[atom]["descendants"]:
             for term in partial[child]:
                 value = hi - term
-                step = value - hi
-                lo = lo + ((hi - (value - step)) - (term + step))
+                if isinstance(value, np.ndarray):
+                    with np.errstate(invalid="ignore"):
+                        step = value - hi
+                        err = (hi - (value - step)) - (term + step)
+                        lo = lo + np.where(np.isfinite(value), err, 0.0)
+                elif math.isfinite(value):
+                    step = value - hi
+                    lo = lo + ((hi - (value - step)) - (term + step))
                 hi = value
         partial[atom] = hi, lo
         nodes[atom]["pi"] = hi + lo

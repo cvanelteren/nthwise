@@ -11,8 +11,17 @@ from ..utils.utils import _integer_lags
 from ._codec import _as_symbol, encode_2d_array
 
 
+def _as_discrete_sequence(X: Iterable[Any]) -> list[Any]:
+    if isinstance(X, np.ndarray):
+        if X.ndim != 1:
+            raise ValueError("Expected a one-dimensional discrete sequence.")
+        if X.dtype.kind in "fc":
+            raise ValueError("The sequence must contain discrete symbols.")
+    return list(X)
+
+
 def _encode_sequence(X: Iterable[Any]):
-    seq = list(X)
+    seq = _as_discrete_sequence(X)
     enc: dict[Any, int] = {}
     dec: list[Any] = []
     ids: list[int] = []
@@ -28,7 +37,7 @@ def _encode_sequence(X: Iterable[Any]):
 
 
 def _encode_pair_sequences(X: Iterable[Any], Y: Iterable[Any]):
-    sx, sy = list(X), list(Y)
+    sx, sy = _as_discrete_sequence(X), _as_discrete_sequence(Y)
     enc: dict[Any, int] = {}
     dec: list[Any] = []
 

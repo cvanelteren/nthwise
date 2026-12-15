@@ -38,13 +38,13 @@ def time_change(before, after):
     return f"{abs(pct):.1f}% {'longer' if pct > 0 else 'less time'}"
 
 
-def release_summary(suite, version):
+def release_summary(suite, version, *, published=True):
     previous, current = suite["labels"][-2:]
     if current != f"v{version}":
-        raise ValueError("The PyPI and library benchmarks cover different releases.")
+        raise ValueError("The release and library benchmarks cover different releases.")
 
     # Match RevisionBenchmark.astro. Sum per-task medians for the last two
-    # published wheels. The extra experiments are separate from the CPU suite.
+    # wheels. The extra experiments are separate from the CPU suite.
     tasks = {
         name: [median(row[i] for row in rounds) for i in (-2, -1)]
         for name, rounds in suite["samples"].items()
@@ -59,8 +59,9 @@ def release_summary(suite, version):
         if speedup >= 1.01
         else f"took **{time_change(pid_before, pid_after)}**"
     )
+    source = "PyPI" if published else "Release build"
     return (
-        f"[PyPI benchmarks over {suite['rounds']} rounds]"
+        f"[{source} benchmarks over {suite['rounds']} rounds]"
         "(https://cvanelteren.github.io/nthwise/#release-benchmarks) — "
         f"From {previous} to {current}, the {len(pid)} discrete PID tasks together {pid_change}. "
         f"The full {len(tasks)}-task CPU suite took **{time_change(before, after)}** "
@@ -74,6 +75,10 @@ def section():
     dit = json.loads(source)
     syntropy = json.loads((DATA / "results.json").read_text())
     suite = json.loads((DATA / "revisions/pypi/suite.json").read_text())
+    published = suite["labels"][-1] == f"v{dit['nthwise']}"
+    if not published:
+        # The new wheel cannot be timed on PyPI until after the tag goes live.
+        suite = json.loads((DATA / "revisions/suite.json").read_text())
     for key in ("nthwise", "cpu", "python", "rayon_threads", "rounds"):
         if dit[key] != syntropy[key]:
             raise ValueError(
@@ -94,7 +99,8 @@ def section():
         f"speedups of {summary(dit)} and {summary(syntropy)}. "
         f"We timed each task over {dit['rounds']} rounds on identical inputs."
     )
-    return "\n\n".join((chart, comparison, release_summary(suite, dit["nthwise"])))
+    releases = release_summary(suite, dit["nthwise"], published=published)
+    return "\n\n".join((chart, comparison, releases))
 
 
 def gpu_section():

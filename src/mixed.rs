@@ -153,6 +153,9 @@ fn continuous_entropy(
     k: usize,
 ) -> Result<(Array2<f64>, f64), String> {
     let n = c_vars.ncols();
+    if c_vars.iter().any(|v| !v.is_finite()) {
+        return Err("Continuous observations must be finite.".into());
+    }
     if c_vars.nrows() == 0 {
         return Ok((Array2::zeros((1, n)), 0.0));
     }
@@ -249,6 +252,9 @@ pub fn subset_entropy(
     if n_samples == 0 || discrete_vars.ncols() != continuous_vars.ncols() {
         return Err("The discrete and continuous variables must have the same number of samples.".into());
     }
+    if continuous_vars.iter().any(|v| !v.is_finite()) {
+        return Err("Continuous observations must be finite.".into());
+    }
 
     if idxs.iter().any(|&i| i >= n_d + continuous_vars.nrows()) {
         return Err("Mixed variable index out of range".into());
@@ -312,6 +318,9 @@ pub fn shannon_entropy(
         return Err(
             "The discrete and continuous variables must have the same number of samples.".into(),
         );
+    }
+    if continuous_vars.iter().any(|v| !v.is_finite()) {
+        return Err("Continuous observations must be finite.".into());
     }
     validate_estimator(continuous_estimator)?;
 
@@ -531,6 +540,9 @@ fn paired_local_entropies_subset(
         || idxs.iter().any(|&i| i >= n_d + c_post.nrows())
     {
         return Err("Supply matching sets of variables and nonempty paired samples".into());
+    }
+    if c_post.iter().any(|v| !v.is_finite()) || c_prior.iter().any(|v| !v.is_finite()) {
+        return Err("Continuous observations must be finite.".into());
     }
 
     check_continuous_axes(idxs, n_d)?;

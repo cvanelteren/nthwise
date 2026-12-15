@@ -296,7 +296,9 @@ def kullback_leibler_divergence(
         mean = _real_array(value, name)
         if mean.ndim == 0:
             return np.full(k, mean.item(), dtype=np.float64)
-        return np.ascontiguousarray(mean, dtype=np.float64).ravel()
+        if mean.ndim != 1:
+            raise ValueError(f"{name} must be a scalar or 1D vector.")
+        return np.ascontiguousarray(mean, dtype=np.float64)
 
     mp = mean_vector(mu_posterior, "mu_posterior")
     mq = mean_vector(mu_prior, "mu_prior")

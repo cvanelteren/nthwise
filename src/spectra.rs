@@ -95,8 +95,12 @@ impl<'a> Spectrum<'a> {
                     for (prev, v) in agg[j].iter_mut().zip(values) {
                         match self.definition {
                             Definition::Mean => *prev += v,
-                            Definition::Min if v.difference(*prev) > 0.0 => *prev = v,
-                            Definition::Max if v.difference(*prev) < 0.0 => *prev = v,
+                            Definition::Min if v.total().is_nan() || v.difference(*prev) > 0.0 => {
+                                *prev = v
+                            }
+                            Definition::Max if v.total().is_nan() || v.difference(*prev) < 0.0 => {
+                                *prev = v
+                            }
                             _ => {}
                         }
                     }
@@ -146,20 +150,48 @@ impl<'a> Spectrum<'a> {
         if self.budget.is_none() {
             check_subset_size(n, None)?;
         }
+        if L == 2 && self.definition == Definition::Mean {
+            let mut contrast = |s: &[usize]| -> Result<[Scores; 1], String> {
+                let parts = score(s)?;
+                Ok([parts[0]
+                    .iter()
+                    .zip(&parts[1])
+                    .map(|(&a, &b)| a.subtract(b))
+                    .collect()])
+            };
+            let mut prev = contrast(self.ids)?;
+            let mut rows = Array2::zeros((n, self.samples));
+            let mut avg = Vec::with_capacity(n);
+            for order in 1..=n {
+                let next =
+                    self.complements(order, self.seed.wrapping_add(order as u64), &mut contrast)?;
+                let mut row = rows.row_mut(order - 1);
+                for (i, v) in row.iter_mut().enumerate() {
+                    *v = prev[0][i].difference(next[0][i]);
+                }
+                avg.push(compensated_sum(row.iter().copied()) / self.samples as f64);
+                prev = next;
+            }
+            return Ok((rows, avg));
+        }
         let mut prev = score(self.ids)?;
         let mut rows = Array2::zeros((n, self.samples));
         let mut avg = Vec::with_capacity(n);
+        let mut acc = crate::core_math::ExactSum::default();
         for order in 1..=n {
             let next = self.complements(order, self.seed.wrapping_add(order as u64), &mut score)?;
             let mut row = rows.row_mut(order - 1);
             for (i, v) in row.iter_mut().enumerate() {
-                let mut value = prev[0][i];
-                value += -next[0][i];
                 if L == 2 {
-                    value += -prev[1][i];
-                    value += next[1][i];
+                    acc.clear();
+                    acc.add(prev[0][i]);
+                    acc.add(-next[0][i]);
+                    acc.add(-prev[1][i]);
+                    acc.add(next[1][i]);
+                    *v = acc.to_compensated().total();
+                } else {
+                    *v = prev[0][i].difference(next[0][i]);
                 }
-                *v = value.total();
             }
             avg.push(compensated_sum(row.iter().copied()) / self.samples as f64);
             prev = next;
@@ -219,5 +251,41 @@ impl<'a> Spectrum<'a> {
             let marginal = if s.is_empty() { self.zero() } else { h(s)? };
             Ok([marginal, h(&[s, target].concat())?])
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn min_and_max_propagate_nan_regardless_of_subset_order() {
+        for def in ["min", "max"] {
+            let spec = Spectrum::new(&[0, 1], 1, None, def, 0).unwrap();
+            let (_, avg1) = spec
+                .alpha(1, |s| {
+                    let v = match s {
+                        [0, 1] => 2.0,
+                        [0] => 1.0,
+                        [1] => f64::NAN,
+                        _ => 0.0,
+                    };
+                    Ok(vec![CompensatedSum::from(v)])
+                })
+                .unwrap();
+            let (_, avg2) = spec
+                .alpha(1, |s| {
+                    let v = match s {
+                        [0, 1] => 2.0,
+                        [0] => f64::NAN,
+                        [1] => 1.0,
+                        _ => 0.0,
+                    };
+                    Ok(vec![CompensatedSum::from(v)])
+                })
+                .unwrap();
+            assert!(avg1.is_nan(), "{def} dropped NaN on second subset");
+            assert!(avg2.is_nan(), "{def} dropped NaN on first subset");
+        }
     }
 }

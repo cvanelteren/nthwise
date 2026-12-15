@@ -379,6 +379,9 @@ pub fn kullback_leibler_divergence(
     if k == 0 || k >= n || k > m || p.is_nan() || p < 1.0 {
         return Err("Require 1 <= k < n_posterior, k <= n_prior and p >= 1".into());
     }
+    if posterior_data.iter().any(|v| !v.is_finite()) || prior_data.iter().any(|v| !v.is_finite()) {
+        return Err("KNN divergence requires finite data.".into());
+    }
 
     let tree_p = KdTree::from_cols(posterior_data);
     let tree_q = KdTree::from_cols(prior_data);
@@ -604,6 +607,9 @@ pub fn description_complexity(
     idxs: Option<&[usize]>,
 ) -> (Array2<f64>, f64) {
     let idxs_ = resolve_idxs(idxs, data.nrows());
+    if idxs_.is_empty() {
+        return (Array2::zeros((1, data.ncols())), 0.0);
+    }
     let m = idxs_.len() as f64;
     let (ptw, avg) = dual_total_correlation(data, k, Some(&idxs_));
     (ptw / m, avg / m)
@@ -947,6 +953,9 @@ fn wkv_local_entropies_subset(
     if k == 0 || k >= n || k > m || p.is_nan() || p < 1.0 {
         return Err("Require 1 <= k < n_posterior, k <= n_prior and p >= 1".into());
     }
+    if post_sub.iter().any(|v| !v.is_finite()) || prior_sub.iter().any(|v| !v.is_finite()) {
+        return Err("KNN divergence requires finite data.".into());
+    }
     let psi_k = digamma(k as f64);
     let ln_n1 = ((n - 1) as f64).ln();
     let ln_m = (m as f64).ln();
@@ -982,6 +991,9 @@ pub fn generalized_information_decomposition(
         return Err("Posterior and prior data must have the same number of variables.".into());
     }
     check_query(posterior_data, k, p, &[inputs])?;
+    if prior_data.iter().any(|v| !v.is_finite()) {
+        return Err("KNN divergence requires finite data.".into());
+    }
     hmin_atoms(
         inputs,
         |ids| {
@@ -1170,6 +1182,9 @@ pub fn partial_kullback_leibler_spectra(
     }
     let ids = resolve_idxs(idxs, posterior_data.nrows());
     check_query(posterior_data, k, p, &[&ids])?;
+    if prior_data.iter().any(|v| !v.is_finite()) {
+        return Err("KNN divergence requires finite data.".into());
+    }
     let spectrum = Spectrum::new(&ids, posterior_data.ncols(), num_samples, definition, seed)?;
     spectrum.divergence(|s| {
         let post = subrows(posterior_data, s);
@@ -1237,14 +1252,14 @@ pub fn sample_entropy(
     if idx >= data.nrows() || m == 0 || norm.is_nan() || norm < 1.0 {
         return f64::NAN;
     }
-    if total <= m || r.is_nan() || r < 0.0 {
-        return f64::INFINITY;
-    }
-    let n = total - m;
     let mut series = data.row(idx).to_vec();
     if series.iter().any(|v| !v.is_finite()) {
         return f64::NAN;
     }
+    if total <= m || r.is_nan() || r < 0.0 {
+        return f64::INFINITY;
+    }
+    let n = total - m;
     let r = if normalize_r && r > 0.0 {
         templates::sample_radius(&mut series, r)
     } else {
@@ -1289,16 +1304,15 @@ pub fn cross_sample_entropy(
     if idx_x >= data.nrows() || idx_y >= data.nrows() || m == 0 || norm.is_nan() || norm < 1.0 {
         return f64::NAN;
     }
-    if total <= m || r.is_nan() || r < 0.0 {
-        return f64::INFINITY;
-    }
-    let n = total - m;
-
     let mut sx = data.row(idx_x).to_vec();
     let mut sy = data.row(idx_y).to_vec();
     if sx.iter().chain(&sy).any(|v| !v.is_finite()) {
         return f64::NAN;
     }
+    if total <= m || r.is_nan() || r < 0.0 {
+        return f64::INFINITY;
+    }
+    let n = total - m;
     let ball = templates::cross_ball(&mut sx, &mut sy, r, norm);
 
     let mut ex_small = Vec::with_capacity(n * m);

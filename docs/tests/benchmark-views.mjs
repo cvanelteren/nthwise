@@ -8,10 +8,13 @@ import { chromium } from 'playwright-core';
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), 'utf8');
 const results = (file) => JSON.parse(read('../../benchmarks/' + file + '.json'));
-const releases = results('revisions/pypi/releases');
-const pid = results('revisions/pypi/pid');
-const suite = results('revisions/pypi/suite');
 const candidate = results('revisions/suite');
+const published = results('revisions/pypi/suite').labels.at(-1) === 'v' + results('results').nthwise;
+const source = published ? 'revisions/pypi/' : 'revisions/';
+const releases = results(source + 'releases');
+const pid = results(source + 'pid');
+const suite = results(source + 'suite');
+const runs = published ? suite.runs : [];
 const gpu = csvParse(read('../public/benchmarks/sample-entropy.csv'));
 
 // Sum the per-task medians directly from the raw rounds. The pooled result
@@ -39,6 +42,9 @@ async function checkTimings(page) {
       recorded.map(row => [row.rust_ms, row.python_ms]));
   }
   const section = page.locator('#release-benchmarks');
+  const summary = await section.locator('.prose-measure p').textContent();
+  assert.ok(summary.includes(published ? 'both PyPI wheels' : 'local release build'));
+  for (const ms of totals(suite, 0, suite.rounds)) assert.ok(summary.includes(ms));
   const table = section.locator('#release-times');
   assert.deepEqual(await table.locator('thead th').allTextContents(),
     ['Task', ...releases.versions.map(v => 'v' + v), 'Speedup']);
@@ -50,19 +56,19 @@ async function checkTimings(page) {
   const allTasks = await section.locator('.history tbody tr').first().locator('td').allTextContents();
   assert.deepEqual(allTasks.slice(-2), totals(suite, 0, suite.rounds));
   const lines = await section.locator('#suite-runs tbody tr').all();
-  assert.equal(lines.length, 1 + suite.runs.length);
+  assert.equal(lines.length, 1 + runs.length);
   let start = 0;
   for (const [j, line] of lines.entries()) {
     const actual = (await line.locator('td').allTextContents()).slice(0, 2);
     if (j === 0) {
       assert.deepEqual(actual, totals(candidate, 0, candidate.rounds));
     } else {
-      const { rounds } = suite.runs[j - 1];
+      const { rounds } = runs[j - 1];
       assert.deepEqual(actual, totals(suite, start, rounds));
       start += rounds;
     }
   }
-  assert.equal(start, suite.rounds);
+  assert.equal(start, published ? suite.rounds : 0);
   assert.ok(await section.locator('table').evaluateAll(tables => tables.every(table =>
     table.getBoundingClientRect().right <= document.documentElement.clientWidth &&
     [...table.querySelectorAll('td, th:not(:first-child)')].every(cell => cell.scrollWidth <= cell.clientWidth + 1)

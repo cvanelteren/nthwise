@@ -12,8 +12,31 @@ import numpy as np
 from .._typing import NDArray
 
 
+def _real_array(val: object, name: str = "Input") -> np.ndarray:
+    """Validate before casting, including NumPy scalars boxed in object arrays."""
+    arr = np.asarray(val)
+    if arr.dtype.kind == "c":
+        raise TypeError(f"{name} must be real-valued, not complex")
+    if arr.dtype == object:
+        # A zero-dimensional array can be cast to a scalar with a warning
+        # that discards its imaginary part. Inspect nested boxes first.
+        pending = [arr]
+        seen = set()
+        while pending:
+            box = pending.pop()
+            if id(box) in seen:
+                continue
+            seen.add(id(box))
+            for item in box.flat:
+                if isinstance(item, np.ndarray) and item.dtype == object:
+                    pending.append(item)
+                elif np.iscomplexobj(item):
+                    raise TypeError(f"{name} must be real-valued, not complex")
+    return arr
+
+
 def _f64_2d(data: NDArray[np.floating]) -> NDArray[np.float64]:
-    return np.ascontiguousarray(np.atleast_2d(data), dtype=np.float64)
+    return np.ascontiguousarray(np.atleast_2d(_real_array(data)), dtype=np.float64)
 
 
 def _integer_labels(data) -> NDArray[np.int64]:
@@ -24,6 +47,10 @@ def _integer_labels(data) -> NDArray[np.int64]:
         # when every original integer fits in int64.
         a = np.asarray(data, dtype=object)
     error = "Discrete rows must contain finite integer labels in the int64 range"
+    if a.dtype.kind == "c":
+        raise TypeError("Discrete rows must be real-valued, not complex")
+    if a.dtype.kind not in "biufO":
+        raise ValueError(error)
     if a.size:
         if a.dtype.kind == "O":
             for value in a.flat:
@@ -55,8 +82,10 @@ def _integer_lags(lags: Iterable[int]) -> list[int]:
     """Keep integer time steps distinct from continuous fit coordinates."""
     result = []
     for lag in lags:
-        if not isinstance(lag, (int, float, np.integer, np.floating)) or not (
-            0 <= lag < 2**63 and lag == int(lag)
+        if (
+            isinstance(lag, (bool, np.bool_))
+            or not isinstance(lag, (int, float, np.integer, np.floating))
+            or not (0 <= lag < 2**63 and lag == int(lag))
         ):
             raise ValueError("Time series and Markov lags must be nonnegative integers.")
         result.append(int(lag))

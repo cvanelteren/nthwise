@@ -3,7 +3,15 @@ use crate::pybindings::err_to_py;
 use numpy::{PyArray1, PyReadonlyArray1, PyReadonlyArray2, ToPyArray};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+use std::borrow::Cow;
 use std::collections::HashMap;
+
+fn slice_1d<'a, T: Copy + numpy::Element>(arr: &'a PyReadonlyArray1<'_, T>) -> Cow<'a, [T]> {
+    match arr.as_slice() {
+        Ok(s) => Cow::Borrowed(s),
+        Err(_) => Cow::Owned(arr.as_array().to_vec()),
+    }
+}
 
 fn acib_to_py<'py>(py: Python<'py>, r: AcibResult) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
@@ -73,9 +81,11 @@ fn acib_embedding<'py>(
     loss_tol: f64,
     max_iter: usize,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let src = slice_1d(&source);
+    let tgt = slice_1d(&target);
     let res = epid::acib_embedding(
-        source.as_slice()?,
-        target.as_slice()?,
+        &src,
+        &tgt,
         &remainder.as_array(),
         k_max,
         k_min,
@@ -93,7 +103,8 @@ fn cap_cardinality<'py>(
     vals: PyReadonlyArray1<i64>,
     max_card: usize,
 ) -> PyResult<Bound<'py, PyArray1<i64>>> {
-    Ok(epid::cap_cardinality(vals.as_slice()?, max_card).to_pyarray(py))
+    let v = slice_1d(&vals);
+    Ok(epid::cap_cardinality(&v, max_card).to_pyarray(py))
 }
 
 #[pyfunction]

@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from .. import _core
 from ..utils.utils import _representational_complexity
-from ._codec import decode_state, encode_dist, encode_dist_pair
+from ._codec import _validate_distribution, decode_state, encode_dist, encode_dist_pair
 from .shannon import mutual_information  # noqa: F401 - Keep the existing re-export.
 
 Atom = tuple[tuple[int, ...], ...]
@@ -58,6 +58,9 @@ def hmin_discrete_redundancy(
     float
         Local `h_min` redundancy in bits, or `0` off support.
     """
+    _validate_distribution(joint_distribution)
+    if not atom or any(not a for a in atom):
+        raise ValueError("Expected a nonempty antichain of nonempty sources.")
     if joint_distribution.get(state, 0) == 0:
         return 0
     return min(sources[state][tuple(sorted(set(a)))] for a in atom)
@@ -74,9 +77,33 @@ def _encoded_event(state, joint_distribution):
 
 def _event_groups(atom, inputs, target, single_target_flag):
     def project(groups, ids):
-        return tuple(tuple(sorted({ids[i] for i in g})) for g in groups)
+        if not groups:
+            raise ValueError("Expected a nonempty antichain of nonempty sources.")
+        n = len(ids)
+        projected = []
+        for g in groups:
+            if not g:
+                raise ValueError("Expected nonempty sources in each redundancy atom.")
+            sel = set()
+            for i in g:
+                if isinstance(i, bool) or not isinstance(i, int):
+                    try:
+                        import numpy as _np
+
+                        if isinstance(i, _np.bool_) or not isinstance(i, _np.integer):
+                            raise ValueError("Atom indices must be non-negative integers in range.")
+                    except ImportError:
+                        raise ValueError("Atom indices must be non-negative integers in range.")
+                idx = int(i)
+                if not 0 <= idx < n:
+                    raise ValueError("Atom indices must be non-negative integers in range.")
+                sel.add(ids[idx])
+            projected.append(tuple(sorted(sel)))
+        return tuple(projected)
 
     if single_target_flag:
+        if not target:
+            raise ValueError("Expected nonempty target indices.")
         return project(atom, inputs), (tuple(sorted(set(target))),)
     return project(atom[0], inputs), project(atom[1], target)
 
@@ -100,6 +127,9 @@ def hsx_discrete_redundancy(
     float
         Local `h_sx` redundancy in bits, or `0.0` off support.
     """
+    _validate_distribution(joint_distribution)
+    if not atom or any(not s for s in atom):
+        raise ValueError("Expected a nonempty antichain of nonempty sources.")
     if joint_distribution.get(state, 0) == 0:
         return 0.0
     enc_state, states, probs = _encoded_event(state, joint_distribution)
@@ -177,6 +207,7 @@ def ipm_discrete_redundancy(
     float
         Pointwise `I_pm` redundancy in bits, zero by convention off support.
     """
+    _validate_distribution(joint_distribution)
     if joint_distribution.get(state, 0) == 0:
         return 0.0
     left, right = _event_groups(atom, inputs, target, single_target_flag)
@@ -229,6 +260,7 @@ def isx_discrete_redundancy(
     float
         Pointwise `I_sx` redundancy in bits, zero by convention off support.
     """
+    _validate_distribution(joint_distribution)
     if joint_distribution.get(state, 0) == 0:
         return 0.0
     left, right = _event_groups(atom, inputs, target, single_target_flag)

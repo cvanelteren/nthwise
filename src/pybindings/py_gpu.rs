@@ -3,6 +3,14 @@ use crate::pybindings::err_to_py;
 use numpy::PyReadonlyArray1;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
+use std::borrow::Cow;
+
+fn slice_1d<'a>(arr: &'a PyReadonlyArray1<'_, f64>) -> Cow<'a, [f64]> {
+    match arr.as_slice() {
+        Ok(s) => Cow::Borrowed(s),
+        Err(_) => Cow::Owned(arr.as_array().to_vec()),
+    }
+}
 
 #[pyfunction]
 fn devices() -> Vec<String> {
@@ -36,8 +44,9 @@ impl TemplateCounter {
         r: f64,
         normalize_r: bool,
     ) -> PyResult<f64> {
+        let d = slice_1d(&data);
         self.0
-            .sample_entropy(data.as_slice()?, r, normalize_r)
+            .sample_entropy(&d, r, normalize_r)
             .map_err(err_to_py)
     }
 
@@ -47,8 +56,10 @@ impl TemplateCounter {
         y: PyReadonlyArray1<f64>,
         r: f64,
     ) -> PyResult<f64> {
+        let xv = slice_1d(&x);
+        let yv = slice_1d(&y);
         self.0
-            .cross_sample_entropy(x.as_slice()?, y.as_slice()?, r)
+            .cross_sample_entropy(&xv, &yv, r)
             .map_err(err_to_py)
     }
 }

@@ -1,12 +1,23 @@
 ---
 import { median, sum } from 'd3';
-import pair from '../../../benchmarks/revisions/pypi/releases.json';
-import pid from '../../../benchmarks/revisions/pypi/pid.json';
-import suite from '../../../benchmarks/revisions/pypi/suite.json';
+import releasedPair from '../../../benchmarks/revisions/pypi/releases.json';
+import releasedPid from '../../../benchmarks/revisions/pypi/pid.json';
+import releasedSuite from '../../../benchmarks/revisions/pypi/suite.json';
+import localPair from '../../../benchmarks/revisions/releases.json';
+import localPid from '../../../benchmarks/revisions/pid.json';
 import candidate from '../../../benchmarks/revisions/suite.json';
+import comparison from '../../../benchmarks/results_dit.json';
 
+// The tag contains a local release build. Prefer the public wheels as soon
+// as we have measured them, without mixing runs from different versions.
+const published = releasedPair.versions.at(-1) === comparison.nthwise;
+const pair = published ? releasedPair : localPair;
+const pid = published ? releasedPid : localPid;
+const suite = published ? releasedSuite : candidate;
 const [before, after] = pair.versions.map(v => 'v' + v);
-if (pid.versions.join() !== pair.versions.join() || suite.labels.slice(-2).join() !== [before, after].join()) {
+if (candidate.labels.at(-1) !== 'v' + comparison.nthwise ||
+    candidate.labels.slice(-2).join() !== [before, after].join() ||
+    pid.versions.join() !== pair.versions.join() || suite.labels.slice(-2).join() !== [before, after].join()) {
   throw new Error('Release benchmarks must compare the same versions.');
 }
 const number = new Intl.NumberFormat('en-US', { maximumSignificantDigits: 3 });
@@ -52,16 +63,16 @@ const totals = [
 const perRun = (samples: Record<string, number[][]>, start: number, end: number) =>
   [2, 3].map(i => sum(main, ({ name }) => median(samples[name].slice(start, end), r => r[i])!));
 let offset = 0;
-const repeats = suite.runs.map(({ rounds }, index) => {
+const repeats = published ? releasedSuite.runs.map(({ rounds }, index) => {
   const start = offset;
   offset += rounds;
   return { title: 'PyPI run ' + (index + 1), ms: perRun(suite.samples, start, offset) };
-});
+}) : [];
 const firstTest = perRun(candidate.samples, 0, candidate.rounds);
 const total = totals[0].ms.slice(2);
 const change = (ms: number[]) => {
   const pct = 100 * (ms[1] / ms[0] - 1);
-  return Math.abs(pct) < 0.05 ? 'Same' : Math.abs(pct).toFixed(1) + '% ' + (pct > 0 ? 'longer' : 'shorter');
+  return Math.abs(pct) < 0.05 ? 'about the same time' : Math.abs(pct).toFixed(1) + '% ' + (pct > 0 ? 'longer' : 'less time');
 };
 ---
 
@@ -69,10 +80,13 @@ const change = (ms: number[]) => {
   <div class="prose-measure">
     <h3 id="release-title">How does {after} compare with {before}?</h3>
     <p>
-      nthwise now loads a family of measures when you first use it.
-      For a four-source PID, the same 15 groups of sources appear across 166 atoms.
-      Evaluating each group once made the MMI example <strong>{ratio(mmi.ms)} faster</strong>.
-      For local Gaussian O-information, one matrix factorization now serves all observations.
+      With {suite.threads} threads, the {main.length} CPU tasks took
+      <strong>{total[1].toFixed(1)} ms</strong> in {after} and
+      <strong>{total[0].toFixed(1)} ms</strong> in {before}.
+      The six discrete PID tasks together took <strong>{change(totals[1].ms.slice(2))}</strong>.
+      {published
+        ? `We timed both PyPI wheels over ${suite.rounds} rounds.`
+        : `We compared the PyPI wheel for ${before} with a local release build of ${after} over ${suite.rounds} rounds.`}
     </p>
   </div>
   <div class="comparison">
@@ -92,11 +106,9 @@ const change = (ms: number[]) => {
     </table>
   </div>
   <p class="note">
-    We timed both PyPI wheels on the same laptop. The two-source batches use precomputed
+    The two-source batches use precomputed
     binary distributions with 128 observations each. The Gaussian examples use {pair.rayon_threads}
-    Rayon threads and one BLAS thread. Across the separate {main.length}-task CPU suite,
-    {after} took <strong>{change(total)}</strong> overall, from {total[0].toFixed(1)} ms
-    in {before} to {total[1].toFixed(1)} ms.
+    Rayon threads and one BLAS thread. A ratio above 1× means {after} finished sooner.
   </p>
   <details id="pid-benchmarks">
     <summary>All six PID comparisons and CPU load</summary>
@@ -149,8 +161,8 @@ const change = (ms: number[]) => {
     <summary>How long did all {main.length} CPU tasks take?</summary>
     <p>
       With {suite.threads} threads, {after} took less time than {before} on {faster} of
-      {main.length} tasks. We combined {repeats.length} runs of {suite.runs[0].rounds} rounds
-      each, then summed the median time for each task. The original code predates the measure audit.
+      {main.length} tasks. We summed each task’s median time across {suite.rounds} rounds.
+      The original code predates the measure audit.
     </p>
     <table class="history" aria-label="Sum of median CPU times by revision">
       <thead>
@@ -167,21 +179,19 @@ const change = (ms: number[]) => {
       </tbody>
     </table>
     <p>
-      The six PID tasks together ran {ratio(totals[1].ms.slice(2))} faster.
-      Gaussian partial entropy decomposition and the nearest-neighbor tests took longer.
       This suite excludes package imports, the large local Gaussian examples above and
       the separate ePID network.
     </p>
-    <p>
+    {published && <p>
       The first comparison used a local build of {after}. We repeated the test with the
       published wheels. The table shows how much the result changed between runs.
-    </p>
+    </p>}
     <table aria-label="CPU suite times for each run" id="suite-runs">
       <thead>
         <tr><th scope="col">CPU suite</th><th scope="col">{before}</th><th scope="col">{after}</th><th scope="col">Change</th></tr>
       </thead>
       <tbody>
-        {[{ title: 'Before release', ms: firstTest }, ...repeats].map(({ title, ms }) => (
+        {[{ title: 'Local build', ms: firstTest }, ...repeats].map(({ title, ms }) => (
           <tr>
             <th scope="row">{title}</th>
             {ms.map(t => <td>{t.toFixed(1)} ms</td>)}<td>{change(ms)}</td>

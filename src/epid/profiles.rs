@@ -2,7 +2,9 @@
 //! arrays. For sparse tables only observed (remainder, source, target)
 //! triples are stored. Smoothing still covers the full target alphabet.
 
-use super::{cmi_and_mi_from_counts, compare_costs, conditional_probability};
+use super::{
+    cmi_and_mi_from_counts, compare_costs, conditional_log_probability, conditional_probability,
+};
 use crate::core_math::{CompensatedSum, INV_LN_2, kl_cell};
 use std::collections::BTreeMap;
 
@@ -11,10 +13,15 @@ use std::collections::BTreeMap;
 // the precomputed logs only when the two masses are well separated.
 #[inline]
 fn divergence(p: f64, q: f64, log_p: f64, log_q: f64) -> f64 {
-    if p == q {
+    if p == q && log_p == log_q {
         0.0
     } else if p == 0.0 {
         q
+    } else if q == 0.0 && log_q.is_finite() {
+        // q underflowed to 0.0 in binary64 even though alpha > 0 keeps log_q finite.
+        // Use p * (log(p/q) + q/p - 1) = p * (d + exp(-d) - 1), which is always >= 0.
+        let d = log_p - log_q;
+        p * (d + (-d).exp_m1())
     } else if (p - q).abs() <= 0.5 * q {
         kl_cell(p, q).1
     } else {
@@ -26,8 +33,12 @@ fn js_cell(p: f64, q: f64, u: f64, v: f64) -> f64 {
     if p == q {
         return 0.0;
     }
-    let m = u * p + v * q;
-    u * kl_cell(p, m).1 + v * kl_cell(q, m).1
+    // Rescale by max(p, q) so u * p + v * q cannot underflow to 0.0 on subnormals.
+    let scale = p.max(q);
+    let ps = p / scale;
+    let qs = q / scale;
+    let m = u * ps + v * qs;
+    scale * (u * kl_cell(ps, m).1 + v * kl_cell(qs, m).1)
 }
 
 pub(super) fn kl_bits(p: &[f64], q: &[f64], log_p: &[f64], log_q: &[f64]) -> f64 {
@@ -125,12 +136,13 @@ impl Dense {
             .map(|row| row.iter().sum())
             .collect();
         let mut probabilities = Vec::with_capacity(counts.len());
+        let mut logs = Vec::with_capacity(counts.len());
         for (row, &total) in counts.chunks_exact(ny).zip(&source_counts) {
             for &value in row {
                 probabilities.push(conditional_probability(value, total, ny, alpha));
+                logs.push(conditional_log_probability(value, total, ny, alpha));
             }
         }
-        let logs = probabilities.iter().map(|p| p.ln()).collect();
         let weighted = probabilities
             .iter()
             .enumerate()
@@ -296,23 +308,27 @@ impl Sparse {
 
     // Visit the union of observed targets, then the common background
     // cell with its multiplicity. A missing source row is uniform.
-    fn target_sum(&self, a: &Row, b: &Row, term: impl Fn(f64, f64) -> f64) -> f64 {
-        let p = |x, n| conditional_probability(x, n, self.ny, self.alpha);
+    fn target_sum(
+        &self,
+        a: &Row,
+        b: &Row,
+        term: impl Fn(u64, u64, u64, u64) -> f64,
+    ) -> f64 {
         let mut value = 0.0;
         let mut left = self.ny;
         for (&y, &x) in &a.bins {
             let count = b.bins.get(&y).copied().unwrap_or(0);
-            value += term(p(x, a.total), p(count, b.total));
+            value += term(x, a.total, count, b.total);
             left -= 1;
         }
         for (&y, &x) in &b.bins {
             if !a.bins.contains_key(&y) {
-                value += term(p(0, a.total), p(x, b.total));
+                value += term(0, a.total, x, b.total);
                 left -= 1;
             }
         }
         if left > 0 {
-            value += left as f64 * term(p(0, a.total), p(0, b.total));
+            value += left as f64 * term(0, a.total, 0, b.total);
         }
         value
     }
@@ -384,7 +400,13 @@ impl Profiles for Sparse {
         let absent = Row::default();
         for (&s, row) in &self.rows[z] {
             let other = prototypes.rows[c].get(&s).unwrap_or(&absent);
-            let d = self.target_sum(row, other, |p, q| divergence(p, q, p.ln(), q.ln()));
+            let d = self.target_sum(row, other, |ca, na, cb, nb| {
+                let p = conditional_probability(ca, na, self.ny, self.alpha);
+                let q = conditional_probability(cb, nb, self.ny, self.alpha);
+                let lp = conditional_log_probability(ca, na, self.ny, self.alpha);
+                let lq = conditional_log_probability(cb, nb, self.ny, self.alpha);
+                divergence(p, q, lp, lq)
+            });
             cost += row.total as f64 / self.total(z) as f64 * (d * INV_LN_2);
             if cost >= best {
                 break;
@@ -400,7 +422,11 @@ impl Profiles for Sparse {
             if u == 0.0 || v == 0.0 {
                 return 0.0;
             }
-            let d = self.target_sum(p, q, |x, y| js_cell(x, y, u, v));
+            let d = self.target_sum(p, q, |ca, na, cb, nb| {
+                let x = conditional_probability(ca, na, self.ny, self.alpha);
+                let y = conditional_probability(cb, nb, self.ny, self.alpha);
+                js_cell(x, y, u, v)
+            });
             w * (d * INV_LN_2)
         };
         let mut cost = 0.0;

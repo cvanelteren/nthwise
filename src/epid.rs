@@ -180,6 +180,21 @@ fn conditional_probability(count: u64, total: u64, n_y: usize, alpha: f64) -> f6
     }
 }
 
+/// Exact log conditional probability without subnormal underflow to zero
+/// when `alpha > 0` is tiny (e.g., `5e-324`).
+fn conditional_log_probability(count: u64, total: u64, n_y: usize, alpha: f64) -> f64 {
+    if total == 0 {
+        -(n_y as f64).ln()
+    } else {
+        let num = count as f64 + alpha;
+        if num == 0.0 {
+            f64::NEG_INFINITY
+        } else {
+            num.ln() - (total as f64 + alpha * n_y as f64).ln()
+        }
+    }
+}
+
 /// Compute plug-in conditional mutual information $I(X; Y \mid C)$ and mutual information
 /// $I(C; Y)$ (both in bits) directly from a cluster count tensor of shape `(n_clusters, n_s, n_y)`.
 fn cmi_and_mi_from_counts(counts: &[u64], n_s: usize, n_y: usize, n_total: f64) -> (f64, f64) {
@@ -506,14 +521,14 @@ impl Clustering {
 /// Build an exact empirical `DiscreteDist` (in bits) over `(source, embedding, target)`.
 fn empirical_3var_dist(s: &[i64], e: &[i64], y: &[i64]) -> DiscreteDist {
     let n = s.len();
-    let inv_n = 1.0 / (n as f64);
+    let n_f = n as f64;
     let mut counts: FxHashMap<[i64; 3], u64> = FxHashMap::default();
     for t in 0..n {
         *counts.entry([s[t], e[t], y[t]]).or_insert(0) += 1;
     }
     let mut pairs: Vec<(Vec<i64>, f64)> = counts
         .into_iter()
-        .map(|(k, c)| (k.to_vec(), (c as f64) * inv_n))
+        .map(|(k, c)| (k.to_vec(), (c as f64) / n_f))
         .collect();
     pairs.sort_by(|a, b| a.0.cmp(&b.0));
     DiscreteDist::from_pairs(pairs)
@@ -532,9 +547,10 @@ fn two_source_pid_bits(
     match redundancy {
         "mmi" | "immi" => {
             let red = i_sy.min(i_ey);
+            let strong = i_sy.max(i_ey);
             let unq_s = (i_sy - red).max(0.0);
             let unq_e = (i_ey - red).max(0.0);
-            let syn = i_sey - i_sy - i_ey + red;
+            let syn = (i_sey - strong).max(0.0);
             Ok((red, unq_s, unq_e, syn, i_sey))
         }
         "irr" | "rescaled" => {
@@ -544,8 +560,11 @@ fn two_source_pid_bits(
             let (_, h_s) = discrete::shannon_entropy(&ms);
             let (_, h_e) = discrete::shannon_entropy(&me);
             let (_, i_se) = discrete::mutual_information(&[0], &[1], dist);
-            let i_min_bound = (i_sy + i_ey - i_sey).max(0.0);
-            let i_max_bound = i_sy.min(i_ey);
+            let weak = i_sy.min(i_ey);
+            let strong = i_sy.max(i_ey);
+            let cmi_weak = (i_sey - strong).max(0.0);
+            let i_min_bound = (weak - cmi_weak).max(0.0);
+            let i_max_bound = weak;
             let denom = h_s.min(h_e);
             let is_norm = if denom > 1e-15 {
                 (i_se / denom).clamp(0.0, 1.0)
@@ -555,7 +574,7 @@ fn two_source_pid_bits(
             let red = i_min_bound + is_norm * (i_max_bound - i_min_bound);
             let unq_s = (i_sy - red).max(0.0);
             let unq_e = (i_ey - red).max(0.0);
-            let syn = i_sey - i_sy - i_ey + red;
+            let syn = (cmi_weak - (weak - red)).max(0.0);
             Ok((red, unq_s, unq_e, syn, i_sey))
         }
         "imin" | "wb" | "williams_beer" | "ipm" | "isx" => {
@@ -752,7 +771,6 @@ pub fn epid_pair(
     let (red, unq_s, unq_e, syn, total_mi) = two_source_pid_bits(&dist, redundancy)?;
 
     let h_y = entropy_1d_bits(&y_pid);
-    let inv_hy = if h_y > 1e-15 { 1.0 / h_y } else { 0.0 };
     let h_y_raw = if y_pid == target_vec {
         h_y
     } else {
@@ -773,10 +791,10 @@ pub fn epid_pair(
         synergistic: syn,
         total_mi,
         target_entropy: h_y,
-        share_redundant: red * inv_hy,
-        share_unique_source: unq_s * inv_hy,
-        share_unique_remainder: unq_e * inv_hy,
-        share_synergistic: syn * inv_hy,
+        share_redundant: if h_y > 1e-15 { red / h_y } else { 0.0 },
+        share_unique_source: if h_y > 1e-15 { unq_s / h_y } else { 0.0 },
+        share_unique_remainder: if h_y > 1e-15 { unq_e / h_y } else { 0.0 },
+        share_synergistic: if h_y > 1e-15 { syn / h_y } else { 0.0 },
         cmi: acib.cmi_full,
         ncmi,
         cmi_embedded: acib.cmi_embedded,

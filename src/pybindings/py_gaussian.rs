@@ -18,16 +18,24 @@ fn estimate_covariance<'py>(
 fn covariance_to_correlation<'py>(
     py: Python<'py>,
     cov: PyReadonlyArray2<f64>,
-) -> Bound<'py, PyArray2<f64>> {
-    gaussian::covariance_to_correlation(&cov.as_array()).to_pyarray(py)
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let a = cov.as_array();
+    if a.nrows() != a.ncols() {
+        return Err(err_to_py("Matrix must be square.".into()));
+    }
+    Ok(gaussian::covariance_to_correlation(&a).to_pyarray(py))
 }
 
 #[pyfunction]
 fn correlation_to_mutual_information<'py>(
     py: Python<'py>,
     cov: PyReadonlyArray2<f64>,
-) -> Bound<'py, PyArray2<f64>> {
-    gaussian::correlation_to_mutual_information(&cov.as_array()).to_pyarray(py)
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let a = cov.as_array();
+    if a.nrows() != a.ncols() {
+        return Err(err_to_py("Matrix must be square.".into()));
+    }
+    Ok(gaussian::correlation_to_mutual_information(&a).to_pyarray(py))
 }
 
 #[pyfunction]
@@ -684,6 +692,14 @@ fn check_welch(
     {
         return Err(err_to_py("Select distinct, in-range channels".into()));
     }
+    if idxs
+        .iter()
+        .any(|&r| data.as_array().row(r).iter().any(|v| !v.is_finite()))
+    {
+        return Err(err_to_py(
+            "Welch estimation requires finite observations".into(),
+        ));
+    }
     if require_full_rank && 1 + (n - m) / (m - m / 2) < idxs.len() {
         return Err(err_to_py(
             "Fewer Welch segments than channels. Reduce nperseg or use more samples".into(),
@@ -899,14 +915,24 @@ fn simulated_annealing_callback<'py>(
     convergence_threshold: f64,
     seed: u64,
 ) -> PyResult<(Vec<usize>, f64, Bound<'py, PyArray1<f64>>)> {
-    let (best_set, best_val, trace) = gaussian::simulated_annealing_with_fn(
+    let mut py_err: Option<PyErr> = None;
+    let res = gaussian::simulated_annealing_with_fn(
         &cov.as_array(),
         |_, idxs| {
-            let idx_tup = PyTuple::new(py, idxs.iter().copied()).map_err(|e| e.to_string())?;
-            let arg = PyTuple::new(py, [cov_obj.bind(py).clone(), idx_tup.into_any()])
-                .map_err(|e| e.to_string())?;
-            let res = func.bind(py).call1((arg,)).map_err(|e| e.to_string())?;
-            res.extract::<f64>().map_err(|e| e.to_string())
+            let eval = || -> PyResult<f64> {
+                let idx_tup = PyTuple::new(py, idxs.iter().copied())?;
+                let arg = PyTuple::new(py, [cov_obj.bind(py).clone(), idx_tup.into_any()])?;
+                let res = func.bind(py).call1((arg,))?;
+                res.extract::<f64>()
+            };
+            match eval() {
+                Ok(v) => Ok(v),
+                Err(e) => {
+                    let msg = e.to_string();
+                    py_err = Some(e);
+                    Err(msg)
+                }
+            }
         },
         size,
         temperature,
@@ -916,9 +942,11 @@ fn simulated_annealing_callback<'py>(
         convergence_window,
         convergence_threshold,
         seed,
-    )
-    .map_err(err_to_py)?;
-    Ok((best_set, best_val, PyArray1::from_vec(py, trace)))
+    );
+    match res {
+        Ok((best_set, best_val, trace)) => Ok((best_set, best_val, PyArray1::from_vec(py, trace))),
+        Err(msg) => Err(py_err.unwrap_or_else(|| err_to_py(msg))),
+    }
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

@@ -198,6 +198,12 @@ fn mixture_ratio(i: usize, classes: &[Array2<f64>], n: f64) -> Result<(Scores, f
         }
         for (t, ratio) in log_ratio.into_iter().enumerate() {
             let r = -ratio.total();
+            if r.is_nan() {
+                peaks[t] = f64::NAN;
+                sums[t] = CompensatedSum::from(f64::NAN);
+                small = false;
+                continue;
+            }
             if r > peaks[t] {
                 sums[t] = sums[t].times(CompensatedSum::from((peaks[t] - r).exp()));
                 peaks[t] = r;
@@ -223,7 +229,9 @@ fn mixture_ratio(i: usize, classes: &[Array2<f64>], n: f64) -> Result<(Scores, f
     let mut total = CompensatedSum::default();
     for t in 0..m {
         let u = changes[t].total() / n;
-        let delta = if peaks[t] <= 0.5 && u >= -0.5 {
+        let delta = if peaks[t].is_nan() {
+            f64::NAN
+        } else if peaks[t] <= 0.5 && u >= -0.5 {
             -u.ln_1p()
         } else {
             -peaks[t] - (sums[t].total() / n).ln()

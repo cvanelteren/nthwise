@@ -105,7 +105,10 @@ def simulated_annealing(
         step.
     """
     c_arr = _f64_2d(cov)
-    builtin = _BUILTIN_OBJECTIVES.get(function)
+    builtin = next(
+        (name for fn, name in _BUILTIN_OBJECTIVES.items() if function is fn),
+        None,
+    )
     if builtin is not None:
         best_list, best_val, trace = _core.gaussian.simulated_annealing_builtin(
             c_arr,

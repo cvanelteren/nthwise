@@ -41,7 +41,7 @@ def constrained_maximum_entropy_distributions(
         Fitted maximum-entropy distribution over the Cartesian product of the
         per-variable support alphabets.
     """
-    has_mc = marginal_constraints != [(None,)]
+    has_mc = marginal_constraints is not None and marginal_constraints != [(None,)]
     has_order = order != -1
     if has_mc == has_order:
         raise ValueError("Supply either fixed constraints or a marginal order")

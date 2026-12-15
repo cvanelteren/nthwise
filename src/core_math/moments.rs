@@ -210,6 +210,10 @@ impl Form {
         })
     }
 
+    pub(crate) fn factor(&self) -> &[Vec<BigRational>] {
+        &self.factor
+    }
+
     pub(crate) fn determinant(&self) -> BigRational {
         self.factor
             .iter()

@@ -384,6 +384,9 @@ pub fn norm_ppf(p: f64) -> f64 {
 /// 1-based average ranks matching `scipy.stats.rankdata(x, method="average")`.
 pub fn rankdata_average(x: &[f64]) -> Vec<f64> {
     let n = x.len();
+    if x.iter().any(|v| v.is_nan()) {
+        return vec![f64::NAN; n];
+    }
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| x[a].total_cmp(&x[b]));
 
@@ -451,6 +454,9 @@ impl CompensatedSum {
     // Error-free renormalization after cancellation, before multiplying.
     fn parts(self) -> (f64, f64) {
         let hi = self.total();
+        if !hi.is_finite() {
+            return (hi, 0.0);
+        }
         let z = hi - self.sum;
         (hi, (self.sum - (hi - z)) + (self.err - z))
     }
@@ -459,18 +465,28 @@ impl CompensatedSum {
         let (a, da) = self.parts();
         let (b, db) = rhs.parts();
         let sum = a * b;
+        if !sum.is_finite() {
+            return Self::from(sum);
+        }
         Self {
             sum,
             err: a.mul_add(b, -sum) + (a * db + da * b),
         }
     }
 
-    pub(crate) fn quotient(mut self, rhs: Self) -> Self {
-        let sum = self.total() / rhs.total();
-        self += -rhs.times(Self::from(sum));
+    pub(crate) fn quotient(self, rhs: Self) -> Self {
+        let (hi, lo) = self.parts();
+        let (rhi, _) = rhs.parts();
+        let sum = hi / rhi;
+        if !sum.is_finite() {
+            return Self::from(sum);
+        }
+        let mut rem = Self { sum: hi, err: lo };
+        rem += -rhs.times(Self::from(sum));
+        let (rem_hi, _) = rem.parts();
         Self {
             sum,
-            err: self.total() / rhs.total(),
+            err: rem_hi / rhi,
         }
     }
 
@@ -504,15 +520,15 @@ impl CompensatedSum {
     // In particular, do not lose an O(1) score next to a large squared
     // distance on a held-out observation.
     pub(crate) fn divided(self, n: f64) -> Self {
-        let q = self.sum / n;
-        let rem = if q.is_finite() {
-            (-q).mul_add(n, self.sum)
-        } else {
-            0.0
-        };
+        let (hi, lo) = self.parts();
+        let q = hi / n;
+        if !q.is_finite() {
+            return Self::from(q);
+        }
+        let rem = (-q).mul_add(n, hi);
         Self {
             sum: q,
-            err: (rem + self.err) / n,
+            err: (rem + lo) / n,
         }
     }
 }
@@ -565,8 +581,12 @@ impl ExactSum {
             return;
         }
         if !b.is_finite() {
+            let combined = match self.terms.last().copied() {
+                Some(prev) if !prev.is_finite() => prev + b,
+                _ => b,
+            };
             self.terms.clear();
-            self.terms.push(b);
+            self.terms.push(combined);
             return;
         }
         let mut out = 0;
@@ -655,27 +675,63 @@ impl ExactSum {
     }
 }
 
-/// Center against a measured value to preserve small changes on a
-/// large offset. Split the result with TwoSum so the subtraction also
-/// works for an observation much closer to zero than the first one.
+/// Compute a permutation-invariant, cancellation-safe two-part sample mean
+/// `(origin, shift)` so `((v - origin) - shift)` preserves small changes on
+/// large offsets without losing small values next to huge cancelling terms.
 pub(crate) fn row_center(row: ArrayView1<'_, f64>) -> (f64, f64) {
-    let origin = row.first().copied().unwrap_or(0.0);
-    let shift = compensated_sum(row.iter().map(|&v| v - origin)) / row.len() as f64;
-    let mean = origin + shift;
-    if !mean.is_finite() && !row.is_empty() && row.iter().all(|v| v.is_finite()) {
-        // The shifted sum or a single difference of two observations
-        // can overflow even though the arithmetic mean is bounded.
-        let unit = binary_unit(row.iter().copied().map(f64::abs).fold(0., f64::max));
-        let scaled = row.mapv(|v| v / unit);
-        let (m, correction) = row_center(scaled.view());
-        return (m * unit, correction * unit);
+    let n = row.len();
+    if n == 0 {
+        return (0.0, 0.0);
     }
-    if mean.abs() < 1e-6 * origin.abs() {
-        // Near a zero mean, moving the origin can erase tiny values.
-        return (compensated_sum(row.iter().copied()) / row.len() as f64, 0.0);
+    let nf = n as f64;
+    let origin = row[0];
+    if origin.is_finite() {
+        let mut diff_sum = CompensatedSum::default();
+        let mut diff_abs = 0.0_f64;
+        for &v in row {
+            let d = v - origin;
+            diff_sum += d;
+            diff_abs += d.abs();
+        }
+        let total_diff = diff_sum.total();
+        let shift = total_diff / nf;
+        let mean = origin + shift;
+        if diff_abs.is_finite()
+            && mean.is_finite()
+            && (diff_abs == 0.0
+                || total_diff.abs() >= 1e-6 * diff_abs
+                || diff_abs <= 1e-6 * origin.abs() * nf)
+            && mean.abs() >= 1e-6 * origin.abs()
+        {
+            let z = mean - origin;
+            return (mean, (origin - (mean - z)) + (shift - z));
+        }
     }
-    let z = mean - origin;
-    (mean, (origin - (mean - z)) + (shift - z))
+    let mut max_abs = 0.0_f64;
+    for &v in row {
+        if !v.is_finite() {
+            return (row.iter().copied().sum::<f64>() / nf, 0.0);
+        }
+        max_abs = max_abs.max(v.abs());
+    }
+    if max_abs == 0.0 {
+        return (0.0, 0.0);
+    }
+    // Scale down by an exact power of two if the unscaled sum could overflow.
+    if max_abs > f64::MAX / (2.0 * nf) {
+        let unit = binary_unit(max_abs);
+        let mut total = ExactSum::default();
+        for &v in row {
+            total.push(v / unit);
+        }
+        let (hi, lo) = total.to_compensated().divided(nf).parts();
+        return (hi * unit, lo * unit);
+    }
+    let mut total = ExactSum::default();
+    for &v in row {
+        total.push(v);
+    }
+    total.to_compensated().divided(nf).parts()
 }
 
 /// Power-of-two unit for a positive magnitude. Clamp only for subnormals.
@@ -714,17 +770,38 @@ pub(crate) fn rescale_product(value: f64, a: f64, b: f64, divisor: f64) -> f64 {
     scale_pow_two(value, exponent(a) + exponent(b) - exponent(divisor))
 }
 
-fn scale_pow_two(mut value: f64, mut shift: i32) -> f64 {
+pub(crate) fn scale_pow_two(mut value: f64, mut shift: i32) -> f64 {
+    if value == 0.0 || !value.is_finite() {
+        return value;
+    }
     let power = |e: i32| f64::from_bits(((1023 + e) as u64) << 52);
     while shift > 1023 {
         value *= power(1023);
         shift -= 1023;
+        if !value.is_finite() {
+            return value;
+        }
     }
     while shift < -1022 {
         value *= power(-512);
         shift += 512;
+        if value == 0.0 {
+            return value;
+        }
     }
     value * power(shift)
+}
+
+pub(crate) fn rational_to_compensated(r: &num_rational::BigRational) -> CompensatedSum {
+    use num_traits::ToPrimitive;
+    let hi = r.to_f64().unwrap_or(f64::NAN);
+    if !hi.is_finite() {
+        return CompensatedSum::from(hi);
+    }
+    let lo = num_rational::BigRational::from_float(hi)
+        .and_then(|h| (r - h).to_f64())
+        .unwrap_or(0.0);
+    CompensatedSum { sum: hi, err: lo }
 }
 
 /// Compute covariance matrix of `data` (n_vars x n_samples) with given `ddof`.
@@ -991,6 +1068,25 @@ pub(crate) fn refine_residuals(cov: &ArrayView2<f64>, l: &Array2<f64>) -> bool {
         .any(|col| col.dot(&col) >= REFINE_STD_RATIO.recip().powi(2))
 }
 
+/// Conservative covariance Cholesky without borderline exact-SPD recovery,
+/// used for fitted-observation rank decisions and leave-one-out checks on
+/// singular parents.
+pub(crate) fn conservative_covariance_cholesky(a: &ArrayView2<f64>) -> Result<Array2<f64>, String> {
+    if let Ok(l) = cholesky_lower(a) {
+        let mut volume = 1.0;
+        if (0..a.nrows()).all(|i| {
+            let r = l[[i, i]] / a[[i, i]].sqrt();
+            volume *= r * r;
+            r > REFINE_STD_RATIO
+        }) && volume > safe_volume(a.nrows())
+            && (volume > REFINE_STD_RATIO.powi(2) || !refine_residuals(a, &l))
+        {
+            return Ok(l);
+        }
+    }
+    accurate_cholesky_with_policy(a, false)
+}
+
 /// Test a covariance pivot against its own variance, not the largest
 /// variance in the matrix. Round-off in sqrt(v)^2 can otherwise turn a
 /// duplicate coordinate into an independent one with tiny variance.
@@ -1010,7 +1106,7 @@ pub(crate) fn covariance_cholesky(a: &ArrayView2<f64>) -> Result<Array2<f64>, St
             return Ok(l);
         }
     }
-    accurate_cholesky(a)
+    accurate_cholesky_with_policy(a, true)
 }
 
 /// LDL^T on binary-scaled coordinates. Keep the low parts of successive
@@ -1051,9 +1147,391 @@ impl CovarianceFactors {
     }
 }
 
-pub(crate) fn eliminate_covariance(
+/// Certify a borderline positive-definite covariance matrix whose single
+/// near-null direction falls near `COV_ROUNDING`, yet is provably real by
+/// either:
+/// 1. Off-block coupling (`n >= 3`): a coordinate with O(1) conditional
+///    variance couples to the single near-null direction well above noise.
+/// 2. Single exact dyadic near-proportional pair (`n >= 2`, including
+///    block-diagonal): exactly one near-proportional pair has normalized
+///    minor `> COV_ROUNDING` and, after exact power-of-two `binary_unit`
+///    scaling, its absolute scaled cross moment equals one scaled diagonal.
+/// Rejects exact singular, indefinite, multi-nullity, multi-pair ambiguous,
+/// and rounded rank-(n-1) matrices (`I - 1/n`, `a @ a.T`, `[x, 3x]`).
+fn certified_borderline_spd_form(a: &ArrayView2<f64>) -> Option<moments::Form> {
+    use num_rational::BigRational;
+    use num_traits::{One, Zero};
+
+    let n = a.nrows();
+    if !(2..=16).contains(&n) || a.ncols() != n || !finite_symmetric(a) {
+        return None;
+    }
+    let scales: Vec<f64> = (0..n)
+        .map(|i| {
+            let v = a[[i, i]];
+            if v > 0.0 && v.is_finite() {
+                Some(v.sqrt())
+            } else {
+                None
+            }
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let units: Vec<f64> = scales.iter().map(|&s| binary_unit(s)).collect();
+    let mut corr = Array2::<f64>::zeros((n, n));
+    for i in 0..n {
+        corr[[i, i]] = 1.0;
+        for j in 0..i {
+            let entry = if a[[i, j]] == a[[j, i]] {
+                a[[i, j]]
+            } else {
+                a[[i, j]].midpoint(a[[j, i]])
+            };
+            let (sa, sb) = (scales[i], scales[j]);
+            let r = (entry / sa.min(sb)) / sa.max(sb);
+            if !r.is_finite() {
+                return None;
+            }
+            corr[[i, j]] = r;
+            corr[[j, i]] = r;
+        }
+    }
+    let norm_bits = |v: f64| (if v == 0.0 { 0.0 } else { v }).to_bits();
+    let keys: Vec<(Vec<u64>, Vec<u64>)> = (0..n)
+        .map(|i| {
+            let mut abs_row: Vec<f64> = (0..n).map(|j| corr[[i, j]].abs()).collect();
+            abs_row.sort_unstable_by(f64::total_cmp);
+            let mut signed_row: Vec<f64> = (0..n).map(|j| corr[[i, j]]).collect();
+            signed_row.sort_unstable_by(f64::total_cmp);
+            (
+                abs_row.into_iter().map(norm_bits).collect(),
+                signed_row.into_iter().map(norm_bits).collect(),
+            )
+        })
+        .collect();
+    let mut canon: Vec<usize> = (0..n).collect();
+    canon.sort_unstable_by(|&i, &j| keys[i].cmp(&keys[j]));
+    let corr_canon = Array2::from_shape_fn((n, n), |(i, j)| corr[[canon[i], canon[j]]]);
+    let (evals, evecs) = jacobi_symmetric_eigen(&corr_canon.view());
+    let max_eval = evals.iter().copied().fold(0.0, f64::max);
+    if !(max_eval > 0.0) || !max_eval.is_finite() {
+        return None;
+    }
+    let neg_limit = 4.0 * f64::EPSILON * (n as f64) * max_eval;
+    let zero_limit = 3.5 * f64::EPSILON * ((n as f64) * max_eval).sqrt();
+    let small_limit = 64.0 * zero_limit;
+    let mut small_cols = Vec::new();
+    let mut min_pos_eval = f64::INFINITY;
+    for (col, &ev) in evals.iter().enumerate() {
+        if !ev.is_finite() || ev < -neg_limit {
+            return None;
+        }
+        if ev <= small_limit {
+            small_cols.push(col);
+        } else {
+            min_pos_eval = min_pos_eval.min(ev);
+        }
+    }
+    if small_cols.len() != 1 || !min_pos_eval.is_finite() || !(min_pos_eval > small_limit) {
+        return None;
+    }
+    let cond = max_eval / min_pos_eval;
+    if !cond.is_finite() {
+        return None;
+    }
+    let noise_floor = 64.0 * f64::EPSILON * (n as f64) * cond;
+    let min_col = small_cols[0];
+    let candidates: Vec<usize> = if n >= 3 {
+        (0..n)
+            .filter(|&c| {
+                let v = evecs[[c, min_col]].abs();
+                v > noise_floor && v < 0.05
+            })
+            .map(|c| canon[c])
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    // Certificate 2: single exact dyadic near-proportional pair (covers n=2
+    // and block-diagonal / independent-axis cases without touching rounded
+    // rank-one copies or multi-pair near-rank-one matrices).
+    let sd: Vec<f64> = (0..n)
+        .map(|i| (a[[i, i]] / units[i]) / units[i])
+        .collect();
+    let near_limit = safe_volume(n).max(64.0 * f64::EPSILON);
+    let mut near_pairs = 0usize;
+    let mut dyadic_pair = false;
+    for i in 0..n {
+        let ai = CompensatedSum::from(sd[i]);
+        for j in 0..i {
+            let entry = if a[[i, j]] == a[[j, i]] {
+                a[[i, j]]
+            } else {
+                a[[i, j]].midpoint(a[[j, i]])
+            };
+            let (ui, uj) = (units[i], units[j]);
+            let sc = (entry / ui.min(uj)) / ui.max(uj);
+            if !sc.is_finite() {
+                return None;
+            }
+            let bj = CompensatedSum::from(sd[j]);
+            let ab = ai.times(bj);
+            let c = CompensatedSum::from(sc);
+            let minor = ab.subtract(c.times(c)).total();
+            let ab_val = ab.total();
+            if minor.is_finite() && minor <= near_limit * ab_val {
+                near_pairs += 1;
+                let abs_c = sc.abs();
+                if minor > COV_ROUNDING * ab_val && (abs_c == sd[i] || abs_c == sd[j]) {
+                    dyadic_pair = true;
+                }
+            }
+        }
+    }
+    let dyadic_certified = near_pairs == 1 && dyadic_pair;
+
+    if candidates.is_empty() && !dyadic_certified {
+        return None;
+    }
+    // Exact BigRational LDL^T certifies strict positive definiteness over Q.
+    let form = moments::Form::from_entries((0..n).collect(), 0, |i, j| {
+        let entry = if i == j || a[[i, j]] == a[[j, i]] {
+            a[[i, j]]
+        } else {
+            a[[i, j]].midpoint(a[[j, i]])
+        };
+        BigRational::from_float(entry).ok_or_else(|| "Non-finite covariance entry".into())
+    })
+    .ok()?;
+    if dyadic_certified {
+        return Some(form);
+    }
+    let factor = form.factor();
+    let max_cond_inv = BigRational::from_integer(1_000_000.into());
+    for j in candidates {
+        // Compute column j of B^{-1} to evaluate (A^{-1})_{jj} = sum_{i>=j} (B^{-1})_{ij}^2 / D_i.
+        let mut u = vec![BigRational::zero(); n];
+        u[j] = BigRational::one();
+        for i in (j + 1)..n {
+            let mut s = BigRational::zero();
+            for k in j..i {
+                if !u[k].is_zero() && !factor[i][k].is_zero() {
+                    s += &factor[i][k] * &u[k];
+                }
+            }
+            u[i] = -s;
+        }
+        let mut prec_jj = BigRational::zero();
+        for i in j..n {
+            if !u[i].is_zero() {
+                prec_jj += &u[i] * &u[i] / &factor[i][i];
+            }
+        }
+        let a_jj = BigRational::from_float(a[[j, j]])?;
+        if &a_jj * &prec_jj < max_cond_inv {
+            return Some(form);
+        }
+    }
+    None
+}
+
+/// Partition `0..n` into sorted connected components under exact nonzero
+/// off-diagonal entries `a[[i, j]] != 0.0 || a[[j, i]] != 0.0`.
+pub(crate) fn covariance_components(a: &ArrayView2<f64>) -> Vec<Vec<usize>> {
+    let n = a.nrows();
+    let mut visited = vec![false; n];
+    let mut components = Vec::new();
+    let mut stack = Vec::new();
+    for start in 0..n {
+        if visited[start] {
+            continue;
+        }
+        visited[start] = true;
+        stack.push(start);
+        let mut comp = Vec::new();
+        while let Some(u) = stack.pop() {
+            comp.push(u);
+            for v in 0..n {
+                if !visited[v] && (a[[u, v]] != 0.0 || a[[v, u]] != 0.0) {
+                    visited[v] = true;
+                    stack.push(v);
+                }
+            }
+        }
+        comp.sort_unstable();
+        components.push(comp);
+    }
+    components
+}
+
+/// Recover block-diagonal 106-bit `CovarianceFactors` for a disconnected
+/// covariance matrix when one or more connected components require the
+/// borderline SPD certificate (`size <= 16` each) and all remaining
+/// components pass conservative Cholesky. Preserves additivity across
+/// independent blocks without running `BigRational` on large dense matrices.
+fn borderline_spd_factors(a: &ArrayView2<f64>) -> Option<CovarianceFactors> {
+    let n = a.nrows();
+    if n < 2 || a.ncols() != n || !finite_symmetric(a) || a.diag().iter().any(|&v| !(v > 0.0)) {
+        return None;
+    }
+    let components = covariance_components(a);
+    if components.len() == 1 {
+        let form = certified_borderline_spd_form(a)?;
+        return form_to_factors(a, &form).ok();
+    }
+    let mut units = vec![1.0; n];
+    let mut work = Array2::<CompensatedSum>::default((n, n));
+    let mut used_borderline = false;
+    for comp in components {
+        if comp.len() == 1 {
+            let i = comp[0];
+            let v = a[[i, i]];
+            let u = binary_unit(v.sqrt());
+            units[i] = u;
+            work[[i, i]] = CompensatedSum::from((v / u) / u);
+            continue;
+        }
+        let sub = submatrix(a, &comp);
+        let block_factors = if conservative_covariance_cholesky(&sub.view()).is_ok() {
+            eliminate_covariance_with_policy(&sub.view(), comp.len(), false).ok()?
+        } else {
+            let form = certified_borderline_spd_form(&sub.view())?;
+            used_borderline = true;
+            form_to_factors(&sub.view(), &form).ok()?
+        };
+        for (p, &ip) in comp.iter().enumerate() {
+            units[ip] = block_factors.units[p];
+            for (q, &iq) in comp[..=p].iter().enumerate() {
+                work[[ip, iq]] = block_factors.work[[p, q]];
+            }
+        }
+    }
+    if !used_borderline {
+        return None;
+    }
+    Some(CovarianceFactors { units, work })
+}
+
+fn factors_to_cholesky(factors: &CovarianceFactors) -> Result<Array2<f64>, String> {
+    let n = factors.units.len();
+    let mut l = Array2::<f64>::zeros((n, n));
+    for k in 0..n {
+        let root = factors.work[[k, k]].total().sqrt();
+        let diag = root * factors.units[k];
+        if !(diag > 0.0) || !diag.is_finite() {
+            return Err("Matrix is not positive definite".into());
+        }
+        l[[k, k]] = diag;
+        for i in (k + 1)..n {
+            let w = factors.work[[i, k]].total();
+            if w != 0.0 {
+                let v = (root * w) * factors.units[i];
+                if !v.is_finite() {
+                    return Err("Matrix is not positive definite".into());
+                }
+                l[[i, k]] = v;
+            }
+        }
+    }
+    Ok(l)
+}
+
+pub(crate) fn is_certified_borderline_spd(a: &ArrayView2<f64>) -> bool {
+    certified_borderline_spd_form(a).is_some()
+}
+
+fn form_to_factors(a: &ArrayView2<f64>, form: &moments::Form) -> Result<CovarianceFactors, String> {
+    use num_rational::BigRational;
+    let n = a.nrows();
+    let units: Vec<f64> = a.diag().iter().map(|&v| binary_unit(v.sqrt())).collect();
+    let u_rat: Vec<BigRational> = units
+        .iter()
+        .map(|&u| BigRational::from_float(u).ok_or_else(|| "Invalid covariance scale".to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let factor = form.factor();
+    let mut work = Array2::<CompensatedSum>::default((n, n));
+    for i in 0..n {
+        let diag = &factor[i][i] / (&u_rat[i] * &u_rat[i]);
+        let d_comp = rational_to_compensated(&diag);
+        if !(d_comp.total() > 0.0) || !d_comp.total().is_finite() {
+            return Err("Matrix is not positive definite at working precision".into());
+        }
+        work[[i, i]] = d_comp;
+        for j in 0..i {
+            let scaled = &factor[i][j] * &u_rat[j] / &u_rat[i];
+            work[[i, j]] = rational_to_compensated(&scaled);
+        }
+    }
+    Ok(CovarianceFactors { units, work })
+}
+
+/// Exact `BigRational` LDL^T converted to 106-bit `CovarianceFactors` for
+/// principal submatrices of an already-certified SPD covariance, decomposed
+/// per exact-zero connected component so large disconnected matrices never
+/// allocate full-size `BigRational` factors.
+pub(crate) fn exact_factors(a: &ArrayView2<f64>) -> Result<CovarianceFactors, String> {
+    use num_rational::BigRational;
+    let n = a.nrows();
+    if n != a.ncols() || !finite_symmetric(a) || a.diag().iter().any(|&v| !(v > 0.0)) {
+        return Err("Matrix is not positive definite".into());
+    }
+    let components = covariance_components(a);
+    if components.len() == 1 {
+        if n > 16 {
+            return eliminate_covariance_with_policy(a, n, false);
+        }
+        let form = moments::Form::from_entries((0..n).collect(), 0, |i, j| {
+            let entry = if i == j || a[[i, j]] == a[[j, i]] {
+                a[[i, j]]
+            } else {
+                a[[i, j]].midpoint(a[[j, i]])
+            };
+            BigRational::from_float(entry).ok_or_else(|| "Non-finite covariance entry".into())
+        })?;
+        return form_to_factors(a, &form);
+    }
+    let mut units = vec![1.0; n];
+    let mut work = Array2::<CompensatedSum>::default((n, n));
+    for comp in components {
+        if comp.len() == 1 {
+            let i = comp[0];
+            let v = a[[i, i]];
+            let u = binary_unit(v.sqrt());
+            units[i] = u;
+            work[[i, i]] = CompensatedSum::from((v / u) / u);
+            continue;
+        }
+        let sub = submatrix(a, &comp);
+        let block_factors = eliminate_covariance_with_policy(&sub.view(), comp.len(), false)
+            .or_else(|_| {
+                if comp.len() > 16 {
+                    return Err("Matrix is not positive definite at working precision".into());
+                }
+                let form = moments::Form::from_entries((0..comp.len()).collect(), 0, |i, j| {
+                    let entry = if i == j || sub[[i, j]] == sub[[j, i]] {
+                        sub[[i, j]]
+                    } else {
+                        sub[[i, j]].midpoint(sub[[j, i]])
+                    };
+                    BigRational::from_float(entry)
+                        .ok_or_else(|| "Non-finite covariance entry".into())
+                })?;
+                form_to_factors(&sub.view(), &form)
+            })?;
+        for (p, &ip) in comp.iter().enumerate() {
+            units[ip] = block_factors.units[p];
+            for (q, &iq) in comp[..=p].iter().enumerate() {
+                work[[ip, iq]] = block_factors.work[[p, q]];
+            }
+        }
+    }
+    Ok(CovarianceFactors { units, work })
+}
+
+fn eliminate_covariance_with_policy(
     a: &ArrayView2<f64>,
     count: usize,
+    allow_borderline: bool,
 ) -> Result<CovarianceFactors, String> {
     let n = a.nrows();
     if n != a.ncols() || a.diag().iter().any(|&v| v <= 0.0 || !v.is_finite()) {
@@ -1063,7 +1541,24 @@ pub(crate) fn eliminate_covariance(
     let work = Array2::from_shape_fn((n, n), |(i, j)| {
         CompensatedSum::from(a[[i, j]] / units[i].min(units[j]) / units[i].max(units[j]))
     });
-    eliminate_scaled(work, units, count)
+    match eliminate_scaled(work, units, count) {
+        Ok(factors) => Ok(factors),
+        Err(err) => {
+            if allow_borderline && count == n {
+                if let Some(factors) = borderline_spd_factors(a) {
+                    return Ok(factors);
+                }
+            }
+            Err(err)
+        }
+    }
+}
+
+pub(crate) fn eliminate_covariance(
+    a: &ArrayView2<f64>,
+    count: usize,
+) -> Result<CovarianceFactors, String> {
+    eliminate_covariance_with_policy(a, count, true)
 }
 
 pub(crate) fn eliminate_scaled(
@@ -1093,9 +1588,21 @@ pub(crate) fn eliminate_scaled(
     Ok(CovarianceFactors { units, work })
 }
 
-fn accurate_cholesky(a: &ArrayView2<f64>) -> Result<Array2<f64>, String> {
+fn accurate_cholesky_with_policy(
+    a: &ArrayView2<f64>,
+    allow_borderline: bool,
+) -> Result<Array2<f64>, String> {
     let n = a.nrows();
-    let CovarianceFactors { units, work } = eliminate_covariance(a, n)?;
+    let Ok(CovarianceFactors { units, work }) =
+        eliminate_covariance_with_policy(a, n, allow_borderline)
+    else {
+        if allow_borderline {
+            if let Some(factors) = borderline_spd_factors(a) {
+                return factors_to_cholesky(&factors);
+            }
+        }
+        return Err("Matrix is not positive definite at working precision".into());
+    };
     let var = Array1::from_shape_fn(n, |i| a[[i, i]] / units[i] / units[i]);
     let mut volume = 1.0;
     let mut l = Array2::zeros((n, n));
@@ -1124,6 +1631,11 @@ fn accurate_cholesky(a: &ArrayView2<f64>) -> Result<Array2<f64>, String> {
                     .map(|(other, &s)| s * col.dot(&other).abs()),
             );
             if COV_ROUNDING * weighted * weighted >= col.dot(&col) {
+                if allow_borderline {
+                    if let Some(factors) = borderline_spd_factors(a) {
+                        return factors_to_cholesky(&factors);
+                    }
+                }
                 return Err("Numerically singular covariance matrix".into());
             }
         }
@@ -1218,6 +1730,9 @@ pub fn slogdet(a: &ArrayView2<f64>) -> (f64, f64) {
         }
         return (v.signum(), v.abs().ln());
     }
+    if a.iter().any(|v| v.is_nan()) {
+        return (f64::NAN, f64::NAN);
+    }
     // The Cholesky shortcut reads just the lower triangle. Even a
     // small absolute asymmetry can change the sign after rescaling.
     if let Some(l) = (a == a.t()).then(|| covariance_cholesky(a).ok()).flatten() {
@@ -1227,6 +1742,9 @@ pub fn slogdet(a: &ArrayView2<f64>) -> (f64, f64) {
     let mut logdet = CompensatedSum::default();
     for i in 0..n {
         let d = lu[[i, i]];
+        if d.is_nan() {
+            return (f64::NAN, f64::NAN);
+        }
         if d == 0.0 {
             return (0.0, f64::NEG_INFINITY);
         }
@@ -1312,6 +1830,9 @@ pub fn invert_matrix(a: &ArrayView2<f64>) -> Result<Array2<f64>, String> {
 /// Cyclic Jacobi symmetric eigendecomposition: returns (eigenvalues, V) with A = V diag(w) V^T.
 pub fn jacobi_symmetric_eigen(a: &ArrayView2<f64>) -> (Vec<f64>, Array2<f64>) {
     let n = a.nrows();
+    if a.iter().any(|v| !v.is_finite()) {
+        return (vec![f64::NAN; n], Array2::from_elem((n, n), f64::NAN));
+    }
     let mut d = Array2::<f64>::zeros((n, n));
     for i in 0..n {
         for j in 0..n {
@@ -1481,9 +2002,12 @@ pub(crate) fn cholesky_logpdf_parts(
     if let Some(f) = CovarianceFactors::for_residuals(cov, l) {
         let mut u = Array2::from_shape_fn(x.dim(), |(i, t)| x[[i, t]] - mean[i]);
         f.whiten(&mut u);
-        for (s, col) in out.iter_mut().zip(u.columns()) {
+        for (t, (s, col)) in out.iter_mut().zip(u.columns()).enumerate() {
             for &zi in col {
                 *s += (-0.5 * zi) * zi;
+            }
+            if !s.total().is_finite() {
+                *s = cholesky_logpdf_column_fallback(x, t, mean, l, const_term);
             }
         }
         return out;
@@ -1521,6 +2045,17 @@ pub(crate) fn cholesky_logpdf_parts(
                     chunk_out[c] += (-0.5 * v) * v;
                 }
             }
+            for c in 0..len {
+                if !chunk_out[c].total().is_finite() {
+                    chunk_out[c] = cholesky_logpdf_column_fallback(
+                        x,
+                        t0 + c,
+                        mean,
+                        l,
+                        const_term,
+                    );
+                }
+            }
         };
         if (k as u128) * (k as u128) * (n_samples as u128) >= 262_144 {
             out.par_chunks_mut(CHUNK)
@@ -1545,7 +2080,94 @@ pub(crate) fn cholesky_logpdf_parts(
             z[i] = zi;
             out[t] += (-0.5 * zi) * zi;
         }
+        if !out[t].total().is_finite() {
+            out[t] = cholesky_logpdf_column_fallback(x, t, mean, l, const_term);
+        }
     }
+    out
+}
+
+/// Rescaled fallback for `cholesky_logpdf_parts` when forward substitution overflows
+/// (e.g., cross-scale evaluation `eval ~ 1e200` against `fit ~ 1e-200`), returning
+/// `-inf` for finite/infinite off-scale vectors instead of `inf - inf = NaN`.
+fn cholesky_logpdf_column_fallback(
+    x: &ArrayView2<f64>,
+    t: usize,
+    mean: &[f64],
+    l: &Array2<f64>,
+    const_term: f64,
+) -> CompensatedSum {
+    let k = x.nrows();
+    if !const_term.is_finite() || l.iter().any(|v| !v.is_finite()) {
+        return CompensatedSum::from(f64::NAN);
+    }
+    let mut has_inf = false;
+    let mut max_half = 0.0_f64;
+    for i in 0..k {
+        let xi = x[[i, t]];
+        let mi = mean[i];
+        if xi.is_nan() || mi.is_nan() {
+            return CompensatedSum::from(f64::NAN);
+        }
+        if !xi.is_finite() || !mi.is_finite() {
+            has_inf = true;
+            continue;
+        }
+        let half_d = 0.5 * xi - 0.5 * mi;
+        max_half = max_half.max(half_d.abs());
+    }
+    if has_inf {
+        // At least one finite-mean coordinate is infinitely far under nonsingular L.
+        return CompensatedSum::from(f64::NEG_INFINITY);
+    }
+    if max_half == 0.0 {
+        return CompensatedSum::from(const_term);
+    }
+    // Work in half-differences scaled by an exact power of two so neither
+    // `x - mean` nor `z_i^2` can overflow or underflow prematurely.
+    let scale = binary_unit(max_half);
+    let mut z = vec![0.0; k];
+    let mut z_max = 0.0_f64;
+    for i in 0..k {
+        let raw_d = x[[i, t]] - mean[i];
+        let half_d = if raw_d.is_finite() {
+            0.5 * raw_d
+        } else {
+            0.5 * x[[i, t]] - 0.5 * mean[i]
+        };
+        let mut s = half_d / scale;
+        for j in 0..i {
+            s -= l[[i, j]] * z[j];
+        }
+        let zi = s / l[[i, i]];
+        if !zi.is_finite() {
+            return CompensatedSum::from(f64::NEG_INFINITY);
+        }
+        z[i] = zi;
+        z_max = z_max.max(zi.abs());
+    }
+    if z_max == 0.0 {
+        return CompensatedSum::from(const_term);
+    }
+    let z_norm = z_max
+        * z.iter()
+            .map(|&v| {
+                let r = v / z_max;
+                r * r
+            })
+            .sum::<f64>()
+            .sqrt();
+    // True ||L^-1 (x - mean)|| = 2 * scale * z_norm, so -0.5 ||.||^2 = -2 * (scale * z_norm)^2.
+    let half_norm = scale * z_norm;
+    if !half_norm.is_finite() {
+        return CompensatedSum::from(f64::NEG_INFINITY);
+    }
+    let quad = (-2.0 * half_norm) * half_norm;
+    if !quad.is_finite() {
+        return CompensatedSum::from(f64::NEG_INFINITY);
+    }
+    let mut out = CompensatedSum::from(const_term);
+    out += quad;
     out
 }
 
@@ -1563,7 +2185,16 @@ pub(crate) fn finite_symmetric(a: &ArrayView2<f64>) -> bool {
 pub fn complex_slogdet(a: &ArrayView2<Complex64>) -> (Complex64, f64) {
     let n = a.nrows();
     assert_eq!(n, a.ncols(), "Determinant requires a square matrix");
-    let size = |z: Complex64| z.re.abs().max(z.im.abs());
+    if a.iter().any(|z| z.re.is_nan() || z.im.is_nan()) {
+        return (Complex64::new(f64::NAN, f64::NAN), f64::NAN);
+    }
+    let size = |z: Complex64| {
+        if z.re.is_nan() || z.im.is_nan() {
+            f64::NAN
+        } else {
+            z.re.abs().max(z.im.abs())
+        }
+    };
     let mut lu = a.to_owned();
     let mut sign = Complex64::new(1.0, 0.0);
     for k in 0..n {
@@ -1586,6 +2217,9 @@ pub fn complex_slogdet(a: &ArrayView2<Complex64>) -> (Complex64, f64) {
         }
         let pivot = lu[[k, k]];
         let scale = size(pivot);
+        if scale.is_nan() {
+            return (Complex64::new(f64::NAN, f64::NAN), f64::NAN);
+        }
         if scale == 0.0 {
             return (Complex64::new(0.0, 0.0), f64::NEG_INFINITY);
         }
@@ -1778,6 +2412,9 @@ pub(crate) fn alpha_subsets(
     use rand::SeedableRng;
     match num_samples {
         None => combinations(&(0..n).collect::<Vec<_>>(), alpha),
+        Some(ns) if binom(n, alpha) <= ns as u128 => {
+            combinations(&(0..n).collect::<Vec<_>>(), alpha)
+        }
         Some(ns) => {
             let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
             sampled_positions(n, alpha, ns, &mut rng)

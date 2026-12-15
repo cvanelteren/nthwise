@@ -52,16 +52,31 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install ".[test]"
-      - name: Install dit for parity tests (Python 3.12)
+      - name: Install dit and mpmath for parity and precision audits (Python 3.12)
         if: matrix.python-version == '3.12'
-        run: python -m pip install dit
+        run: python -m pip install dit mpmath
       - name: Run pytest suite
+        if: matrix.python-version != '3.12'
         env:
           RAYON_NUM_THREADS: "1"
           OPENBLAS_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
           OMP_NUM_THREADS: "1"
         run: python -m pytest tests/ -n auto -v
+      - name: Run pytest suite with public API coverage check (Python 3.12)
+        if: matrix.python-version == '3.12'
+        env:
+          RAYON_NUM_THREADS: "4"
+          OPENBLAS_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+          OMP_NUM_THREADS: "1"
+        run: python tests/check_measure_coverage.py -q --tb=short -rs
+      - name: Run Gaussian support and rank-boundary audit (Python 3.12)
+        if: matrix.python-version == '3.12'
+        run: python tests/audit_support.py
+      - name: Run arbitrary-precision mpmath audit (Python 3.12)
+        if: matrix.python-version == '3.12'
+        run: python tests/audit_high_precision.py --trials 100
 
   docs:
     name: Astro docs build

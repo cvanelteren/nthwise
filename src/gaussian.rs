@@ -2,6 +2,8 @@ mod delta;
 pub(crate) mod empirical;
 mod measurements;
 mod quadratic;
+mod schur;
+mod walk;
 #[cfg(feature = "python")]
 pub(crate) use quadratic::extended_sources;
 
@@ -204,17 +206,9 @@ impl<'a> LocalGaussian<'a> {
             return Ok(h);
         }
         let mut x = subrows(&self.data.view(), ids);
-        for mut row in x.rows_mut() {
-            let (origin, shift) = row_center(row.view());
-            row.mapv_inplace(|v| (v - origin) - shift);
-        }
+        let means = center_rows_or_keep_mean(&mut x);
         let l = covariance_cholesky(&c.view())?;
-        let mut h = crate::core_math::cholesky_logpdf_parts(
-            &x.view(),
-            &vec![0.0; ids.len()],
-            &c.view(),
-            &l,
-        );
+        let mut h = crate::core_math::cholesky_logpdf_parts(&x.view(), &means, &c.view(), &l);
         let shift = self.log_units(ids);
         for v in &mut h {
             *v = -*v;
@@ -232,13 +226,10 @@ impl<'a> LocalGaussian<'a> {
         if x.iter().any(|v| !v.is_finite()) {
             return Err("Gaussian observations must be finite".into());
         }
-        for mut row in x.rows_mut() {
-            let (origin, shift) = row_center(row.view());
-            row.mapv_inplace(|v| (v - origin) - shift);
-        }
+        let means = center_rows_or_keep_mean(&mut x);
         if !ids.is_empty() && c.iter().all(|&v| v == 0.0) {
             return Ok(Array2::from_shape_fn((1, x.ncols()), |(_, t)| {
-                if x.column(t).iter().all(|&v| v == 0.0) {
+                if (0..ids.len()).all(|i| x[[i, t]] == means[i]) {
                     f64::NEG_INFINITY
                 } else {
                     f64::INFINITY
@@ -249,18 +240,25 @@ impl<'a> LocalGaussian<'a> {
             .units
             .as_ref()
             .map(|u| ids.iter().map(|&i| u[i]).collect::<Vec<_>>());
-        let mut logp = logpdf_in_units(
-            &x.view(),
-            &vec![0.0; ids.len()],
-            &c.view(),
-            true,
-            units.as_deref(),
-        )?;
+        let mut logp = logpdf_in_units(&x.view(), &means, &c.view(), true, units.as_deref())?;
         for v in &mut logp {
             *v = -*v;
         }
         Array2::from_shape_vec((1, x.ncols()), logp).map_err(|e| e.to_string())
     }
+}
+
+fn center_rows_or_keep_mean(x: &mut Array2<f64>) -> Vec<f64> {
+    let mut means = vec![0.0; x.nrows()];
+    for (i, mut row) in x.rows_mut().into_iter().enumerate() {
+        let (origin, shift) = row_center(row.view());
+        if row.iter().any(|&v| !((v - origin) - shift).is_finite()) {
+            means[i] = origin + shift;
+        } else {
+            row.mapv_inplace(|v| (v - origin) - shift);
+        }
+    }
+    means
 }
 
 fn resolve_idxs(idxs: Option<&[usize]>, n: usize) -> Vec<usize> {
@@ -475,7 +473,9 @@ impl Innovations {
         let other = if let Some(sample) = &self.sample {
             sample.factors(&yz)?
         } else {
-            crate::core_math::eliminate_covariance(&submatrix(&cov.view(), &yz).view(), yz.len())?
+            let sub = submatrix(&cov.view(), &yz);
+            crate::core_math::eliminate_covariance(&sub.view(), yz.len())
+                .or_else(|_| crate::core_math::exact_factors(&sub.view()))?
         };
         Self::ratio_against(&self.factors, &other, nz, nx, local)
     }
@@ -687,7 +687,7 @@ pub fn conditional_mutual_information(
     if cov.nrows() != cov.ncols() || order.iter().any(|&i| i >= cov.nrows()) {
         return f64::NAN;
     }
-    let mut model = submatrix(cov, &order);
+    let model = submatrix(cov, &order);
     if let Some(law) = Innovations::new(&model, idxs_z.len()) {
         return law
             .conditional_ratio(&model, idxs_x.len(), None)
@@ -708,11 +708,25 @@ pub fn conditional_mutual_information(
         }
         return conditional_mutual_information(&x, &y, &z, cov);
     };
-    make_conditionally_independent(&mut model, &lp, idxs_z.len(), idxs_x.len());
-    let Ok(lq) = covariance_cholesky(&model.view()) else {
-        return f64::NAN;
-    };
-    kl_from_factors(lp, &lq)
+    let mut q = model.clone();
+    make_conditionally_independent(&mut q, &lp, idxs_z.len(), idxs_x.len());
+    if let Ok(lq) = covariance_cholesky(&q.view()) {
+        return kl_from_factors(lp, &lq);
+    }
+    if idxs_z.is_empty() {
+        let ny = idxs_y.len();
+        let nx = idxs_x.len();
+        let sub_y = submatrix(cov, idxs_y);
+        if let (Ok(full), Ok(reduced)) = (
+            crate::core_math::eliminate_covariance(&model.view(), model.nrows())
+                .or_else(|_| crate::core_math::exact_factors(&model.view())),
+            crate::core_math::eliminate_covariance(&sub_y.view(), ny)
+                .or_else(|_| crate::core_math::exact_factors(&sub_y.view())),
+        ) {
+            return Innovations::ratio_against(&full, &reduced, 0, nx, None).unwrap_or(f64::NAN);
+        }
+    }
+    f64::NAN
 }
 
 pub fn local_conditional_mutual_information(
@@ -793,11 +807,7 @@ fn information_for(
         let mi = law.conditional_ratio(&p, idxs_x.len(), Some((&residual, &mut scores)))?;
         let mut revisit = Vec::new();
         for (t, col) in residual.columns().into_iter().enumerate() {
-            let peak = col
-                .iter()
-                .skip(idxs_x.len())
-                .map(|x| x * x)
-                .fold(0.0, f64::max);
+            let peak = col.iter().map(|x| x * x).fold(0.0, f64::max);
             if law.sample.is_none() && quadratic::unresolved(peak, scores[t].total()) {
                 revisit.push(t);
             }
@@ -820,7 +830,11 @@ fn information_for(
         }
         return Ok(scores);
     }
-    let Ok(lp) = covariance_cholesky(&p.view()) else {
+    let Ok(lp) = (if model.fitted {
+        crate::core_math::conservative_covariance_cholesky(&p.view())
+    } else {
+        covariance_cholesky(&p.view())
+    }) else {
         if model.fitted {
             if let Some(fit) = model.pooled_measurements(&[idxs_x, idxs_y, idxs_z]) {
                 return information_for(&fit, idxs_x, idxs_y, idxs_z);
@@ -837,7 +851,63 @@ fn information_for(
     let mut q = p.clone();
     make_conditionally_independent(&mut q, &lp, idxs_z.len(), idxs_x.len());
     let selected = subrows(data, &order);
-    local_kl_parts(&p.view(), &q.view(), &selected.view())
+    match local_kl_parts(&p.view(), &q.view(), &selected.view()) {
+        Ok(scores) => Ok(scores),
+        Err(err) => {
+            if !model.fitted && idxs_z.is_empty() {
+                let ny = idxs_y.len();
+                let nx = idxs_x.len();
+                let sub_y = submatrix(&cov_.view(), idxs_y);
+                let full = crate::core_math::eliminate_covariance(&p.view(), p.nrows())
+                    .or_else(|_| crate::core_math::exact_factors(&p.view()))?;
+                let reduced = crate::core_math::eliminate_covariance(&sub_y.view(), ny)
+                    .or_else(|_| crate::core_math::exact_factors(&sub_y.view()))?;
+                let residual =
+                    if let Some(z) = empirical::supplied_observations(data, &order, &full, 0)? {
+                        z
+                    } else {
+                        let mut x = subrows(data, &order);
+                        if x.iter().any(|v| !v.is_finite()) {
+                            return Err("Gaussian observations must be finite".into());
+                        }
+                        for mut row in x.rows_mut() {
+                            let (origin, shift) = row_center(row.view());
+                            row.mapv_inplace(|v| (v - origin) - shift);
+                        }
+                        full.whiten(&mut x);
+                        x
+                    };
+                let mut scores = vec![CompensatedSum::default(); data.ncols()];
+                let mi =
+                    Innovations::ratio_against(&full, &reduced, 0, nx, Some((&residual, &mut scores)))?;
+                let mut revisit = Vec::new();
+                for (t, col) in residual.columns().into_iter().enumerate() {
+                    let peak = col.iter().map(|x| x * x).fold(0.0, f64::max);
+                    if quadratic::unresolved(peak, scores[t].total()) {
+                        revisit.push(t);
+                    }
+                }
+                if !revisit.is_empty() {
+                    let reference = quadratic::Reference::Conditional {
+                        given: 0,
+                        inputs: nx,
+                    };
+                    let delta = quadratic::differences(
+                        &p.view(),
+                        reference,
+                        &selected.view(),
+                        &revisit,
+                    )?;
+                    for (t, value) in revisit.into_iter().zip(delta) {
+                        scores[t] = CompensatedSum::from(mi);
+                        scores[t] += value;
+                    }
+                }
+                return Ok(scores);
+            }
+            Err(err)
+        }
+    }
 }
 
 // B = Lq⁻¹ Lp. The trace is ||B||² and the log
@@ -1276,7 +1346,11 @@ fn total_correlation_for(
         return Ok(Array2::zeros((1, data.ncols())));
     }
     let p = submatrix(&cov_.view(), idxs_);
-    let factor = covariance_cholesky(&p.view());
+    let factor = if model.fitted {
+        crate::core_math::conservative_covariance_cholesky(&p.view())
+    } else {
+        covariance_cholesky(&p.view())
+    };
     if let Some(scores) = model.fitted_tc(idxs_, &p, factor.as_ref().ok())? {
         return Ok(scores);
     }
@@ -1332,21 +1406,20 @@ fn is_proportional_pair(cov: &ArrayView2<f64>, idxs: &[usize], a: usize, b: usiz
     true
 }
 
-/// Certify rank and the support of the nullspace over the original binary64
-/// entries. Only used after the usual Cholesky test has flagged a singular
-/// covariance. Independent blocks contribute additively to the nullity.
-fn exact_covariance_nullspace(
+/// Certify an exact rational basis of the right kernel over the original
+/// binary64 entries. Returns `None` if the matrix is asymmetric, non-finite,
+/// or strictly indefinite; returns `Some(vec![])` if strictly positive definite.
+fn exact_covariance_kernel(
     cov: &ArrayView2<f64>,
     active: &[usize],
-) -> Option<(usize, Vec<usize>)> {
+) -> Option<Vec<Vec<num_bigint::BigInt>>> {
     use crate::core_math::moments::Row;
     use num_bigint::BigInt;
     use num_traits::{Signed, Zero};
 
     let n = active.len();
     let mut seen = vec![false; n];
-    let mut dependent = vec![false; n];
-    let mut nullity = 0;
+    let mut kernel: Vec<Vec<BigInt>> = Vec::new();
     for start in 0..n {
         if seen[start] {
             continue;
@@ -1369,6 +1442,15 @@ fn exact_covariance_nullspace(
             }
         }
         if block.len() == 1 {
+            let v = cov[[active[start], active[start]]];
+            if !v.is_finite() || v < 0.0 {
+                return None;
+            }
+            if v == 0.0 {
+                let mut rel = vec![BigInt::zero(); n];
+                rel[start] = BigInt::from(1u8);
+                kernel.push(rel);
+            }
             continue;
         }
         // Positive row scaling leaves the right kernel and pivot signs
@@ -1393,8 +1475,6 @@ fn exact_covariance_nullspace(
                 if row[k + 1..].iter().any(|x| !x.is_zero()) {
                     return None;
                 }
-                nullity += 1;
-                dependent[block[k]] = true;
                 // Back-substitute only for a dependent column. Scaling the
                 // free variable by the last nonzero principal determinant
                 // makes every coefficient integral by Cramer's rule.
@@ -1410,10 +1490,17 @@ fn exact_covariance_nullspace(
                         .map(|(x, y)| x * y)
                         .sum();
                     if !sum.is_zero() {
+                        if !(&sum % &r[i]).is_zero() {
+                            return None;
+                        }
                         relation[i] = -sum / &r[i];
-                        dependent[block[i]] = true;
                     }
                 }
+                let mut full_vec = vec![BigInt::zero(); n];
+                for (j, coeff) in relation.into_iter().enumerate() {
+                    full_vec[block[j]] = coeff;
+                }
+                kernel.push(full_vec);
                 continue;
             }
             // Fraction-free elimination. The minor identity makes each
@@ -1427,8 +1514,23 @@ fn exact_covariance_nullspace(
             prev.clone_from(pivot);
         }
     }
-    let indices = (0..n).filter(|&i| dependent[i]).collect();
-    Some((nullity, indices))
+    Some(kernel)
+}
+
+/// Certify rank and the support of the nullspace over the original binary64
+/// entries. Only used after the usual Cholesky test has flagged a singular
+/// covariance. Independent blocks contribute additively to the nullity.
+fn exact_covariance_nullspace(
+    cov: &ArrayView2<f64>,
+    active: &[usize],
+) -> Option<(usize, Vec<usize>)> {
+    use num_traits::Zero;
+    let kernel = exact_covariance_kernel(cov, active)?;
+    let n = active.len();
+    let indices = (0..n)
+        .filter(|&col| kernel.iter().any(|row| !row[col].is_zero()))
+        .collect();
+    Some((kernel.len(), indices))
 }
 
 /// Compute the nullity `d` and dependent active indices (in `0..active.len()`)
@@ -1664,7 +1766,8 @@ fn supplied_delta(cov: &ArrayView2<f64>, ids: &[usize], k: usize) -> SuppliedDel
             .filter(|&&j| j != i)
             .map(|&j| ids[j])
             .collect();
-        if covariance_cholesky(&submatrix(cov, &rem).view()).is_ok() {
+        if crate::core_math::conservative_covariance_cholesky(&submatrix(cov, &rem).view()).is_ok()
+        {
             finite.push(i);
             if finite.len() > k {
                 return Limit(f64::INFINITY);
@@ -1777,11 +1880,40 @@ pub fn delta_k(k: i64, cov: &ArrayView2<f64>, idxs: Option<&[usize]>) -> f64 {
         let val = (n as f64 - k as f64) * whole_tc - parts;
         return if val.is_finite() { val } else { f64::NAN };
     }
+    if n >= 3 && tc.is_finite() {
+        let sub = submatrix(cov, &idxs_);
+        let components = crate::core_math::covariance_components(&sub.view());
+        if components.len() > 1 {
+            let mut total = CompensatedSum::default();
+            for comp in components {
+                if comp.len() >= 2 {
+                    let block: Vec<usize> = comp.into_iter().map(|p| idxs_[p]).collect();
+                    total += delta_k(k, cov, Some(&block));
+                }
+            }
+            return total.total();
+        }
+        if n <= 16 && crate::core_math::is_certified_borderline_spd(&sub.view()) {
+            if let Ok(vals) = quadratic::exact_delta_k(k, cov, &idxs_, None) {
+                if vals[0].is_finite() {
+                    return vals[0];
+                }
+            }
+        }
+    }
     let whole = (n as f64 - k as f64) * tc;
     let mut sum_parts = 0.0;
     for i in 0..n {
         let rem: Vec<usize> = (0..n).filter(|&j| j != i).map(|j| idxs_[j]).collect();
-        sum_parts += total_correlation(cov, Some(&rem));
+        let part = total_correlation(cov, Some(&rem));
+        if tc.is_finite() && !part.is_finite() && n <= 16 {
+            if let Ok(vals) = quadratic::exact_delta_k(k, cov, &idxs_, None) {
+                if vals[0].is_finite() {
+                    return vals[0];
+                }
+            }
+        }
+        sum_parts += part;
     }
     whole - sum_parts
 }
@@ -1832,7 +1964,7 @@ fn local_delta_k_for(
     let n = idxs_.len();
     let tc = total_correlation_for(model, idxs_)?;
     let singular = tc.iter().all(|&v| v == f64::INFINITY)
-        && total_correlation(&cov_.view(), Some(idxs_)) == f64::INFINITY;
+        && (model.fitted || total_correlation(&cov_.view(), Some(idxs_)) == f64::INFINITY);
     if singular {
         if k <= 1 {
             return Ok(tc);
@@ -1954,11 +2086,42 @@ fn local_delta_k_for(
         }
         return Ok(whole - sum_parts);
     }
+    if !model.fitted && n >= 3 && tc.iter().all(|v| v.is_finite()) {
+        let sub = submatrix(&cov_.view(), idxs_);
+        let components = crate::core_math::covariance_components(&sub.view());
+        if components.len() > 1 {
+            let mut total = Array2::<f64>::zeros(tc.raw_dim());
+            for comp in components {
+                if comp.len() >= 2 {
+                    let block: Vec<usize> = comp.into_iter().map(|p| idxs_[p]).collect();
+                    total += &local_delta_k_for(k, model, &block)?;
+                }
+            }
+            return Ok(total);
+        }
+        if n <= 16 && crate::core_math::is_certified_borderline_spd(&sub.view()) {
+            let vals = quadratic::exact_delta_k(k, &cov_.view(), idxs_, Some(&model.data.view()))?;
+            return Ok(Array1::from_vec(vals).insert_axis(ndarray::Axis(0)));
+        }
+    }
     let whole = tc * (n as f64 - k as f64);
     let mut sum_parts = Array2::<f64>::zeros(whole.raw_dim());
     for i in 0..n {
         let rem: Vec<usize> = (0..n).filter(|&j| j != i).map(|j| idxs_[j]).collect();
-        sum_parts += &total_correlation_for(model, &rem)?;
+        let part = match total_correlation_for(model, &rem) {
+            Ok(v) if v.iter().all(|x| x.is_finite()) => v,
+            other => {
+                if !model.fitted && n <= 16 && whole.iter().all(|x| x.is_finite()) {
+                    if let Ok(vals) =
+                        quadratic::exact_delta_k(k, &cov_.view(), idxs_, Some(&model.data.view()))
+                    {
+                        return Ok(Array1::from_vec(vals).insert_axis(ndarray::Axis(0)));
+                    }
+                }
+                other?
+            }
+        };
+        sum_parts += &part;
     }
     Ok(whole - sum_parts)
 }
@@ -2000,8 +2163,12 @@ pub fn local_o_information(
 }
 
 pub fn description_complexity(cov: &ArrayView2<f64>, idxs: Option<&[usize]>) -> f64 {
-    let n = idxs.map(|s| s.len()).unwrap_or_else(|| cov.nrows()) as f64;
-    dual_total_correlation(cov, idxs) / n
+    let n = idxs.map(|s| s.len()).unwrap_or_else(|| cov.nrows());
+    let dtc = dual_total_correlation(cov, idxs);
+    if n == 0 {
+        return if dtc.is_nan() { f64::NAN } else { 0.0 };
+    }
+    dtc / (n as f64)
 }
 
 pub fn local_description_complexity(
@@ -2009,28 +2176,433 @@ pub fn local_description_complexity(
     cov: Option<&ArrayView2<f64>>,
     idxs: Option<&[usize]>,
 ) -> Result<Array2<f64>, String> {
-    let n = idxs.map(|s| s.len()).unwrap_or_else(|| data.nrows()) as f64;
-    Ok(local_delta_k(1, data, cov, idxs)? / n)
+    let n = idxs.map(|s| s.len()).unwrap_or_else(|| data.nrows());
+    let dtc = local_delta_k(1, data, cov, idxs)?;
+    if n == 0 {
+        return Ok(dtc);
+    }
+    Ok(dtc / (n as f64))
+}
+
+fn exact_bigint_rank(kernel: &[Vec<num_bigint::BigInt>], cols: &[usize]) -> usize {
+    use num_bigint::BigInt;
+    use num_traits::Zero;
+
+    let d = kernel.len();
+    let m = cols.len();
+    if d == 0 || m == 0 {
+        return 0;
+    }
+    let mut a: Vec<Vec<BigInt>> = kernel
+        .iter()
+        .map(|row| cols.iter().map(|&c| row[c].clone()).collect())
+        .collect();
+    let mut rank = 0;
+    let mut prev = BigInt::from(1u8);
+    for col in 0..m {
+        let Some(piv_rel) = (rank..d).find(|&r| !a[r][col].is_zero()) else {
+            continue;
+        };
+        a.swap(rank, piv_rel);
+        let pivot = a[rank][col].clone();
+        for r in (rank + 1)..d {
+            let factor = a[r][col].clone();
+            for c in (col + 1)..m {
+                a[r][c] = (&a[r][c] * &pivot - &factor * &a[rank][c]) / &prev;
+            }
+            a[r][col] = BigInt::zero();
+        }
+        prev = pivot;
+        rank += 1;
+        if rank == d {
+            break;
+        }
+    }
+    rank
+}
+
+fn tc_finite_pseudodet_rank(
+    corr: &ArrayView2<f64>,
+    ids: &[usize],
+    rank: usize,
+) -> Result<f64, String> {
+    let k = ids.len();
+    if k <= 1 || rank == 0 {
+        return Ok(0.0);
+    }
+    if rank == 1 {
+        return Ok(-0.5 * (k as f64).ln());
+    }
+    let sub = submatrix(corr, ids);
+    let (mut evals, _) = crate::core_math::jacobi_symmetric_eigen(&sub.view());
+    evals.sort_unstable_by(|a, b| b.total_cmp(a));
+    if rank > evals.len() || evals[..rank].iter().any(|&v| !v.is_finite() || v <= 0.0) {
+        return Err("Rank-consistent pseudodeterminant failed".into());
+    }
+    let log_pdet: f64 = evals[..rank].iter().map(|v| v.ln()).sum();
+    Ok(-0.5 * log_pdet)
+}
+
+enum SingularCoInfoPlan {
+    ExactFullRank,
+    Limit(f64),
+    DropPos(usize),
+    FinitePart(Vec<(Vec<usize>, usize)>),
+}
+
+fn singular_co_information_plan_from_kernel(
+    n: usize,
+    kernel: &[Vec<num_bigint::BigInt>],
+) -> SingularCoInfoPlan {
+    use num_traits::Zero;
+    let d = kernel.len();
+    if d == 0 {
+        return SingularCoInfoPlan::ExactFullRank;
+    }
+    let exists_uninvolved = (0..n).any(|c| kernel.iter().all(|row| row[c].is_zero()));
+    let local_ids: Vec<usize> = (0..n).collect();
+    let mut mobius_nullity: i64 = 0;
+    let mut subset_ranks = Vec::new();
+    let mut exact_copy_drop: Option<usize> = None;
+    for k in 2..=n {
+        let sign: i64 = if k % 2 == 1 { 1 } else { -1 };
+        for s in combinations(&local_ids, k) {
+            let comp: Vec<usize> = (0..n).filter(|c| !s.contains(c)).collect();
+            let nullity_s = d - exact_bigint_rank(kernel, &comp);
+            let rank_s = k - nullity_s;
+            mobius_nullity += sign * (nullity_s as i64);
+            if k == 2 && rank_s == 1 && exact_copy_drop.is_none() {
+                exact_copy_drop = Some(s[1]);
+            }
+            subset_ranks.push((s, rank_s));
+        }
+    }
+    if mobius_nullity > 0 {
+        SingularCoInfoPlan::Limit(f64::NEG_INFINITY)
+    } else if mobius_nullity < 0 {
+        SingularCoInfoPlan::Limit(f64::INFINITY)
+    } else if !exists_uninvolved {
+        SingularCoInfoPlan::Limit(f64::NAN)
+    } else if let Some(drop_pos) = exact_copy_drop {
+        SingularCoInfoPlan::DropPos(drop_pos)
+    } else {
+        SingularCoInfoPlan::FinitePart(subset_ranks)
+    }
+}
+
+fn singular_co_information_plan(cov: &ArrayView2<f64>, ids: &[usize]) -> SingularCoInfoPlan {
+    let n = ids.len();
+    if let Some(kernel) = exact_covariance_kernel(cov, ids) {
+        return singular_co_information_plan_from_kernel(n, &kernel);
+    }
+    // Rounded / inexact floating-point covariance: require a single
+    // non-borderline full-matrix nullspace decision before declaring a limit.
+    let Some((d, dep, _)) = correlation_nullspace(cov, ids) else {
+        return SingularCoInfoPlan::Limit(f64::NAN);
+    };
+    if d == 1 {
+        if dep.len() == n {
+            return SingularCoInfoPlan::Limit(if n % 2 == 1 {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            });
+        }
+        if dep.len() == 2 {
+            return if is_proportional_pair(cov, ids, dep[0], dep[1]) {
+                SingularCoInfoPlan::DropPos(dep[1])
+            } else {
+                SingularCoInfoPlan::Limit(f64::NAN)
+            };
+        }
+        let local_ids: Vec<usize> = (0..n).collect();
+        let mut subset_ranks = Vec::new();
+        for k in 2..=n {
+            for s in combinations(&local_ids, k) {
+                let rank_s = if dep.iter().all(|p| s.contains(p)) {
+                    k - 1
+                } else {
+                    k
+                };
+                subset_ranks.push((s, rank_s));
+            }
+        }
+        return SingularCoInfoPlan::FinitePart(subset_ranks);
+    }
+    // Multi-dimensional numerical nullspace on a rounded covariance: keep one
+    // consistent basis from the full correlation matrix.
+    let sub = submatrix(cov, ids);
+    let corr = covariance_to_correlation(&sub.view());
+    let (evals, evecs) = crate::core_math::jacobi_symmetric_eigen(&corr.view());
+    let max_eval = evals.iter().copied().fold(0.0, f64::max);
+    let zero_limit = 3.5 * f64::EPSILON * ((n as f64) * max_eval).sqrt();
+    let pos_cols: Vec<usize> = evals
+        .iter()
+        .enumerate()
+        .filter(|&(_, &ev)| ev > zero_limit)
+        .map(|(idx, _)| idx)
+        .collect();
+    let r_full = pos_cols.len();
+    if r_full + d != n || r_full == 0 {
+        return SingularCoInfoPlan::Limit(f64::NAN);
+    }
+    let min_pos = pos_cols
+        .iter()
+        .map(|&c| evals[c])
+        .fold(f64::INFINITY, f64::min);
+    let sub_tol = 64.0 * f64::EPSILON * (n as f64) * max_eval;
+    let b = Array2::from_shape_fn((n, r_full), |(i, j)| {
+        evecs[[i, pos_cols[j]]] * evals[pos_cols[j]].sqrt()
+    });
+    let local_ids: Vec<usize> = (0..n).collect();
+    let mut mobius_nullity: i64 = 0;
+    let mut subset_ranks = Vec::new();
+    let mut exact_copy_drop: Option<usize> = None;
+    for k in 2..=n {
+        let sign: i64 = if k % 2 == 1 { 1 } else { -1 };
+        for s in combinations(&local_ids, k) {
+            let mut gram = Array2::<f64>::zeros((k, k));
+            for (a, &ia) in s.iter().enumerate() {
+                for (c, &ic) in s.iter().enumerate() {
+                    let dot: f64 = (0..r_full).map(|m| b[[ia, m]] * b[[ic, m]]).sum();
+                    gram[[a, c]] = dot;
+                }
+            }
+            let (sev, _) = crate::core_math::jacobi_symmetric_eigen(&gram.view());
+            if sev
+                .iter()
+                .any(|&v| v > sub_tol && v < 0.01 * min_pos)
+            {
+                return SingularCoInfoPlan::Limit(f64::NAN);
+            }
+            let rank_s = sev.iter().filter(|&&v| v > sub_tol).count();
+            let nullity_s = k.saturating_sub(rank_s);
+            mobius_nullity += sign * (nullity_s as i64);
+            if k == 2
+                && rank_s == 1
+                && exact_copy_drop.is_none()
+                && is_proportional_pair(cov, ids, s[0], s[1])
+            {
+                exact_copy_drop = Some(s[1]);
+            }
+            subset_ranks.push((s, rank_s));
+        }
+    }
+    let exists_uninvolved = dep.len() < n;
+    if mobius_nullity > 0 {
+        SingularCoInfoPlan::Limit(f64::NEG_INFINITY)
+    } else if mobius_nullity < 0 {
+        SingularCoInfoPlan::Limit(f64::INFINITY)
+    } else if !exists_uninvolved {
+        SingularCoInfoPlan::Limit(f64::NAN)
+    } else if let Some(drop_pos) = exact_copy_drop {
+        SingularCoInfoPlan::DropPos(drop_pos)
+    } else {
+        SingularCoInfoPlan::FinitePart(subset_ranks)
+    }
+}
+
+fn is_covariance_connected(cov: &ArrayView2<f64>, ids: &[usize]) -> bool {
+    let n = ids.len();
+    if n <= 1 {
+        return true;
+    }
+    let mut visited = vec![false; n];
+    let mut stack = vec![0usize];
+    visited[0] = true;
+    let mut count = 1usize;
+    while let Some(u) = stack.pop() {
+        let iu = ids[u];
+        for v in 0..n {
+            if !visited[v] {
+                let iv = ids[v];
+                if cov[[iu, iv]] != 0.0 || cov[[iv, iu]] != 0.0 {
+                    visited[v] = true;
+                    count += 1;
+                    stack.push(v);
+                }
+            }
+        }
+    }
+    count == n
+}
+
+/// True when `ids` has `4..=8` positive-variance coordinates and the graph of
+/// strong correlations (`|corr(i, j)| > threshold`) is disconnected, meaning
+/// co-information is governed by weak bridges that cancel against strong blocks.
+fn is_weakly_joined(cov: &ArrayView2<f64>, ids: &[usize], threshold: f64) -> bool {
+    let n = ids.len();
+    if !(4..=8).contains(&n) {
+        return false;
+    }
+    let mut stds = [0.0_f64; 8];
+    for (p, &i) in ids.iter().enumerate() {
+        let v = cov[[i, i]];
+        if !(v > 0.0 && v.is_finite()) {
+            return false;
+        }
+        stds[p] = v.sqrt();
+    }
+    let mut visited = [false; 8];
+    let mut stack = [0usize; 8];
+    let mut top = 1usize;
+    visited[0] = true;
+    let mut count = 1usize;
+    while top > 0 {
+        top -= 1;
+        let u = stack[top];
+        let iu = ids[u];
+        for v in 0..n {
+            if visited[v] {
+                continue;
+            }
+            let iv = ids[v];
+            let a = cov[[iu, iv]];
+            let b = cov[[iv, iu]];
+            if !a.is_finite() || !b.is_finite() {
+                return false;
+            }
+            let c = a.midpoint(b);
+            let corr = (c / stds[u].min(stds[v])) / stds[u].max(stds[v]);
+            if corr.abs() > threshold {
+                visited[v] = true;
+                stack[top] = v;
+                top += 1;
+                count += 1;
+            }
+        }
+    }
+    count < n
+}
+
+fn reduced_co_information_global(cov: &ArrayView2<f64>, reduced: &[usize]) -> f64 {
+    let sub = submatrix(cov, reduced);
+    if covariance_cholesky(&sub.view()).is_ok() {
+        return co_information(cov, Some(reduced));
+    }
+    if let Some(kernel) = exact_covariance_kernel(cov, reduced) {
+        if kernel.is_empty() {
+            return quadratic::exact_co_information(cov, reduced, None)
+                .map_or(f64::NAN, |v| v[0]);
+        }
+    }
+    co_information(cov, Some(reduced))
+}
+
+fn reduced_co_information_local(
+    data: &ArrayView2<f64>,
+    cov: Option<&ArrayView2<f64>>,
+    reduced: &[usize],
+) -> Result<Array2<f64>, String> {
+    if let Some(c) = cov {
+        let sub = submatrix(c, reduced);
+        if covariance_cholesky(&sub.view()).is_err() {
+            if let Some(kernel) = exact_covariance_kernel(c, reduced) {
+                if kernel.is_empty() {
+                    let vals = quadratic::exact_co_information(c, reduced, Some(data))?;
+                    return Ok(Array1::from_vec(vals).insert_axis(ndarray::Axis(0)));
+                }
+            }
+        }
+    }
+    local_co_information(data, cov, Some(reduced))
 }
 
 pub fn co_information(cov: &ArrayView2<f64>, idxs: Option<&[usize]>) -> f64 {
     let idxs_ = resolve_idxs(idxs, cov.nrows());
+    if cov.nrows() != cov.ncols() || idxs_.iter().any(|&i| i >= cov.nrows()) {
+        return f64::NAN;
+    }
+    if idxs_.is_empty() {
+        return if covariance_logdet(cov).is_nan() {
+            f64::NAN
+        } else {
+            0.0
+        };
+    }
     if idxs_.len() == 1 {
         return differential_entropy(cov, Some(&idxs_));
+    }
+    let sub = submatrix(cov, &idxs_);
+    if covariance_logdet(&sub.view()).is_nan() {
+        return f64::NAN;
+    }
+    if idxs_.iter().any(|&v| cov[[v, v]] == 0.0) {
+        return 0.0;
+    }
+    if idxs_.len() == 2 {
+        return total_correlation(cov, Some(&idxs_));
     }
     if idxs_.len() == 3 {
         return o_information(cov, Some(&idxs_));
     }
+    let tc_whole = total_correlation(cov, Some(&idxs_));
+    if tc_whole.is_nan() {
+        return f64::NAN;
+    }
+    if tc_whole == f64::INFINITY {
+        return match singular_co_information_plan(cov, &idxs_) {
+            SingularCoInfoPlan::ExactFullRank => {
+                quadratic::exact_co_information(cov, &idxs_, None).map_or(f64::NAN, |v| v[0])
+            }
+            SingularCoInfoPlan::Limit(v) => v,
+            SingularCoInfoPlan::DropPos(pos) => {
+                let reduced: Vec<usize> = idxs_
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| i != pos)
+                    .map(|(_, &v)| v)
+                    .collect();
+                reduced_co_information_global(cov, &reduced)
+            }
+            SingularCoInfoPlan::FinitePart(subset_ranks) => {
+                let corr = covariance_to_correlation(&sub.view());
+                let mut co = 0.0;
+                for (s, rank_s) in subset_ranks {
+                    let sign = if s.len() % 2 == 0 { 1.0 } else { -1.0 };
+                    let Ok(v) = tc_finite_pseudodet_rank(&corr.view(), &s, rank_s) else {
+                        return f64::NAN;
+                    };
+                    co += sign * v;
+                }
+                if co.is_finite() { co } else { f64::NAN }
+            }
+        };
+    }
+    if !is_covariance_connected(cov, &idxs_) {
+        return 0.0;
+    }
+    if let Some(vals) = walk::weak(cov, &idxs_, None) {
+        return vals[0];
+    }
     // At order >= 2 the coefficient of each individual entropy vanishes
     // by inclusion-exclusion. Sum signed TCs to retain weak dependence.
-    let mut co = 0.0;
+    let mut co = CompensatedSum::default();
+    let mut scale = 0.0_f64;
     for k in 2..=idxs_.len() {
         let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
         for s in combinations(&idxs_, k) {
-            co += sign * total_correlation(cov, Some(&s));
+            let tc = total_correlation(cov, Some(&s));
+            co += sign * tc;
+            scale = scale.max(tc.abs());
         }
     }
-    co
+    let total = co.total();
+    if idxs_.len() <= 8
+        && (!total.is_finite()
+            || (scale > 0.0 && total.abs() <= 1e-6 * scale)
+            || is_weakly_joined(cov, &idxs_, 0.002))
+    {
+        if let Some(v) = schur::fast(cov, &idxs_) {
+            return v;
+        }
+        if let Ok(vals) = quadratic::exact_co_information(cov, &idxs_, None) {
+            if vals[0].is_finite() {
+                return vals[0];
+            }
+        }
+    }
+    total
 }
 
 pub fn local_co_information(
@@ -2048,24 +2620,184 @@ pub fn local_co_information(
         return local_o_information(data, cov, Some(&ids));
     }
     let model = LocalGaussian::new(data, cov)?;
-    // The local inclusion-exclusion coefficients of the marginal
-    // surprisals cancel, exactly as they do for the global measure.
-    let mut co = Array2::<f64>::zeros((1, data.ncols()));
-    for k in 2..=ids.len() {
-        let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
-        for s in combinations(&ids, k) {
-            co.scaled_add(sign, &total_correlation_for(&model, &s)?);
+    if ids.is_empty() {
+        return Ok(Array2::zeros((1, data.ncols())));
+    }
+    if ids.iter().any(|&v| model.cov[[v, v]] == 0.0) {
+        if !model.fitted {
+            check_observed_support(&model.data.view(), &model.cov.view(), &ids)?;
+        } else if ids
+            .iter()
+            .any(|&v| model.data.row(v).iter().any(|x| !x.is_finite()))
+        {
+            return Err("Gaussian observations must be finite".into());
+        }
+        return Ok(Array2::zeros((1, data.ncols())));
+    }
+    if ids.len() == 2 {
+        return total_correlation_for(&model, &ids);
+    }
+    // For supplied covariances, certify exact kernel relations before
+    // floating-point Support::new can misclassify a distinct near-collinear channel.
+    if !model.fitted {
+        let sub = submatrix(&model.cov.view(), &ids);
+        if covariance_cholesky(&sub.view()).is_err() {
+            if let Some(kernel) = exact_covariance_kernel(&model.cov.view(), &ids) {
+                quadratic::check_kernel_support(&model.data.view(), &ids, &kernel)?;
+                return match singular_co_information_plan_from_kernel(ids.len(), &kernel) {
+                    SingularCoInfoPlan::ExactFullRank => {
+                        let vals = quadratic::exact_co_information(
+                            &model.cov.view(),
+                            &ids,
+                            Some(&model.data.view()),
+                        )?;
+                        Ok(Array1::from_vec(vals).insert_axis(ndarray::Axis(0)))
+                    }
+                    SingularCoInfoPlan::Limit(v) => Ok(Array2::from_elem((1, data.ncols()), v)),
+                    SingularCoInfoPlan::DropPos(pos) => {
+                        let reduced: Vec<usize> = ids
+                            .iter()
+                            .enumerate()
+                            .filter(|&(i, _)| i != pos)
+                            .map(|(_, &v)| v)
+                            .collect();
+                        reduced_co_information_local(data, cov, &reduced)
+                    }
+                    SingularCoInfoPlan::FinitePart(_) => {
+                        let mut co = Array2::<f64>::zeros((1, data.ncols()));
+                        for k in 2..=ids.len() {
+                            let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+                            for s in combinations(&ids, k) {
+                                co.scaled_add(
+                                    sign,
+                                    &local_tc_finite_for(&model, &s, (1, data.ncols()))?,
+                                );
+                            }
+                        }
+                        Ok(co)
+                    }
+                };
+            }
         }
     }
-    Ok(co)
+    let tc_all = total_correlation_for(&model, &ids)?;
+    let singular = tc_all.iter().all(|&v| v == f64::INFINITY)
+        && (model.fitted || total_correlation(&model.cov.view(), Some(&ids)) == f64::INFINITY);
+    if singular {
+        if model.fitted {
+            if let Some((1, dep)) = model.fitted_nullspace(&ids)? {
+                if dep.len() == 2 {
+                    let reduced: Vec<usize> = ids
+                        .iter()
+                        .enumerate()
+                        .filter(|&(i, _)| i != dep[1])
+                        .map(|(_, &v)| v)
+                        .collect();
+                    return local_co_information(data, None, Some(&reduced));
+                }
+                if dep.len() == ids.len() {
+                    let lim = if ids.len() % 2 == 1 {
+                        f64::NEG_INFINITY
+                    } else {
+                        f64::INFINITY
+                    };
+                    return Ok(Array2::from_elem((1, data.ncols()), lim));
+                }
+            }
+        }
+        return match singular_co_information_plan(&model.cov.view(), &ids) {
+            SingularCoInfoPlan::ExactFullRank => {
+                let vals = quadratic::exact_co_information(
+                    &model.cov.view(),
+                    &ids,
+                    Some(&model.data.view()),
+                )?;
+                Ok(Array1::from_vec(vals).insert_axis(ndarray::Axis(0)))
+            }
+            SingularCoInfoPlan::Limit(v) => Ok(Array2::from_elem((1, data.ncols()), v)),
+            SingularCoInfoPlan::DropPos(pos) => {
+                let reduced: Vec<usize> = ids
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| i != pos)
+                    .map(|(_, &v)| v)
+                    .collect();
+                reduced_co_information_local(data, cov, &reduced)
+            }
+            SingularCoInfoPlan::FinitePart(_) => {
+                let mut co = Array2::<f64>::zeros((1, data.ncols()));
+                for k in 2..=ids.len() {
+                    let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+                    for s in combinations(&ids, k) {
+                        co.scaled_add(sign, &local_tc_finite_for(&model, &s, (1, data.ncols()))?);
+                    }
+                }
+                Ok(co)
+            }
+        };
+    }
+    if !model.fitted && !is_covariance_connected(&model.cov.view(), &ids) {
+        return Ok(Array2::zeros((1, data.ncols())));
+    }
+    if let Some(vals) = walk::weak(&model.cov.view(), &ids, Some(&model.data.view())) {
+        return Ok(Array1::from_vec(vals).insert_axis(ndarray::Axis(0)));
+    }
+    if let Some(vals) = schur::local(&model.cov.view(), &ids, &model.data.view()) {
+        return Ok(Array1::from_vec(vals).insert_axis(ndarray::Axis(0)));
+    }
+    if is_weakly_joined(&model.cov.view(), &ids, 0.002) {
+        if let Ok(exact) =
+            quadratic::exact_co_information_kernel(&model.cov.view(), &ids, &model.data.view())
+        {
+            return Ok(exact);
+        }
+    }
+    // The local inclusion-exclusion coefficients of the marginal
+    // surprisals cancel, exactly as they do for the global measure.
+    let m = data.ncols();
+    let mut co = vec![CompensatedSum::default(); m];
+    for k in 2..ids.len() {
+        let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+        for s in combinations(&ids, k) {
+            let part = match total_correlation_for(&model, &s) {
+                Ok(part) => part,
+                Err(err) => {
+                    if !model.fitted && ids.len() <= 8 {
+                        return quadratic::exact_co_information_kernel(
+                            &model.cov.view(),
+                            &ids,
+                            &model.data.view(),
+                        )
+                        .or(Err(err));
+                    }
+                    return Err(err);
+                }
+            };
+            for t in 0..m {
+                co[t] += sign * part[[0, t]];
+            }
+        }
+    }
+    let full_sign = if ids.len() % 2 == 0 { 1.0 } else { -1.0 };
+    for t in 0..m {
+        co[t] += full_sign * tc_all[[0, t]];
+    }
+    if !model.fitted && ids.len() <= 8 && co.iter().any(|v| !v.total().is_finite()) {
+        if let Ok(exact) =
+            quadratic::exact_co_information_kernel(&model.cov.view(), &ids, &model.data.view())
+        {
+            return Ok(exact);
+        }
+    }
+    Ok(crate::spectra::row(co))
 }
 
 pub fn tse_complexity(num_samples: usize, cov: &ArrayView2<f64>, seed: u64) -> f64 {
     let n = cov.nrows();
     let tc_whole = total_correlation(cov, None);
-    // TSE averages cut MIs. A singleton determined by the remaining
-    // coordinates contributes an infinite term to that nonnegative sum.
-    if tc_whole == f64::INFINITY {
+    // TSE averages cut MIs. Propagate NaN on invalid covariances, and return
+    // +inf when a singleton is determined by the remaining coordinates.
+    if !tc_whole.is_finite() {
         return tc_whole;
     }
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
@@ -2105,6 +2837,14 @@ pub fn constrained_maximum_entropy_covariance(
     if n == 0 || logdet.is_nan() || cov.diag().iter().any(|&v| v <= 0.0) {
         return Err("Gaussian IPS needs a valid covariance with positive variances".into());
     }
+    let cov_sym = Array2::from_shape_fn((n, n), |(i, j)| {
+        if i == j {
+            cov[[i, i]]
+        } else {
+            let (a, b) = (cov[[i, j]], cov[[j, i]]);
+            if a == b { a } else { 0.5 * a + 0.5 * b }
+        }
+    });
     if let Some(ord) = order {
         if ord == 0 || ord > n {
             return Err(format!("order must be in 1..={}, got {}", n, ord));
@@ -2112,22 +2852,28 @@ pub fn constrained_maximum_entropy_covariance(
         if ord == 1 {
             let mut diag = Array2::<f64>::zeros((n, n));
             for i in 0..n {
-                diag[[i, i]] = cov[[i, i]];
+                diag[[i, i]] = cov_sym[[i, i]];
             }
             return Ok(diag);
         }
         // For order >= 2, all pairwise covariances are constrained, which uniquely determines
-        // the entire multivariate Gaussian covariance matrix!
-        return Ok(cov.to_owned());
+        // the entire multivariate Gaussian covariance matrix! Symmetrize any roundoff asymmetry.
+        return Ok(cov_sym);
     }
 
     let cliques = marginal_constraints.unwrap();
     if cliques.iter().any(|c| c.iter().enumerate().any(|(i, &v)| v >= n || c[..i].contains(&v))) {
         return Err("Each marginal must contain distinct, in-range indices".into());
     }
+    let all_pairs_covered = (0..n).all(|i| {
+        ((i + 1)..n).all(|j| cliques.iter().any(|c| c.contains(&i) && c.contains(&j)))
+    });
+    if all_pairs_covered {
+        return Ok(cov_sym);
+    }
     // IPS is equivariant under diagonal rescaling. Check the fit in
     // correlation units so tiny variances cannot satisfy it by accident.
-    let target = covariance_to_correlation(cov);
+    let target = covariance_to_correlation(&cov_sym.view());
     let mut k_mat = Array2::<f64>::eye(n);
     let mut sigma_cur = Array2::<f64>::eye(n);
     let inverses: Vec<_> = cliques
@@ -2171,15 +2917,15 @@ pub fn constrained_maximum_entropy_covariance(
             // If that correction leaves the PD cone, refine the fit.
             let mut fit = Array2::from_shape_fn((n, n), |(i, j)| {
                 let v = 0.5 * (sigma_cur[[i, j]] + sigma_cur[[j, i]]);
-                v * (cov[[i, i]].sqrt() * cov[[j, j]].sqrt())
+                v * (cov_sym[[i, i]].sqrt() * cov_sym[[j, j]].sqrt())
             });
             for i in 0..n {
-                fit[[i, i]] = cov[[i, i]];
+                fit[[i, i]] = cov_sym[[i, i]];
             }
             for c in cliques {
                 for &i in c {
                     for &j in c {
-                        fit[[i, j]] = cov[[i, j]];
+                        fit[[i, j]] = cov_sym[[i, j]];
                     }
                 }
             }
@@ -2316,10 +3062,16 @@ pub fn mmi_differential_redundancy_pid(
     target: &[usize],
     cov: &ArrayView2<f64>,
 ) -> f64 {
+    if atom.is_empty() {
+        return f64::NAN;
+    }
     let mut mn = f64::INFINITY;
     for a in atom {
         let idxs_x: Vec<usize> = a.iter().map(|&x| inputs[x]).collect();
         let mi = mutual_information(&idxs_x, target, cov);
+        if mi.is_nan() {
+            return f64::NAN;
+        }
         if mi < mn {
             mn = mi;
         }
@@ -2333,12 +3085,18 @@ pub fn mmi_differential_redundancy_phiid(
     target: &[usize],
     cov: &ArrayView2<f64>,
 ) -> f64 {
+    if atom.0.is_empty() || atom.1.is_empty() {
+        return f64::NAN;
+    }
     let mut mn = f64::INFINITY;
     for a in &atom.0 {
         let idxs_x: Vec<usize> = a.iter().map(|&x| inputs[x]).collect();
         for b in &atom.1 {
             let idxs_y: Vec<usize> = b.iter().map(|&y| target[y]).collect();
             let mi = mutual_information(&idxs_x, &idxs_y, cov);
+            if mi.is_nan() {
+                return f64::NAN;
+            }
             if mi < mn {
                 mn = mi;
             }
@@ -3157,7 +3915,10 @@ fn per_sample_spectrum(
         .map(|k| 0.5 - 0.5 * (TWO_PI * (k as f64) / (m as f64)).cos())
         .collect();
     let win_energy: f64 = window.iter().map(|w| w * w).sum();
-    let scale = if fs.is_finite() && fs > 0.0 {
+    let all_finite = idxs
+        .iter()
+        .all(|&r| data.row(r).iter().all(|v| v.is_finite()));
+    let scale = if all_finite && fs.is_finite() && fs > 0.0 {
         1.0 / (win_energy * n_segs as f64)
     } else {
         f64::NAN
@@ -3417,7 +4178,10 @@ impl<'a, 'd> Welch<'a, 'd> {
     }
 
     fn refine(&self, ids: &[usize], bins: &mut [f64], split: Option<usize>, entropy: Option<f64>) {
-        if ids.len() < 2 || bins.iter().all(|v| v.is_finite()) {
+        if ids.len() < 2
+            || bins.iter().all(|v| v.is_finite())
+            || self.s.iter().any(|z| !z.is_finite())
+        {
             return;
         }
         let Some(joint) = self.log_volume(ids) else {
@@ -3435,7 +4199,9 @@ impl<'a, 'd> Welch<'a, 'd> {
         for (f, bin) in bins.iter_mut().enumerate() {
             if bin.is_finite()
                 || !joint[f].is_finite()
-                || ids.iter().any(|&i| self.s[[f, i, i]].re <= 0.0)
+                || ids
+                    .iter()
+                    .any(|&i| !self.s[[f, i, i]].re.is_finite() || self.s[[f, i, i]].re <= 0.0)
             {
                 continue;
             }
@@ -3479,6 +4245,9 @@ pub fn differential_entropy_rate(
         .into_par_iter()
         .map(|f| {
             let mat = s.index_axis(ndarray::Axis(0), f);
+            if mat.iter().any(|z| !z.is_finite()) {
+                return f64::NAN;
+            }
             let Some(l) = spectral_factor(&mat, true) else {
                 return f64::NEG_INFINITY;
             };
@@ -3617,7 +4386,9 @@ pub fn irreducible_synergy(cov: &ArrayView2<f64>, inputs: &[usize]) -> Result<bo
     let val = o_information(cov, Some(inputs));
     // O subtracts up to n total correlations. Equality must not become
     // strict improvement, even when a deletion removes independent noise.
-    let tol = 32.0 * f64::EPSILON * inputs.len() as f64 * total_correlation(cov, Some(inputs));
+    let tc = total_correlation(cov, Some(inputs));
+    let scale = if tc.is_finite() { tc } else { val.abs() };
+    let tol = 32.0 * f64::EPSILON * inputs.len() as f64 * scale;
     if !val.is_finite() || val >= -tol {
         return Err("This only works for initially synergy-dominated subsets.".into());
     }
@@ -3658,6 +4429,18 @@ where
         || !(0.0 < cooling_rate && cooling_rate < 1.0)
     {
         return Err("Temperatures must be finite and positive with 0 < cooling_rate < 1.".into());
+    }
+    if iters_per_temperature == 0
+        || convergence_window == 0
+        || !convergence_threshold.is_finite()
+        || convergence_threshold < 0.0
+    {
+        return Err(
+            "iters_per_temperature and convergence_window must be positive with finite nonnegative convergence_threshold.".into(),
+        );
+    }
+    if cov.nrows() != cov.ncols() {
+        return Err("Covariance matrix must be square.".into());
     }
     let n_total = cov.nrows();
     if size == 0 || size >= n_total {

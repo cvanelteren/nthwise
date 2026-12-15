@@ -89,11 +89,19 @@ def test_readme_figure_matches_default_website_view(theme, readme):
         assert f"({row['rust_ms']:.3g} ms)" in labels
 
 
-def test_readme_uses_published_measurements(readme):
+def test_readme_uses_current_measurements(readme):
     section = readme["section"]()
     assert section in (ROOT / "README.md").read_text()
     assert "#release-benchmarks" in section
     data = json.loads((BENCH / "revisions/pypi/suite.json").read_text())
+    version = json.loads((BENCH / "results.json").read_text())["nthwise"]
+    if data["labels"][-1] == f"v{version}":
+        assert "PyPI benchmarks" in section
+    else:
+        data = json.loads((BENCH / "revisions/suite.json").read_text())
+        assert "Release build benchmarks" in section
+        assert "PyPI benchmarks" not in section
+    assert data["labels"][-1] == f"v{version}"
     assert all(label in section for label in data["labels"][-2:])
     assert f"over {data['rounds']} rounds" in section
 
@@ -111,6 +119,7 @@ def test_readme_sums_medians_before_comparing_releases(readme):
     }
     summary = readme["release_summary"]
     text = summary(suite, "2")
+    assert summary(suite, "2", published=False) == text.replace("PyPI", "Release build")
     assert "2 discrete PID tasks" in text and "2× faster" in text
     assert "3-task CPU suite" in text and "5.0% longer" in text
     assert "20.0 ms → 21.0 ms" in text
@@ -152,9 +161,13 @@ def test_release_comparison(source):
     assert pair["versions"] == pid["versions"]
     versions = ["v" + v for v in pair["versions"]]
     assert suite["labels"][-2:] == versions
-    assert (
-        pair["versions"][1]
-        == json.loads((BENCH / "results.json").read_text())["nthwise"]
+    latest = json.loads((BENCH / "results.json").read_text())["nthwise"]
+    candidate = json.loads((BENCH / "revisions/suite.json").read_text())
+    assert candidate["labels"][-1] == f"v{latest}"
+    # At tag time, PyPI still has the preceding release. The complete pair
+    # must match either the current or the preceding pair of builds.
+    assert versions == candidate["labels"][-2:] or (
+        source == "pypi" and versions == candidate["labels"][-3:-1]
     )
     assert pair["max_gaussian_difference"] < 2e-10
     times = suite["samples"]
@@ -206,12 +219,12 @@ def test_gpu_figure_values():
     warm = {int(r["samples"]): r for r in rows if r["timing"] == "warm"}
     for row in rows:
         assert 0 <= int(row["rtx_wins"]) <= int(row["runs"])
-    for size, rtx, radeon in [(1024, 1.08, 0.90), (100000, 0.73, 1.31)]:
+    for size, rtx, radeon in [(1024, 1.07, 0.90), (100000, 0.75, 1.24)]:
         row = warm[size]
         assert int(row["runs"]) == 60
         assert round(float(row["cpu_ms"]) / float(row["rtx_ms"]), 2) == rtx
         assert round(float(row["cpu_ms"]) / float(row["radeon_ms"]), 2) == radeon
-    for size, first in [(100000, 14), (20000, 171)]:
+    for size, first in [(100000, 12), (20000, 174)]:
         runs = [
             r for r in rows if r["timing"] == "session" and int(r["samples"]) == size
         ]

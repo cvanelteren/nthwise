@@ -68,7 +68,55 @@ fn moments(series: &mut [f64], center: bool) -> (CompensatedSum, CompensatedSum)
 }
 
 pub(super) fn sample_radius(x: &mut [f64], r: f64) -> f64 {
-    r * moments(x, false).1.total()
+    if r.is_infinite() && r > 0.0 {
+        return f64::INFINITY;
+    }
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    let mut magnitude = 0.0_f64;
+    for &v in x.iter() {
+        lo = lo.min(v);
+        hi = hi.max(v);
+        magnitude = magnitude.max(v.abs());
+    }
+    if magnitude == 0.0 || lo == hi {
+        return 0.0;
+    }
+    // Compute the population SD on a temporary copy so `moments` can apply its
+    // own power-of-two scaling without disturbing ordinary-scale inputs.
+    // For subnormal signals (magnitude < MIN_POSITIVE), lift by an exact power
+    // of two first so `copy` sits in [1, 2) with zero rounding loss.
+    let unit1 = binary_unit(magnitude);
+    let mut copy: Vec<f64> = x.iter().map(|&v| v / unit1).collect();
+    let copy_mag = copy.iter().map(|v| v.abs()).fold(0.0, f64::max);
+    let unit2 = if copy_mag > 0.0 && copy_mag < 1.0 {
+        let u = binary_unit(copy_mag);
+        for v in &mut copy {
+            *v /= u;
+        }
+        u
+    } else {
+        1.0
+    };
+    let mut mom_buf = copy.clone();
+    let sd_scaled = moments(&mut mom_buf, false).1.total();
+    let sd_unscaled = (sd_scaled * unit2) * unit1;
+    let radius_unscaled = r * sd_unscaled;
+    // Stay in original units whenever span, SD, and radius are normal finite
+    // values (matching the documented rounded-SD convention bit-for-bit).
+    // At extreme scales where `hi - lo` or `r * sd` overflows, or `sd` / `r * sd`
+    // underflows into subnormals/zero, keep both `x` and `radius` in the exact
+    // power-of-two scaled coordinates (`copy`, `r * sd_scaled`).
+    let need_rescale = !(hi - lo).is_finite()
+        || !radius_unscaled.is_finite()
+        || (sd_scaled > 0.0 && sd_unscaled < f64::MIN_POSITIVE)
+        || (sd_scaled > 0.0 && r > 0.0 && radius_unscaled < f64::MIN_POSITIVE);
+    if need_rescale {
+        x.copy_from_slice(&copy);
+        r * sd_scaled
+    } else {
+        radius_unscaled
+    }
 }
 
 /// At r=0 compare standardized coordinates exactly. Write a row as

@@ -138,9 +138,16 @@ def marginalize_out(idxs: tuple, joint_distribution: dict[tuple, float]) -> dict
     if not joint_distribution:
         raise ValueError("A probability distribution must be nonempty.")
     n = len(next(iter(joint_distribution)))
-    if any(not isinstance(i, (int, np.integer)) or not 0 <= i < n for i in idxs):
+    idxs = tuple(idxs)
+    if any(
+        isinstance(i, (bool, np.bool_))
+        or not isinstance(i, (int, np.integer))
+        or not 0 <= i < n
+        for i in idxs
+    ):
         raise ValueError("Variable indices must be in range.")
-    residuals = tuple(i for i in range(n) if i not in idxs)
+    removed = set(idxs)
+    residuals = tuple(i for i in range(n) if i not in removed)
     return get_marginal_distribution(residuals, joint_distribution)
 
 
@@ -159,6 +166,8 @@ def get_all_marginal_distributions(
     dict of tuple to dict
         Mapping from each non-empty variable-index tuple to its marginal distribution.
     """
+    if not joint_distribution:
+        raise ValueError("A probability distribution must be nonempty.")
     n = len(next(iter(joint_distribution)))
     sources = [s for s in make_powerset(range(n)) if s]
     return {s: get_marginal_distribution(s, joint_distribution) for s in sources}

@@ -7,15 +7,16 @@ import numpy as np
 
 from .. import _core
 from .._typing import NDArray
+from ..utils.utils import _real_array
 
 NormalizingFlow = _core.neural.NormalizingFlow
 
 
 def _to_f64_2d(data: Any) -> NDArray[np.float64]:
     if hasattr(data, "detach"):
-        arr = data.detach().cpu().numpy()
+        arr = _real_array(data.detach().cpu().numpy(), "Flow input")
     else:
-        arr = np.asarray(data)
+        arr = _real_array(data, "Flow input")
     if arr.ndim == 1:
         arr = arr[:, None]
     arr = np.ascontiguousarray(arr, dtype=np.float64)

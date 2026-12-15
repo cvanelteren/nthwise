@@ -607,11 +607,15 @@ fn mi_scores<const LOCAL: bool>(
             ptw.insert((sx.to_vec(), sy.to_vec()), mi);
         }
     }
-    let complete = marginal_x.len().checked_mul(marginal_y.len()) == Some(marginal_xy.len());
-    let mean = avg.bits(complete, || {
+    let table_complete = marginal_x.len().checked_mul(marginal_y.len()) == Some(marginal_xy.len());
+    let mean = avg.bits(table_complete, || {
         missing_product_mass(marginal_xy, [nx, idxs_xy.len()])
     });
-    if mean < 1e-10 && complete {
+    let positive_x = marginal_x.values().filter(|&&p| p > 0.0).count();
+    let positive_y = marginal_y.values().filter(|&&p| p > 0.0).count();
+    let positive_xy = marginal_xy.probs.iter().filter(|&&p| p > 0.0).count();
+    let positive_complete = positive_x.checked_mul(positive_y) == Some(positive_xy);
+    if mean < 1e-10 && positive_complete {
         match block_relation(marginal_xy, nx, dist) {
             Relation::Independent => {
                 for score in ptw.values_mut() {
@@ -645,6 +649,9 @@ fn cmi_scores<const LOCAL: bool>(
     // nearly equal conditional entropies erases weak associations.
     let mut groups: FxHashMap<State, Vec<(State, f64)>> = FxHashMap::default();
     for (s, &p) in dist.states.iter().zip(&dist.probs) {
+        if p == 0.0 {
+            continue;
+        }
         groups
             .entry(reduce_state(s, idxs_z))
             .or_default()
@@ -883,6 +890,16 @@ pub fn o_information(dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
 }
 
 pub fn description_complexity(dist: &DiscreteDist) -> (FxHashMap<State, f64>, f64) {
+    if dist.n_vars == 0 {
+        let ptw = dist
+            .states
+            .iter()
+            .zip(&dist.probs)
+            .filter(|&(_, &p)| p > 0.0)
+            .map(|(s, _)| (s.clone(), 0.0))
+            .collect();
+        return (ptw, 0.0);
+    }
     let n = dist.n_vars as f64;
     let (mut ptw, avg) = delta_k(1, dist);
     for v in ptw.values_mut() {
@@ -1067,11 +1084,23 @@ impl ConstraintPlan {
                 sums[b] += (v - maxima[b]).exp();
             }
         }
-        for ((&b, v), prob) in self.state_to_bin.iter().zip(log_q).zip(q) {
+        let mut total = CompensatedSum::default();
+        for ((&b, v), prob) in self.state_to_bin.iter().zip(log_q.iter_mut()).zip(q.iter_mut()) {
             if v.is_finite() {
                 let fraction = (*v - maxima[b]) - sums[b].ln();
                 *v = self.target_probs[b].ln() + fraction;
                 *prob = v.exp();
+                total += *prob;
+            }
+        }
+        let total = total.total();
+        if total > 0.0 && total.is_finite() && total != 1.0 {
+            let log_total = total.ln();
+            for (v, prob) in log_q.iter_mut().zip(q.iter_mut()) {
+                if v.is_finite() {
+                    *v -= log_total;
+                    *prob /= total;
+                }
             }
         }
     }
@@ -1195,6 +1224,40 @@ fn check_maxent_law(dist: &DiscreteDist) -> Result<(), String> {
     Ok(())
 }
 
+struct MaxEntSolution {
+    dist: DiscreteDist,
+    // Finite log-probabilities for states whose exp(log_q) underflowed to 0.0 in binary64.
+    underflow_logs: FxHashMap<State, f64>,
+}
+
+fn kl_against_maxent(posterior: &DiscreteDist, prior: &MaxEntSolution) -> Result<f64, String> {
+    if prior.underflow_logs.is_empty() {
+        return kullback_leibler_divergence(posterior, &prior.dist).map(|(_, avg)| avg);
+    }
+    let mut sum = CompensatedSum::default();
+    for (s, &p) in posterior.states.iter().zip(&posterior.probs) {
+        if p <= 0.0 {
+            continue;
+        }
+        let q = prior.dist.get(s).unwrap_or(0.0);
+        if q > 0.0 {
+            sum += kl_cell(p, q).1;
+        } else if let Some(&log_q) = prior.underflow_logs.get(s) {
+            sum += p * (p.ln() - log_q) - p;
+        } else {
+            return Err(
+                "The support set of the prior must be a superset of the posterior".into(),
+            );
+        }
+    }
+    for (s, &q) in prior.dist.states.iter().zip(&prior.dist.probs) {
+        if q > 0.0 && posterior.get(s).unwrap_or(0.0) == 0.0 {
+            sum += q;
+        }
+    }
+    Ok((sum.total() / LOG_2).max(0.0))
+}
+
 pub fn constrained_maximum_entropy_distributions(
     dist: &DiscreteDist,
     marginal_constraints: Option<&[Vec<usize>]>,
@@ -1202,6 +1265,16 @@ pub fn constrained_maximum_entropy_distributions(
     max_iters: usize,
     tol: f64,
 ) -> Result<DiscreteDist, String> {
+    solve_maxent(dist, marginal_constraints, order, max_iters, tol).map(|sol| sol.dist)
+}
+
+fn solve_maxent(
+    dist: &DiscreteDist,
+    marginal_constraints: Option<&[Vec<usize>]>,
+    order: Option<usize>,
+    max_iters: usize,
+    tol: f64,
+) -> Result<MaxEntSolution, String> {
     if marginal_constraints.is_some() == order.is_some() {
         return Err("Give just one: fixed constraints or marginal order.".into());
     }
@@ -1280,7 +1353,10 @@ pub fn constrained_maximum_entropy_distributions(
                 (s, p)
             })
             .collect();
-        return Ok(DiscreteDist::from_pairs(pairs));
+        return Ok(MaxEntSolution {
+            dist: DiscreteDist::from_pairs(pairs),
+            underflow_logs: FxHashMap::default(),
+        });
     }
 
     let fixed_joint = constraints.iter().any(|c| c.len() == n);
@@ -1292,9 +1368,10 @@ pub fn constrained_maximum_entropy_distributions(
             .map(|s| dist.get(s).unwrap_or(0.0))
             .collect();
         let q = if fixed_joint { p } else { binary_maxent(&p) };
-        return Ok(DiscreteDist::from_pairs(
-            grid_states.into_iter().zip(q).collect(),
-        ));
+        return Ok(MaxEntSolution {
+            dist: DiscreteDist::from_pairs(grid_states.into_iter().zip(q).collect()),
+            underflow_logs: FxHashMap::default(),
+        });
     }
 
     // Precompute compact index mappings for each constraint.
@@ -1364,9 +1441,18 @@ pub fn constrained_maximum_entropy_distributions(
         // particularly on the boundary of the simplex.
         let feasible = plans.iter().all(|plan| plan.satisfied(&q, &mut work, tol));
         if feasible {
-            return Ok(DiscreteDist::from_pairs(
-                grid_states.into_iter().zip(q).collect(),
-            ));
+            let mut underflow_logs = FxHashMap::default();
+            if let Some(ref log_q) = logs {
+                for ((s, &prob), &lp) in grid_states.iter().zip(&q).zip(log_q) {
+                    if prob == 0.0 && lp.is_finite() {
+                        underflow_logs.insert(s.clone(), lp);
+                    }
+                }
+            }
+            return Ok(MaxEntSolution {
+                dist: DiscreteDist::from_pairs(grid_states.into_iter().zip(q).collect()),
+                underflow_logs,
+            });
         }
     }
     Err("IPF did not match all constrained marginals within tolerance".into())
@@ -1411,7 +1497,7 @@ pub fn connected_information(
     // Measuring a small residual directly avoids subtracting two large
     // total correlations with slightly different fitted marginals.
     let mut remaining = mean_total_correlation(dist);
-    let mut previous: Option<DiscreteDist> = None;
+    let mut previous: Option<MaxEntSolution> = None;
     let mut profile = Vec::with_capacity(max_ord - 1);
     for order in 2..=max_ord {
         if order == dist.n_vars || remaining == 0.0 {
@@ -1419,15 +1505,15 @@ pub fn connected_information(
             remaining = 0.0;
             continue;
         }
-        let q = constrained_maximum_entropy_distributions(dist, None, Some(order), 10_000, 1e-10)?;
-        let residual = kullback_leibler_divergence(dist, &q)?.1;
+        let q = solve_maxent(dist, None, Some(order), 10_000, 1e-10)?;
+        let residual = kl_against_maxent(dist, &q)?;
         if residual > 0.99 * remaining {
             // Conversely, if the gain itself is small, compute the
             // adjacent projection divergence. A gain cannot exceed the
             // remaining TC, even when two fits agree within solver error.
             let gain = match &previous {
-                None => mean_total_correlation(&q),
-                Some(prior) => kullback_leibler_divergence(&q, prior)?.1,
+                None => mean_total_correlation(&q.dist),
+                Some(prior) => kl_against_maxent(&q.dist, prior)?,
             };
             let gain = gain.min(remaining);
             profile.push(gain);
@@ -1499,7 +1585,10 @@ pub fn local_precompute_sources(
         .collect();
 
     let mut out = FxHashMap::default();
-    for s in &dist.states {
+    for (s, &p) in dist.states.iter().zip(&dist.probs) {
+        if p <= 0.0 {
+            continue;
+        }
         let mut entry = FxHashMap::default();
         for (src, marg) in &marginals {
             let h = marg.get(&reduce_state(s, src)).copied().unwrap_or(0.0);
@@ -2275,6 +2364,9 @@ fn block_relation(dist: &DiscreteDist, split: usize, original: &DiscreteDist) ->
     let (x0, y0) = dist.states[i].split_at(split);
     let (mut rows, mut cols, mut cells) = (0usize, 0usize, 0usize);
     let mut buffer = dist.states[i].clone();
+    let positive_orig = original.probs.iter().filter(|&&p| p > 0.0).count();
+    let positive_dist = dist.probs.iter().filter(|&&p| p > 0.0).count();
+    let collapsed = positive_dist < positive_orig;
     for (state, &p) in dist.states.iter().zip(&dist.probs) {
         if p == 0.0 {
             continue;
@@ -2292,7 +2384,7 @@ fn block_relation(dist: &DiscreteDist, split: usize, original: &DiscreteDist) ->
         buffer[..split].copy_from_slice(x0);
         buffer[split..].copy_from_slice(y);
         let b = dist.get(&buffer).unwrap_or(0.0);
-        if !product_within_roundoff(p, dist.probs[i], a, b, dist.len() < original.len()) {
+        if !product_within_roundoff(p, dist.probs[i], a, b, collapsed) {
             independent = false;
             let (u, v) = (p * dist.probs[i], a * b);
             if !u.is_normal() || !v.is_normal() || (u - v).abs() > 1e-4 * u.max(v) {
@@ -2305,8 +2397,7 @@ fn block_relation(dist: &DiscreteDist, split: usize, original: &DiscreteDist) ->
     }
     // A positive extra cell can disappear when two states coalesce. A
     // rank-one test on just the rounded projection would miss its effect.
-    let hidden =
-        dist.len() < original.len() && original.probs.iter().any(|&p| p > 0.0 && p <= f64::EPSILON);
+    let hidden = collapsed && original.probs.iter().any(|&p| p > 0.0 && p <= f64::EPSILON);
     if rows == 1 || cols == 1 || (independent && !hidden) {
         Independent
     } else {
@@ -3154,6 +3245,9 @@ fn encode_columns(data: &ArrayView2<i64>, rows: &[usize]) -> Vec<u64> {
 
 pub fn lempel_ziv_total_correlation(data: &ArrayView2<i64>) -> f64 {
     let n_vars = data.nrows();
+    if n_vars <= 1 {
+        return 0.0;
+    }
     let mut sum_marginals = 0.0;
     for i in 0..n_vars {
         let row_enc = encode_columns(data, &[i]);

@@ -17,6 +17,9 @@ fn sum_powers(mut values: impl ExactSizeIterator<Item = f64>) -> f64 {
             let a = values.next().unwrap();
             let b = values.next().unwrap();
             let c = values.next().unwrap();
+            if a.is_nan() || b.is_nan() || c.is_nan() {
+                return f64::NAN;
+            }
             // A query inside one of the box intervals leaves at most
             // two nonzero terms. Their sum is already order independent.
             if a == 0.0 || b == 0.0 || c == 0.0 {
@@ -54,20 +57,24 @@ pub(crate) fn lp_norm(mut values: impl ExactSizeIterator<Item = f64> + Clone, p:
         return sum_powers(values);
     }
     if p == 2.0 {
-        // Avoid a second scan for a two-coordinate projection, including
-        // boxes containing the query. A zero square may also be underflow.
-        if values.len() == 2 {
+        // Only take the unscaled square-sum path when squares >= dim * 1e-285
+        // and finite, so individual subnormal squares (<= 2.225e-308) can never
+        // sum back into the normal range with lost precision and cause a
+        // non-monotonic jump against scaled_norm.
+        let dim = values.len();
+        let min_safe_sq = (dim as f64) * 1.0e-285;
+        if dim == 2 {
             let mut pair = values.clone();
             let x = pair.next().unwrap();
             let y = pair.next().unwrap();
             let sq = x * x + y * y;
-            if sq.is_normal() || (x == 0.0 && y == 0.0) {
+            if (sq >= min_safe_sq && sq.is_finite()) || (x == 0.0 && y == 0.0) {
                 return sq.sqrt();
             }
             return scaled_norm(values, p);
         }
         let squares = sum_powers(values.clone().map(|x| x * x));
-        if squares.is_normal() {
+        if squares >= min_safe_sq && squares.is_finite() {
             return squares.sqrt();
         }
     }
@@ -76,9 +83,19 @@ pub(crate) fn lp_norm(mut values: impl ExactSizeIterator<Item = f64> + Clone, p:
 
 #[inline(never)]
 fn scaled_norm(values: impl ExactSizeIterator<Item = f64> + Clone, p: f64) -> f64 {
-    let (largest, active) = values.clone().fold((0.0_f64, 0usize), |(high, count), v| {
-        (high.max(v), count + usize::from(v != 0.0))
-    });
+    let mut largest = 0.0_f64;
+    let mut active = 0usize;
+    for v in values.clone() {
+        if v.is_nan() {
+            return f64::NAN;
+        }
+        if v > largest {
+            largest = v;
+        }
+        if v != 0.0 {
+            active += 1;
+        }
+    }
     // A one-axis distance is identical to its scalar projection.
     // Taking a noninteger power and its inverse can shift that tie.
     if p.is_infinite() || active <= 1 || !largest.is_finite() {
@@ -88,7 +105,8 @@ fn scaled_norm(values: impl ExactSizeIterator<Item = f64> + Clone, p: f64) -> f6
         // Scaling by a coordinate can round equal squared lengths in
         // opposite directions. KSG counts points strictly inside a ball.
         let unit = crate::core_math::binary_unit(largest);
-        return unit * sum_powers(values.map(|x| (x / unit).powi(2))).sqrt();
+        let raw = unit * sum_powers(values.map(|x| (x / unit).powi(2))).sqrt();
+        return if raw.is_nan() { f64::NAN } else { raw.max(largest) };
     }
     // Choose an even binary exponent so equal sums of integer or
     // half-integer powers stay equal. Scaled values are below four.
@@ -112,7 +130,51 @@ fn scaled_norm(values: impl ExactSizeIterator<Item = f64> + Clone, p: f64) -> f6
     } else {
         root
     };
-    unit * root
+    let raw = unit * root;
+    // Every Lp norm satisfies ||v||_p >= max_i |v_i|. Clamp to largest so
+    // non-exact powf/root rounding on a tiny second coordinate never drops
+    // below a one-axis projection.
+    if raw.is_nan() {
+        f64::NAN
+    } else {
+        raw.max(largest)
+    }
+}
+
+#[inline]
+fn max_nan(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+/// Widen a bounding-box distance slightly for finite Lp norms so non-exact
+/// libm powf/root rounding can never falsely prune or bulk-accept a subtree.
+#[inline]
+fn widen_lp_bound(d: f64, upper: bool) -> f64 {
+    if !d.is_finite() || d == 0.0 {
+        return d;
+    }
+    const SLACK: f64 = 64.0 * f64::EPSILON;
+    if upper {
+        let scaled = d * (1.0 + SLACK);
+        if scaled > d {
+            scaled
+        } else {
+            f64::from_bits(d.to_bits().saturating_add(4))
+        }
+    } else {
+        let scaled = d * (1.0 - SLACK);
+        if scaled < d {
+            scaled
+        } else {
+            f64::from_bits(d.to_bits().saturating_sub(4))
+        }
+    }
 }
 
 /// KSG-2 must measure each projected boundary with exactly the norm
@@ -159,6 +221,15 @@ struct Lp(f64);
 
 impl Norm for Lp {
     #[inline]
+    fn bound(self, d: f64, _dim: usize, upper: bool) -> f64 {
+        if self.0.is_finite() {
+            widen_lp_bound(d, upper)
+        } else {
+            d
+        }
+    }
+
+    #[inline]
     fn count_leaf<const STRICT: bool>(self, points: &[f64], q: &[f64], r: f64) -> Option<usize> {
         if self.0 != 2.0 {
             return None;
@@ -187,13 +258,22 @@ struct Product {
 
 impl Norm for Product {
     #[inline]
+    fn bound(self, d: f64, _dim: usize, upper: bool) -> f64 {
+        if self.p.is_finite() {
+            widen_lp_bound(d, upper)
+        } else {
+            d
+        }
+    }
+
+    #[inline]
     fn norm(self, dim: usize, diff: impl Fn(usize) -> f64) -> f64 {
         let dist = |i, j| lp_norm((i..j).map(&diff), self.p);
-        let d = dist(0, self.first).max(dist(self.first, self.second));
+        let d = max_nan(dist(0, self.first), dist(self.first, self.second));
         if self.second == dim {
             d
         } else {
-            d.max(dist(self.second, dim))
+            max_nan(d, dist(self.second, dim))
         }
     }
 }
@@ -216,6 +296,9 @@ impl Norm for Chebyshev {
         let mut largest = 0.0;
         for i in 0..dim {
             let d = diff(i);
+            if d.is_nan() {
+                return f64::NAN;
+            }
             if d > largest {
                 largest = d;
             }
@@ -261,7 +344,7 @@ fn count_euclidean<const D: usize, const STRICT: bool>(
     debug_assert!(matches!(D, 2 | 3));
     let q: &[f64; D] = q.try_into().unwrap();
     let mut total = 0;
-    if !(radius > 2.0 * f64::MIN_POSITIVE.sqrt() && radius < 0.5 * f64::MAX.sqrt()) {
+    if !(radius > 1.0e-140 && radius < 0.5 * f64::MAX.sqrt()) {
         return None;
     }
     let limit = radius * radius;
@@ -487,6 +570,9 @@ impl KdTree {
         metric.norm(q.len(), |d| {
             let left = -metric.gap(q[d], bmin[d]);
             let right = metric.gap(q[d], bmax[d]);
+            if left.is_nan() || right.is_nan() {
+                return f64::NAN;
+            }
             let gap = if left > right { left } else { right };
             if gap > 0.0 { gap } else { 0.0 }
         })
@@ -499,6 +585,9 @@ impl KdTree {
             // given by max(q - min, max - q), even outside the interval.
             let left = metric.gap(q[d], bmin[d]);
             let right = -metric.gap(q[d], bmax[d]);
+            if left.is_nan() || right.is_nan() {
+                return f64::NAN;
+            }
             if left > right { left } else { right }
         })
     }
@@ -572,7 +661,7 @@ impl KdTree {
             } => {
                 if best.len() == k {
                     let min_d = Self::bbox_min_dist(q, bbox_min, bbox_max, metric);
-                    if min_d > best[k - 1].0 {
+                    if metric.bound(min_d, q.len(), false) > best[k - 1].0 {
                         return;
                     }
                 }
@@ -583,7 +672,7 @@ impl KdTree {
                 };
                 self.knn_search(near, q, k, metric, best);
                 let plane_dist = (q[*split_dim] - *split_val).abs();
-                if best.len() < k || plane_dist <= best[k - 1].0 {
+                if best.len() < k || !(plane_dist > best[k - 1].0) {
                     self.knn_search(far, q, k, metric, best);
                 }
             }
@@ -761,11 +850,11 @@ impl KdTree {
                 ..
             } => {
                 let min_d = Self::bbox_min_dist(q, bbox_min, bbox_max, metric);
-                if !inside(metric.bound(min_d, q.len(), false)) {
+                if !min_d.is_nan() && !inside(metric.bound(min_d, q.len(), false)) {
                     return 0;
                 }
                 let max_d = Self::bbox_max_dist(q, bbox_min, bbox_max, metric);
-                if inside(metric.bound(max_d, q.len(), true)) {
+                if !max_d.is_nan() && inside(metric.bound(max_d, q.len(), true)) {
                     return *count;
                 }
                 self.count_ball_node::<STRICT>(*left, q, radius, metric)
@@ -800,6 +889,18 @@ impl KdTree {
         metric: impl Norm,
     ) -> Vec<usize> {
         let (dim, n_q) = queries.dim();
+        let finite_points = if eps.iter().any(|&r| r.is_infinite() && r > 0.0) {
+            Some(
+                (0..self.n_points)
+                    .filter(|&j| {
+                        let base = j * dim;
+                        self.coords[base..base + dim].iter().all(|v| v.is_finite())
+                    })
+                    .count(),
+            )
+        } else {
+            None
+        };
         (0..n_q)
             .into_par_iter()
             .map_init(
@@ -815,7 +916,11 @@ impl KdTree {
                     if q.iter().any(|x| x.is_nan()) {
                         return 0;
                     }
-                    let cnt = if strict {
+                    let cnt = if r.is_infinite() && r > 0.0 && q.iter().all(|x| x.is_finite()) {
+                        // Any two finite points have finite Minkowski distance < +inf
+                        // even if a raw coordinate difference overflows f64::MAX.
+                        finite_points.unwrap_or(0)
+                    } else if strict {
                         self.count_ball_node::<true>(self.root, q, r, metric)
                     } else {
                         self.count_ball_node::<false>(self.root, q, r, metric)
@@ -847,6 +952,10 @@ impl KdTree {
                 .map(|i| {
                     let x = row[i];
                     let r = eps[i];
+                    if r.is_infinite() && r > 0.0 && x.is_finite() {
+                        let finite_cnt = sorted.iter().filter(|v| v.is_finite()).count();
+                        return finite_cnt.saturating_sub(1);
+                    }
                     // Compare the differences themselves. Forming x ± r
                     // first can round a tied boundary to the wrong side.
                     let (lo, hi) = if strict {
@@ -1158,5 +1267,152 @@ mod tests {
         assert_eq!(nonstrict[0], 1);
         assert_eq!(nonstrict[50], 2);
         assert_eq!(nonstrict[99], 1);
+    }
+
+    #[test]
+    fn randomized_kdtree_matches_bruteforce_across_norms_and_scales() {
+        use rand::{Rng, SeedableRng};
+        use rand_chacha::ChaCha8Rng;
+
+        let mut rng = ChaCha8Rng::seed_from_u64(20261214);
+        let norms = [1.0, 1.5, 2.0, 3.0, 7.5, 300.0, f64::INFINITY];
+        let scales = [1e-150, 1.0, 1e150];
+
+        for &dim in &[1usize, 2, 3, 4] {
+            for &n in &[17usize, 55] {
+                for &scale in &scales {
+                    // Mix smooth random points, tied coordinates, tiny perturbations,
+                    // and exact duplicate clusters to stress pruning & bulk acceptance.
+                    let mut data = Array2::<f64>::zeros((dim, n));
+                    let anchor = 1.643716885653872 * scale;
+                    for col in 0..n {
+                        match col % 7 {
+                            0 => {
+                                // Exact duplicates
+                                for r in 0..dim {
+                                    data[[r, col]] = anchor * (r as f64 + 1.0);
+                                }
+                            }
+                            1 => {
+                                // Axis-aligned with tiny perturbation (triggers non-monotonicity if unguarded)
+                                data[[0, col]] = anchor;
+                                for r in 1..dim {
+                                    data[[r, col]] = if col % 2 == 0 {
+                                        0.0
+                                    } else {
+                                        scale * 1e-300 * (col as f64)
+                                    };
+                                }
+                            }
+                            2 => {
+                                // Quantized grid to create many distance ties
+                                for r in 0..dim {
+                                    data[[r, col]] =
+                                        (rng.random_range(-2..=2) as f64) * 0.5 * scale;
+                                }
+                            }
+                            _ => {
+                                for r in 0..dim {
+                                    data[[r, col]] = rng.random_range(-3.0..3.0) * scale;
+                                }
+                            }
+                        }
+                    }
+                    let tree = KdTree::from_cols(&data.view());
+                    let k = 4usize.min(n);
+
+                    for &p in &norms {
+                        let (batch_d, batch_i) = tree.query_batch_knn(&data.view(), k, p);
+                        let mut radii = Vec::with_capacity(n);
+                        for q_idx in 0..n {
+                            let q: Vec<f64> = (0..dim).map(|r| data[[r, q_idx]]).collect();
+                            let mut brute: Vec<(f64, usize)> = (0..n)
+                                .map(|j| {
+                                    let pt: Vec<f64> = (0..dim).map(|r| data[[r, j]]).collect();
+                                    let d = if p.is_infinite() {
+                                        Chebyshev.distance(&q, &pt)
+                                    } else {
+                                        Lp(p).distance(&q, &pt)
+                                    };
+                                    (d, j)
+                                })
+                                .collect();
+                            brute.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+                            let (one_d, one_i) = tree.query_one_knn(&q, k, p);
+                            for t in 0..k {
+                                assert_eq!(
+                                    one_d[t], brute[t].0,
+                                    "query_one_knn dist mismatch (dim={dim}, n={n}, scale={scale:e}, p={p}, q={q_idx}, t={t})"
+                                );
+                                assert_eq!(
+                                    one_i[t], brute[t].1,
+                                    "query_one_knn idx mismatch (dim={dim}, n={n}, scale={scale:e}, p={p}, q={q_idx}, t={t})"
+                                );
+                                assert_eq!(batch_d[[q_idx, t]], brute[t].0);
+                                assert_eq!(batch_i[[q_idx, t]], brute[t].1);
+                            }
+                            radii.push(brute[k - 1].0);
+                        }
+
+                        // Differential check of strict and closed radius counts at exact k-th radii
+                        for strict in [true, false] {
+                            let counts = tree.count_within_radii(&data.view(), &radii, strict, true, p);
+                            for q_idx in 0..n {
+                                let q: Vec<f64> = (0..dim).map(|r| data[[r, q_idx]]).collect();
+                                let r = radii[q_idx];
+                                let expected = (0..n)
+                                    .filter(|&j| {
+                                        let pt: Vec<f64> = (0..dim).map(|d| data[[d, j]]).collect();
+                                        let dist = if p.is_infinite() {
+                                            Chebyshev.distance(&q, &pt)
+                                        } else {
+                                            Lp(p).distance(&q, &pt)
+                                        };
+                                        if strict { dist < r } else { dist <= r }
+                                    })
+                                    .count()
+                                    .saturating_sub(1);
+                                assert_eq!(
+                                    counts[q_idx], expected,
+                                    "count_within_radii mismatch (dim={dim}, n={n}, scale={scale:e}, p={p}, strict={strict}, q={q_idx})"
+                                );
+                            }
+                        }
+
+                        // Also test Product norm when dim >= 2
+                        if dim >= 2 {
+                            let split = dim / 2;
+                            let prod_kth = tree.kth_product_distances(k, p, split, dim);
+                            let metric = Product {
+                                p,
+                                first: split,
+                                second: dim,
+                            };
+                            for q_idx in 0..n {
+                                let q: Vec<f64> = (0..dim).map(|r| data[[r, q_idx]]).collect();
+                                let mut brute: Vec<f64> = (0..n)
+                                    .map(|j| {
+                                        let pt: Vec<f64> =
+                                            (0..dim).map(|r| data[[r, j]]).collect();
+                                        if p.is_infinite() {
+                                            Chebyshev.distance(&q, &pt)
+                                        } else {
+                                            metric.distance(&q, &pt)
+                                        }
+                                    })
+                                    .collect();
+                                brute.sort_by(f64::total_cmp);
+                                assert_eq!(
+                                    prod_kth[q_idx],
+                                    brute[k - 1],
+                                    "kth_product_distances mismatch (dim={dim}, n={n}, scale={scale:e}, p={p}, q={q_idx})"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

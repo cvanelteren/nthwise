@@ -25,12 +25,10 @@ fn box_muller(rng: &mut ChaCha8Rng) -> f64 {
 
 #[inline]
 fn softplus(x: f64) -> f64 {
-    if x > 20.0 {
-        x
-    } else if x < -20.0 {
-        x.exp()
+    if x > 0.0 {
+        x + (-x).exp().ln_1p()
     } else {
-        (1.0 + x.exp()).ln()
+        x.exp().ln_1p()
     }
 }
 
@@ -46,6 +44,15 @@ fn sigmoid(x: f64) -> f64 {
 
 #[inline]
 fn silu(x: f64) -> (f64, f64) {
+    if x.is_nan() {
+        return (f64::NAN, f64::NAN);
+    }
+    if x <= -709.0 {
+        return (0.0, 0.0);
+    }
+    if x >= 709.0 {
+        return (x, 1.0);
+    }
     let s = sigmoid(x);
     let y = x * s;
     let dy = s * (1.0 + x * (1.0 - s));
@@ -154,7 +161,11 @@ impl MonotonicWarp {
             for j in 0..d {
                 let (yj, dyj) = self.eval_scalar(j, x[i * d + j]);
                 y[i * d + j] = yj;
-                ld += dyj.max(1e-30).ln();
+                ld += if dyj.is_nan() {
+                    f64::NAN
+                } else {
+                    dyj.max(1e-30).ln()
+                };
             }
             logdet[i] = ld;
         }
@@ -221,7 +232,7 @@ impl MonotonicWarp {
                     dy += w_arr[m] * g_arr[m] * s2;
                     d2y += -2.0 * w_arr[m] * g_arr[m] * g_arr[m] * th * s2;
                 }
-                let inv_dy = 1.0 / dy.max(1e-30);
+                let inv_dy = 1.0 / if dy.is_nan() { f64::NAN } else { dy.max(1e-30) };
                 let g_dy = gld * inv_dy;
 
                 // dL/dx = gy * dy + g_dy * d2y
@@ -676,6 +687,22 @@ impl Default for TrainConfig {
     }
 }
 
+#[inline]
+fn scale_pow2(mut v: f64, mut exp: i32) -> f64 {
+    while exp > 512 {
+        v *= f64::from_bits((1023_u64 + 512) << 52);
+        exp -= 512;
+    }
+    while exp < -512 {
+        v *= f64::from_bits((1023_u64 - 512) << 52);
+        exp += 512;
+    }
+    if exp != 0 {
+        v *= f64::from_bits(((1023_i64 + exp as i64) as u64) << 52);
+    }
+    v
+}
+
 #[derive(Clone, Debug)]
 pub struct NormalizingFlow {
     pub dim: usize,
@@ -686,6 +713,8 @@ pub struct NormalizingFlow {
     pub c_std: Vec<f64>,
     x_correction: Vec<f64>,
     c_correction: Vec<f64>,
+    x_scale_exp: Vec<i32>,
+    c_scale_exp: Vec<i32>,
     warps: Vec<MonotonicWarp>,
     mades: Vec<MadeLayer>,
 }
@@ -708,6 +737,8 @@ impl NormalizingFlow {
             c_std: vec![1.0; dim_context],
             x_correction: vec![0.0; dim],
             c_correction: vec![0.0; dim_context],
+            x_scale_exp: vec![0; dim],
+            c_scale_exp: vec![0; dim_context],
             warps,
             mades,
         }
@@ -715,22 +746,37 @@ impl NormalizingFlow {
 
     fn fit_normalizers(&mut self, data: &ArrayView2<f64>, context: Option<&ArrayView2<f64>>) {
         // Keep the low part of each mean (TwoSum) for subtraction from
-        // new observations. Scale residuals before squaring to avoid
-        // overflow or underflow from the choice of measurement units.
-        fn fit(col: ndarray::ArrayView1<f64>, fallback: f64) -> (f64, f64, f64) {
+        // new observations. Keep a separate exact power-of-two exponent
+        // when unscaling the SD would underflow (e.g., 2^-1075) or overflow.
+        fn fit(col: ndarray::ArrayView1<f64>, fallback: f64) -> (f64, f64, f64, i32) {
             let peak = col.iter().map(|v| v.abs()).fold(0.0, f64::max);
             if peak.is_finite() && peak > 0.0 && !(1e-250..=1e250).contains(&peak) {
-                // Scale before subtracting the first sample. Two finite
-                // observations of opposite signs can differ by more
-                // than f64::MAX while their standard deviation is finite.
-                let unit = crate::core_math::binary_unit(peak);
-                let scaled = col.mapv(|v| v / unit);
-                let (mu, correction, std) = fit(scaled.view(), 0.0);
-                return (
-                    mu * unit,
-                    correction * unit,
-                    if std > 0.0 { std * unit } else { fallback },
-                );
+                let exp: i32 = if peak >= f64::MIN_POSITIVE {
+                    ((peak.to_bits() >> 52) & 0x7ff) as i32 - 1023
+                } else {
+                    let lifted = scale_pow2(peak, 512);
+                    ((lifted.to_bits() >> 52) & 0x7ff) as i32 - 1023 - 512
+                };
+                let scaled = col.mapv(|v| scale_pow2(v, -exp));
+                let (mu, correction, std, _) = fit(scaled.view(), 0.0);
+                if std == 0.0 {
+                    return (
+                        scale_pow2(mu, exp),
+                        scale_pow2(correction, exp),
+                        fallback,
+                        0,
+                    );
+                }
+                let unscaled_std = scale_pow2(std, exp);
+                if unscaled_std >= f64::MIN_POSITIVE && unscaled_std.is_finite() {
+                    return (
+                        scale_pow2(mu, exp),
+                        scale_pow2(correction, exp),
+                        unscaled_std,
+                        0,
+                    );
+                }
+                return (mu, correction, std, exp);
             }
             let (mean, correction) = row_center(col);
             let residual = |&v: &f64| (v - mean) - correction;
@@ -740,24 +786,44 @@ impl NormalizingFlow {
                     .iter()
                     .map(|v| (residual(v) / scale).powi(2))
                     .sum::<f64>();
-                scale * (ss / col.len() as f64).sqrt()
+                let s = scale * (ss / col.len() as f64).sqrt();
+                if s > 0.0 {
+                    s.min(f64::MAX)
+                } else {
+                    fallback
+                }
             } else {
                 fallback
             };
-            (mean, correction, std)
+            (mean, correction, std, 0)
         }
 
         for j in 0..self.dim {
-            (self.x_mean[j], self.x_correction[j], self.x_std[j]) = fit(data.column(j), 1e-6);
+            (
+                self.x_mean[j],
+                self.x_correction[j],
+                self.x_std[j],
+                self.x_scale_exp[j],
+            ) = fit(data.column(j), 1e-6);
         }
         if let Some(c) = context {
             for j in 0..self.dim_context {
-                (self.c_mean[j], self.c_correction[j], self.c_std[j]) = fit(c.column(j), 1.0);
+                (
+                    self.c_mean[j],
+                    self.c_correction[j],
+                    self.c_std[j],
+                    self.c_scale_exp[j],
+                ) = fit(c.column(j), 1.0);
             }
         }
     }
 
-    fn normalize_value(x: f64, mean: f64, correction: f64, std: f64) -> f64 {
+    fn normalize_value(x: f64, mean: f64, correction: f64, std: f64, scale_exp: i32) -> f64 {
+        let x = if scale_exp != 0 {
+            scale_pow2(x, -scale_exp)
+        } else {
+            x
+        };
         let diff = x - mean;
         if diff.is_infinite() {
             ((0.5 * x - 0.5 * mean) - 0.5 * correction) / (0.5 * std)
@@ -777,6 +843,7 @@ impl NormalizingFlow {
                     self.x_mean[j],
                     self.x_correction[j],
                     self.x_std[j],
+                    self.x_scale_exp[j],
                 );
             }
         }
@@ -794,6 +861,7 @@ impl NormalizingFlow {
                     self.c_mean[j],
                     self.c_correction[j],
                     self.c_std[j],
+                    self.c_scale_exp[j],
                 );
             }
         }
@@ -951,7 +1019,7 @@ impl NormalizingFlow {
         let mut running_mean = 0.0_f64;
         let mut running_var = 0.0_f64;
 
-        for _epoch in 0..cfg.num_epochs {
+        for epoch in 0..cfg.num_epochs {
             order.shuffle(&mut rng);
             let mut epoch_nll_sum = 0.0;
 
@@ -977,12 +1045,27 @@ impl NormalizingFlow {
                 epoch_nll_sum += batch_nll * (cur_bs as f64);
 
                 let mut grads = Self::flatten_grads(&w_grads, &m_grads);
-                // Global norm clipping for rock-solid stability
-                let gnorm = grads.iter().map(|g| g * g).sum::<f64>().sqrt();
-                if gnorm > 5.0 {
-                    let scale = 5.0 / gnorm;
-                    for g in &mut grads {
-                        *g *= scale;
+                // Global norm clipping using max-abs scaling so huge gradients
+                // never overflow g*g to inf and poison Adam via inf * 0 = NaN.
+                if grads.iter().any(|g| !g.is_finite()) {
+                    start = end;
+                    continue;
+                }
+                let max_g = grads.iter().fold(0.0_f64, |acc, &g| acc.max(g.abs()));
+                if max_g > 0.0 {
+                    let norm_scaled = grads
+                        .iter()
+                        .map(|&g| {
+                            let s = g / max_g;
+                            s * s
+                        })
+                        .sum::<f64>()
+                        .sqrt();
+                    if max_g > 5.0 / norm_scaled {
+                        let factor = 5.0 / norm_scaled;
+                        for g in &mut grads {
+                            *g = (*g / max_g) * factor;
+                        }
                     }
                 }
 
@@ -990,26 +1073,59 @@ impl NormalizingFlow {
                 let bc1 = 1.0 - beta1.powi(step as i32);
                 let bc2 = 1.0 - beta2.powi(step as i32);
 
-                let params = self.flatten_params_mut();
-                for (k, p) in params.into_iter().enumerate() {
-                    let gk = grads[k] + cfg.weight_decay * (*p);
-                    m_adam[k] = beta1 * m_adam[k] + (1.0 - beta1) * gk;
-                    v_adam[k] = beta2 * v_adam[k] + (1.0 - beta2) * gk * gk;
-                    let m_hat = m_adam[k] / bc1;
-                    let v_hat = v_adam[k] / bc2;
-                    *p -= cfg.lr * m_hat / (v_hat.sqrt() + eps);
+                let mut next_m = Vec::with_capacity(grads.len());
+                let mut next_v = Vec::with_capacity(grads.len());
+                let mut next_p = Vec::with_capacity(grads.len());
+                let mut step_ok = true;
+                {
+                    let params = self.flatten_params_mut();
+                    for (k, p) in params.iter().enumerate() {
+                        let gk = grads[k] + cfg.weight_decay * (**p);
+                        let mk = beta1 * m_adam[k] + (1.0 - beta1) * gk;
+                        let vk = beta2 * v_adam[k] + (1.0 - beta2) * gk * gk;
+                        let m_hat = mk / bc1;
+                        let v_hat = vk / bc2;
+                        let np = **p - cfg.lr * m_hat / (v_hat.sqrt() + eps);
+                        if !gk.is_finite() || !mk.is_finite() || !vk.is_finite() || !np.is_finite()
+                        {
+                            step_ok = false;
+                            break;
+                        }
+                        next_m.push(mk);
+                        next_v.push(vk);
+                        next_p.push(np);
+                    }
+                    if step_ok {
+                        for (k, p) in params.into_iter().enumerate() {
+                            m_adam[k] = next_m[k];
+                            v_adam[k] = next_v[k];
+                            *p = next_p[k];
+                        }
+                    }
+                }
+                if !step_ok {
+                    step -= 1;
                 }
 
                 start = end;
             }
 
             let epoch_avg_nll = epoch_nll_sum / (n as f64);
-            let delta = epoch_avg_nll - running_mean;
-            running_mean += cfg.alpha * delta;
-            running_var = (1.0 - cfg.alpha) * (running_var + cfg.alpha * delta * delta);
-            let coef_var = running_var.sqrt() / (running_mean.abs() + 1e-8);
-            if cfg.convergence_threshold > 0.0 && coef_var < cfg.convergence_threshold {
-                break;
+            if epoch == 0 {
+                running_mean = epoch_avg_nll;
+                running_var = 0.0;
+            } else {
+                let delta = epoch_avg_nll - running_mean;
+                running_mean += cfg.alpha * delta;
+                running_var = (1.0 - cfg.alpha) * (running_var + cfg.alpha * delta * delta);
+                let coef_var = running_var.sqrt() / (running_mean.abs() + 1e-8);
+                if cfg.convergence_threshold > 0.0
+                    && cfg.alpha > 0.0
+                    && cfg.alpha < 1.0
+                    && coef_var < cfg.convergence_threshold
+                {
+                    break;
+                }
             }
         }
     }
@@ -1038,22 +1154,75 @@ impl NormalizingFlow {
     // even when a caller already has samples in standardized coordinates.
     fn standardized_scores(&self, x_norm: Vec<f64>, c_norm: Option<Vec<f64>>, n: usize) -> Scores {
         let d = self.dim;
+        let dc = self.dim_context;
         let mut normalizer = CompensatedSum::from(0.5 * (d as f64) * LN_TWO_PI);
-        for std in &self.x_std {
+        for (&std, &exp) in self.x_std.iter().zip(&self.x_scale_exp) {
             normalizer += std.ln();
+            if exp != 0 {
+                normalizer += (exp as f64) * std::f64::consts::LN_2;
+            }
         }
         let mut out = vec![normalizer; n];
+        let mut overflow_rows = vec![false; n];
         let mut cur = x_norm;
+        for i in 0..n {
+            let x_row = &cur[i * d..(i + 1) * d];
+            let x_has_nan = x_row.iter().any(|v| v.is_nan());
+            let x_has_inf = x_row.iter().any(|v| v.is_infinite());
+            let c_finite = c_norm
+                .as_ref()
+                .is_none_or(|c| c[i * dc..(i + 1) * dc].iter().all(|v| v.is_finite()));
+            if !x_has_nan && x_has_inf && c_finite {
+                overflow_rows[i] = true;
+                for v in &mut cur[i * d..(i + 1) * d] {
+                    *v = 0.0;
+                }
+            }
+        }
         for l in 0..self.warps.len() {
             let (after_warp, ld_w) = self.warps[l].forward(&cur, n);
             let (after_made, ld_m, _) = self.mades[l].forward(&after_warp, c_norm.as_deref(), n);
             for i in 0..n {
+                if overflow_rows[i] {
+                    continue;
+                }
+                let x_row = &cur[i * d..(i + 1) * d];
+                let x_huge = x_row.iter().any(|v| v.abs() > 1e50)
+                    || after_warp[i * d..(i + 1) * d]
+                        .iter()
+                        .any(|v| v.is_infinite() || v.abs() > 1e50);
+                let x_finite = x_row.iter().all(|v| v.is_finite());
+                let c_modest = c_norm.as_ref().is_none_or(|c| {
+                    c[i * dc..(i + 1) * dc]
+                        .iter()
+                        .all(|v| v.is_finite() && v.abs() <= 1e100)
+                });
+                let after_nonfinite = !ld_w[i].is_finite()
+                    || !ld_m[i].is_finite()
+                    || after_made[i * d..(i + 1) * d]
+                        .iter()
+                        .any(|v| !v.is_finite());
+                if x_finite && x_huge && c_modest && after_nonfinite {
+                    overflow_rows[i] = true;
+                    continue;
+                }
                 out[i] += -ld_w[i];
                 out[i] += -ld_m[i];
             }
             cur = after_made;
+            for i in 0..n {
+                if overflow_rows[i] {
+                    for v in &mut cur[i * d..(i + 1) * d] {
+                        *v = 0.0;
+                    }
+                }
+            }
         }
         for i in 0..n {
+            if overflow_rows[i] {
+                out[i] = CompensatedSum::from(f64::INFINITY);
+                continue;
+            }
             for j in 0..d {
                 let z = cur[i * d + j];
                 out[i] += (0.5 * z) * z;
@@ -1071,7 +1240,12 @@ impl NormalizingFlow {
     ) -> Array2<f64> {
         let mut out = self.standardized_samples(n_samples, context, seed);
         for ((_, j), x) in out.indexed_iter_mut() {
-            *x = (*x * self.x_std[j] + self.x_correction[j]) + self.x_mean[j];
+            let v = (*x * self.x_std[j] + self.x_correction[j]) + self.x_mean[j];
+            *x = if self.x_scale_exp[j] != 0 {
+                scale_pow2(v, self.x_scale_exp[j])
+            } else {
+                v
+            };
         }
         out
     }
@@ -1215,7 +1389,11 @@ pub fn mutual_information(
     flow_cfg: &FlowConfig,
     train_cfg: &TrainConfig,
 ) -> (Array1<f64>, f64) {
-    let h = entropy_parts(idxs_x, data, data_test.unwrap_or(data), flow_cfg, train_cfg).0;
+    let eval = data_test.unwrap_or(data);
+    if idxs_x.is_empty() || idxs_y.is_empty() {
+        return (Array1::zeros(eval.nrows()), 0.0);
+    }
+    let h = entropy_parts(idxs_x, data, eval, flow_cfg, train_cfg).0;
     let cond = conditional_parts(idxs_x, idxs_y, data, data_test, flow_cfg, train_cfg).0;
     score_difference(h, cond)
 }
@@ -1229,6 +1407,10 @@ pub fn conditional_mutual_information(
     flow_cfg: &FlowConfig,
     train_cfg: &TrainConfig,
 ) -> (Array1<f64>, f64) {
+    let eval = data_test.unwrap_or(data);
+    if idxs_x.is_empty() || idxs_y.is_empty() {
+        return (Array1::zeros(eval.nrows()), 0.0);
+    }
     let xz = conditional_parts(idxs_x, idxs_z, data, data_test, flow_cfg, train_cfg).0;
     let yz = [idxs_y, idxs_z].concat();
     let xyz = conditional_parts(idxs_x, &yz, data, data_test, flow_cfg, train_cfg).0;
@@ -1250,12 +1432,22 @@ pub fn kullback_leibler_divergence(
     let samples = flow_posterior.standardized_samples(n_samples, None, seed);
     let mut other = samples.clone();
     for (j, mut col) in other.columns_mut().into_iter().enumerate() {
-        let mut offset = CompensatedSum::from(flow_posterior.x_mean[j]);
+        let d_exp = flow_posterior.x_scale_exp[j] - flow_prior.x_scale_exp[j];
+        let post_mean = scale_pow2(flow_posterior.x_mean[j], d_exp);
+        let post_corr = scale_pow2(flow_posterior.x_correction[j], d_exp);
+        let mut offset = CompensatedSum::from(post_mean);
         offset += -flow_prior.x_mean[j];
-        offset += flow_posterior.x_correction[j];
+        offset += post_corr;
         offset += -flow_prior.x_correction[j];
-        let shift = offset.total() / flow_prior.x_std[j];
-        let scale = flow_posterior.x_std[j] / flow_prior.x_std[j];
+        let diff = offset.total();
+        let shift = if diff.is_finite() {
+            diff / flow_prior.x_std[j]
+        } else {
+            ((0.5 * post_mean - 0.5 * flow_prior.x_mean[j])
+                + (0.5 * post_corr - 0.5 * flow_prior.x_correction[j]))
+                / (0.5 * flow_prior.x_std[j])
+        };
+        let scale = scale_pow2(flow_posterior.x_std[j], d_exp) / flow_prior.x_std[j];
         col.mapv_inplace(|z| scale.mul_add(z, shift));
     }
     let p =
@@ -1444,6 +1636,10 @@ pub fn description_complexity(
     flow_cfg: &FlowConfig,
     train_cfg: &TrainConfig,
 ) -> (Array1<f64>, f64) {
+    if idxs.is_empty() {
+        let eval = data_test.unwrap_or(data);
+        return (Array1::zeros(eval.nrows()), 0.0);
+    }
     let n = idxs.len() as f64;
     let (ptw, avg) = dual_total_correlation(idxs, data, data_test, flow_cfg, train_cfg);
     (ptw / n, avg / n)
@@ -1663,9 +1859,17 @@ pub fn partial_information_decomposition(
             .atoms
             .iter()
             .map(|atom| {
-                atom.iter()
-                    .map(|a| mi_cache[a])
-                    .fold(f64::INFINITY, f64::min)
+                let mut mn = f64::INFINITY;
+                for a in atom {
+                    let v = mi_cache[a];
+                    if v.is_nan() {
+                        return f64::NAN;
+                    }
+                    if v < mn {
+                        mn = v;
+                    }
+                }
+                mn
             })
             .collect();
         let pi = mobius_inversion_scalar(&lattice, &total);
@@ -1755,6 +1959,9 @@ pub fn integrated_information_decomposition(
                 for a in &atom.0 {
                     for b in &atom.1 {
                         let v = mi_cache[&(a.clone(), b.clone())];
+                        if v.is_nan() {
+                            return f64::NAN;
+                        }
                         if v < mn {
                             mn = v;
                         }
@@ -2127,7 +2334,7 @@ pub fn mutual_information_rate(
     flow_cfg: &FlowConfig,
     train_cfg: &TrainConfig,
 ) -> Result<(Array1<f64>, f64), String> {
-    if flow_cfg.num_layers == 0 {
+    if flow_cfg.num_layers == 0 || idxs_x.is_empty() || idxs_y.is_empty() {
         delay_embed_rows(&[], data, lag)?;
         let eval = delay_embed_rows(&[], data_test.unwrap_or(data), lag)?;
         return Ok((Array1::zeros(eval.nrows()), 0.0));
@@ -2350,5 +2557,42 @@ mod tests {
         let samples = flow.sample(100, None, 9);
         assert_eq!(samples.dim(), (100, 2));
         assert!(samples.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn test_softplus_monotonicity_and_nan_gradient_guard() {
+        // N4: softplus is strictly increasing and smooth across x = +-20.0.
+        let eps = 1e-6;
+        for center in [-20.0, 20.0] {
+            let a = softplus(center - eps);
+            let b = softplus(center);
+            let c = softplus(center + eps);
+            assert!(a < b && b < c);
+            let fd = (c - a) / (2.0 * eps);
+            assert!((fd - sigmoid(center)).abs() < 1e-8);
+        }
+
+        // N1: NaN gradients (triggered after a huge lr=1e160 first step) never poison parameters.
+        let cfg = FlowConfig {
+            num_layers: 2,
+            hidden_features: 4,
+            dropout_probability: 0.0,
+            seed: 0,
+        };
+        let tcfg = TrainConfig {
+            batch_size: 16,
+            lr: 1e160,
+            num_epochs: 3,
+            weight_decay: 0.0,
+            convergence_threshold: 0.0,
+            alpha: 0.1,
+            verbose: false,
+            seed: 0,
+        };
+        let mut rng = ChaCha8Rng::seed_from_u64(0);
+        let data = Array2::from_shape_fn((32, 2), |_| box_muller(&mut rng));
+        let mut flow = NormalizingFlow::new(2, 0, &cfg);
+        flow.train(&data.view(), None, &tcfg);
+        assert!(flow.flatten_params_mut().into_iter().all(|p| p.is_finite()));
     }
 }

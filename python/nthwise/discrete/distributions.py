@@ -55,7 +55,7 @@ RDNXOR_DIST: dict[tuple[int, int, int], float] = {
     (2, 2, 2): 0.125,
     (2, 3, 3): 0.125,
     (3, 2, 3): 0.125,
-    (3, 3, 3): 0.125,
+    (3, 3, 2): 0.125,
 }
 
 JAMES_DYADIC: dict[tuple[int, int, int], float] = {

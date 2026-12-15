@@ -22,20 +22,25 @@ import numpy as np
 
 from .. import _core
 from .._typing import NDArray
-from ..utils.utils import _integer_labels, _integer_lags
+from ..utils.utils import _integer_labels, _integer_lags, _real_array
 from ..discrete.utils import encode_2d_array
 
 
 def _f64_1d(arr: Sequence[float] | NDArray[np.floating]) -> NDArray[np.float64]:
-    return np.ascontiguousarray(np.asarray(arr, dtype=np.float64).ravel(), dtype=np.float64)
+    a = np.asarray(_real_array(arr, "Impact input"), dtype=np.float64)
+    if a.ndim != 1:
+        raise ValueError("Expected a 1D array.")
+    return np.ascontiguousarray(a, dtype=np.float64)
 
 
 def _f64_2d(arr: NDArray[np.floating]) -> NDArray[np.float64]:
-    return np.ascontiguousarray(np.atleast_2d(np.asarray(arr, dtype=np.float64)), dtype=np.float64)
+    return np.ascontiguousarray(
+        np.atleast_2d(_real_array(arr, "Impact input")), dtype=np.float64
+    )
 
 
 def _f64_3d(arr: NDArray[np.floating]) -> NDArray[np.float64]:
-    a = np.asarray(arr, dtype=np.float64)
+    a = np.asarray(_real_array(arr, "Impact input"), dtype=np.float64)
     if a.ndim != 3:
         raise ValueError(
             "Expected a 3D probability tensor of shape (n_lags, n_nodes, n_states)."
@@ -44,7 +49,10 @@ def _f64_3d(arr: NDArray[np.floating]) -> NDArray[np.float64]:
 
 
 def _i64_1d(arr: Sequence[int] | NDArray[np.integer]) -> NDArray[np.int64]:
-    return _integer_labels(arr).ravel()
+    a = _integer_labels(arr)
+    if a.ndim != 1:
+        raise ValueError("Expected a 1D integer array.")
+    return a
 
 
 def _i64_2d(arr: NDArray[np.integer]) -> NDArray[np.int64]:
@@ -166,11 +174,21 @@ def node_roles(
         normalizes each matrix to `[0, 1]` and computes
         `max_p mu*[p, i] - max_p omega*[p, i]`.
     """
-    imp_arr = np.asarray(impact, dtype=np.float64)
-    asym_arr = np.asarray(asymptotic, dtype=np.float64)
-    if imp_arr.ndim == 2 or asym_arr.ndim == 2:
-        return _core.impact.node_roles_partitioned(_f64_2d(imp_arr), _f64_2d(asym_arr))
-    return _core.impact.node_roles(_f64_1d(imp_arr), _f64_1d(asym_arr))
+    imp_arr = np.asarray(_real_array(impact, "impact"), dtype=np.float64)
+    asym_arr = np.asarray(_real_array(asymptotic, "asymptotic"), dtype=np.float64)
+    if imp_arr.ndim != asym_arr.ndim or imp_arr.ndim not in (1, 2):
+        raise ValueError(
+            "impact and asymptotic must both be 1D or both be 2D arrays."
+        )
+    if imp_arr.ndim == 2:
+        return _core.impact.node_roles_partitioned(
+            np.ascontiguousarray(imp_arr, dtype=np.float64),
+            np.ascontiguousarray(asym_arr, dtype=np.float64),
+        )
+    return _core.impact.node_roles(
+        np.ascontiguousarray(imp_arr, dtype=np.float64),
+        np.ascontiguousarray(asym_arr, dtype=np.float64),
+    )
 
 
 def exact_markov_information_decay(

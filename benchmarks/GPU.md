@@ -38,18 +38,18 @@ Storage is linear in the signal length. Running time is proportional to the sort
 
 ## When does the GPU save time?
 
-On a Ryzen 9 4900HS with 16 Rayon workers, the CPU finished first for a single call including setup at both lengths tested. When we processed consecutive signals on the same device, the RTX 2060 Max-Q first took less total time at **14 signals of 100,000 samples** or **171 signals of 20,000 samples**. These are the first crossings of the median times. At the end of each batch the RTX won all six paired trials. Processing 64 longer signals took 1.35 s on the RTX and 2.23 s on the CPU. Processing 400 shorter signals took 1.23 s and 1.54 s respectively.
+With nthwise v0.4.5 on a Ryzen 9 4900HS and 16 Rayon workers, the CPU finished first for a single call including setup at both lengths tested. When we processed consecutive signals on the same device, the RTX 2060 Max-Q first took less total time at **12 signals of 100,000 samples** or **174 signals of 20,000 samples**. These are the first crossings of the median times. At the end of each batch the RTX won all six paired trials. Processing 64 longer signals took 1.36 s on the RTX and 2.42 s on the CPU. Processing 400 shorter signals took 1.30 s and 1.64 s respectively.
 
 <p>
-  <img src="../docs/public/benchmarks/sample-length.svg" alt="Alternating devices after setup, RTX speedup was 1.08× at 1,024 samples and 0.73× at 100,000 samples. Radeon speedup was 0.90× and 1.31×." width="46%" />
-  <img src="../docs/public/benchmarks/sample-session.svg" alt="Including setup, RTX speedup reached 1.65× for 64 consecutive signals of 100,000 samples and 1.26× for 400 signals of 20,000 samples." width="46%" />
+  <img src="../docs/public/benchmarks/sample-length.svg" alt="Alternating devices after setup, RTX speedup was 1.07× at 1,024 samples and 0.75× at 100,000 samples. Radeon speedup was 0.90× and 1.24×." width="46%" />
+  <img src="../docs/public/benchmarks/sample-session.svg" alt="Including setup, RTX speedup reached 1.77× for 64 consecutive signals of 100,000 samples and 1.26× for 400 signals of 20,000 samples." width="46%" />
 </p>
 
-The plots divide median CPU time by median GPU time for sample entropy on standard Gaussian noise with `r=0.2`. Both use the same rank algorithm. The first experiment alternates devices after setup. At 100,000 samples the existing KD-tree took 62.2 ms per call, the CPU rank counter took 33.2 ms, the RTX took 45.5 ms and the integrated Radeon took 25.4 ms. Comparing the GPU to the tree alone would attribute the algorithm change to the GPU.
+The plots divide median CPU time by median GPU time for sample entropy on standard Gaussian noise with `r=0.2`. Both use the same rank algorithm. The first experiment alternates devices after setup. At 100,000 samples the existing KD-tree took 69.2 ms per call, the CPU rank counter took 34.5 ms, the RTX took 45.9 ms and the integrated Radeon took 27.8 ms. Comparing the GPU to the tree alone would attribute the algorithm change to the GPU.
 
-The second experiment sends a batch to one device. The intervals between GPU calls are shorter. In a separate diagnostic run, `nvidia-smi` reported a 300 MHz clock during the alternating 100,000-sample calls and 975 MHz during the consecutive GPU calls. Power management may help explain why the RTX won the long batch despite losing the alternating comparison. Signal length alone does not predict which device will be faster.
+The second experiment sends a batch to one device. The intervals between GPU calls are shorter. In an earlier diagnostic run, `nvidia-smi` reported a 300 MHz clock during the alternating 100,000-sample calls and 975 MHz during the consecutive GPU calls. Power management may help explain why the RTX won the long batch despite losing the alternating comparison. Signal length alone does not predict which device will be faster.
 
-The [timings](../docs/public/benchmarks/sample-entropy.csv) give milliseconds per call for `warm` rows and total milliseconds through each signal for `session` rows. The `rtx_wins` column counts paired rounds or sessions in which the RTX finished first. Only the RTX and CPU took part in the session experiment. The input also matters. On a binary signal of 4,096 samples, the CPU rank counter took 0.70 ms and the RTX took 2.20 ms after setup.
+The [timings](../docs/public/benchmarks/sample-entropy.csv) give milliseconds per call for `warm` rows and total milliseconds through each signal for `session` rows. The `rtx_wins` column counts paired rounds or sessions in which the RTX finished first. Only the RTX and CPU took part in the session experiment. The input also matters. On a binary signal of 4,096 samples, the CPU rank counter took 0.65 ms and the RTX took 2.19 ms after setup.
 
 ## Reproduce the comparison
 

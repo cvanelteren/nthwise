@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from .._typing import NDArray
-from ..utils.utils import _integer_labels
+from ..utils.utils import _integer_labels, _real_array
 
 VALID_CONTINUOUS_ESTIMATORS = {"gaussian", "gaussian_mixture", "knn", "neural"}
 
@@ -18,7 +18,7 @@ def _i64_2d(arr: NDArray[np.integer]) -> NDArray[np.int64]:
 
 
 def _f64_2d(arr: NDArray[np.floating]) -> NDArray[np.float64]:
-    a = np.asarray(arr, dtype=np.float64)
+    a = np.asarray(_real_array(arr, "Mixed continuous input"), dtype=np.float64)
     if a.ndim == 1:
         a = a[None, :]
     return np.ascontiguousarray(a, dtype=np.float64)

@@ -150,13 +150,17 @@ def gaussian_kl(rng, trial, results):
     q = base @ base.T + np.eye(n)
     p = q + (noise + noise.T) * 10.0 ** rng.uniform(-14, -3)
     x = rng.normal(size=(n, 7))
-    P, Q, X = (mp.matrix(a.tolist()) for a in (p, q, x))
-    X -= X * mp.ones(7, 7) / 7
-    ratio = Q**-1 * P
-    logdet = mp.log(mp.det(ratio))
-    mean = (mp.fsum(ratio[i, i] for i in range(n)) - n - logdet) / 2
-    quad = X.T * (Q**-1 - P**-1) * X
-    local = [(quad[i, i] - logdet) / 2 for i in range(7)]
+    if np.array_equal(p, q):
+        mean = 0.0
+        local = [0.0] * 7
+    else:
+        P, Q, X = (mp.matrix(a.tolist()) for a in (p, q, x))
+        X -= X * mp.ones(7, 7) / 7
+        ratio = Q**-1 * P
+        logdet = mp.log(mp.det(ratio))
+        mean = (mp.fsum(ratio[i, i] for i in range(n)) - n - logdet) / 2
+        quad = X.T * (Q**-1 - P**-1) * X
+        local = [(quad[i, i] - logdet) / 2 for i in range(7)]
     units = np.exp2(rng.integers(-300, 300, size=n))
     p, q = (a * np.outer(units, units) for a in (p, q))
     results.check(

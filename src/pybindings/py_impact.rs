@@ -4,6 +4,14 @@ use crate::pybindings::py_neural::{parse_flow_cfg, parse_train_cfg};
 use numpy::{PyArray1, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3, ToPyArray};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+use std::borrow::Cow;
+
+fn slice_1d<'a, T: Copy + numpy::Element>(arr: &'a PyReadonlyArray1<'_, T>) -> Cow<'a, [T]> {
+    match arr.as_slice() {
+        Ok(s) => Cow::Borrowed(s),
+        Err(_) => Cow::Owned(arr.as_array().to_vec()),
+    }
+}
 
 fn decay_fit_to_py<'py>(py: Python<'py>, f: DecayFit) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
@@ -39,9 +47,9 @@ fn fit_decay_curve<'py>(
     model: &str,
     horizon: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let l = lags.as_slice()?;
-    let v = values.as_slice()?;
-    let fit = impact::fit_decay_curve(l, v, model, horizon).map_err(err_to_py)?;
+    let l = slice_1d(&lags);
+    let v = slice_1d(&values);
+    let fit = impact::fit_decay_curve(&l, &v, model, horizon).map_err(err_to_py)?;
     decay_fit_to_py(py, fit)
 }
 
@@ -53,9 +61,10 @@ fn fit_information_decay_matrix<'py>(
     model: &str,
     horizon: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let l = slice_1d(&lags);
     let res = impact::fit_information_decay_matrix(
         &mi_curves.as_array(),
-        lags.as_slice()?,
+        &l,
         model,
         horizon,
     )
@@ -85,7 +94,9 @@ fn node_roles<'py>(
     imp: PyReadonlyArray1<f64>,
     asym: PyReadonlyArray1<f64>,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let r = impact::node_roles(imp.as_slice()?, asym.as_slice()?).map_err(err_to_py)?;
+    let iv = slice_1d(&imp);
+    let av = slice_1d(&asym);
+    let r = impact::node_roles(&iv, &av).map_err(err_to_py)?;
     Ok(r.to_pyarray(py))
 }
 
@@ -108,14 +119,11 @@ fn exact_markov_information_decay<'py>(
     lags: Vec<usize>,
     mode: &str,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-    let init_slice = match &initial_dist {
-        Some(a) => Some(a.as_slice()?),
-        None => None,
-    };
+    let init_cow = initial_dist.as_ref().map(slice_1d);
     let out = impact::exact_markov_information_decay(
         &transition_matrix.as_array(),
         &state_table.as_array(),
-        init_slice,
+        init_cow.as_deref(),
         &lags,
         mode,
     )
@@ -135,14 +143,11 @@ fn exact_markov_information_impact<'py>(
     model: &str,
     horizon: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let init_slice = match &initial_dist {
-        Some(a) => Some(a.as_slice()?),
-        None => None,
-    };
+    let init_cow = initial_dist.as_ref().map(slice_1d);
     let res = impact::exact_markov_information_impact(
         &transition_matrix.as_array(),
         &state_table.as_array(),
-        init_slice,
+        init_cow.as_deref(),
         &lags,
         mode,
         model,
@@ -165,15 +170,13 @@ fn exact_markov_partitioned_information_impact<'py>(
     model: &str,
     horizon: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let init_slice = match &initial_dist {
-        Some(a) => Some(a.as_slice()?),
-        None => None,
-    };
+    let init_cow = initial_dist.as_ref().map(slice_1d);
+    let part = slice_1d(&partition);
     let res = impact::exact_markov_partitioned_information_impact(
         &transition_matrix.as_array(),
         &state_table.as_array(),
-        partition.as_slice()?,
-        init_slice,
+        &part,
+        init_cow.as_deref(),
         &lags,
         mode,
         model,
@@ -198,9 +201,10 @@ fn discrete_partitioned_information_impact<'py>(
     bias_correction: bool,
     min_samples: usize,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let part = slice_1d(&partition);
     let res = impact::discrete_partitioned_information_impact(
         &data.as_array(),
-        partition.as_slice()?,
+        &part,
         &lags,
         target_idxs.as_deref(),
         source_idxs.as_deref(),
@@ -221,9 +225,10 @@ fn mutual_information_decay_from_conditional<'py>(
     snapshot_probs: PyReadonlyArray1<f64>,
 ) -> PyResult<(Bound<'py, PyArray3<f64>>, Bound<'py, PyArray2<f64>>)> {
     let views: Vec<_> = conditionals.iter().map(|c| c.as_array()).collect();
+    let probs = slice_1d(&snapshot_probs);
     let (px, mi) = impact::mutual_information_decay_from_conditional(
         &views,
-        snapshot_probs.as_slice()?,
+        &probs,
     )
     .map_err(err_to_py)?;
     Ok((px.to_pyarray(py), mi.to_pyarray(py)))
@@ -231,7 +236,8 @@ fn mutual_information_decay_from_conditional<'py>(
 
 #[pyfunction]
 fn pt_bayescount(probs: PyReadonlyArray1<f64>, nt: usize) -> PyResult<f64> {
-    let count = impact::pt_bayescount(probs.as_slice()?, nt);
+    let p = slice_1d(&probs);
+    let count = impact::pt_bayescount(&p, nt);
     if !count.is_finite() {
         return Err(err_to_py(
             "Expected probabilities summing to one and a positive trial count.".into(),
@@ -273,14 +279,11 @@ fn causal_impact<'py>(
     horizon: &str,
     bits: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let l_slice = match &lags {
-        Some(a) => Some(a.as_slice()?),
-        None => None,
-    };
+    let l_cow = lags.as_ref().map(slice_1d);
     let (fit, kl_per_node, kl_total) = impact::causal_impact(
         &p_nudge.as_array(),
         &p_ctrl.as_array(),
-        l_slice,
+        l_cow.as_deref(),
         model,
         horizon,
         bits,

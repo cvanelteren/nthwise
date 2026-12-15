@@ -10,6 +10,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from . import _core
+from .utils.utils import _real_array
 
 
 def devices() -> list[str]:
@@ -18,7 +19,7 @@ def devices() -> list[str]:
 
 
 def _series(values: ArrayLike) -> np.ndarray:
-    x = np.asarray(values, dtype=np.float64, order="C")
+    x = np.asarray(_real_array(values, "Time series"), dtype=np.float64, order="C")
     if x.ndim != 1:
         raise ValueError("Expected a one-dimensional time series")
     return x

@@ -7,7 +7,8 @@
 use super::{Innovations, LocalGaussian, Scores, submatrix};
 use crate::core_math::{
     CompensatedSum, CovarianceFactors, ExactSum, LN_TWO_PI, REFINE_STD_RATIO, SAMPLE_RESOLUTION,
-    Support, binary_unit, covariance_cholesky, eliminate_scaled, refine_residuals,
+    Support, binary_unit, conservative_covariance_cholesky, covariance_cholesky, eliminate_scaled,
+    refine_residuals,
 };
 use ndarray::{Array2, ArrayView1, ArrayView2, s};
 use num_rational::BigRational;
@@ -860,7 +861,11 @@ impl LocalGaussian<'_> {
         if c.nrows() < 2 || x.is_empty() {
             return Ok(None);
         }
-        let full = covariance_cholesky(&c.view());
+        let full = if self.fitted {
+            conservative_covariance_cholesky(&c.view())
+        } else {
+            covariance_cholesky(&c.view())
+        };
         if full.as_ref().is_ok_and(|l| !refine_residuals(&c.view(), l)) {
             return Ok(None);
         }
@@ -949,7 +954,9 @@ impl LocalGaussian<'_> {
         if !self.fitted || ids.len() < 2 {
             return Ok(None);
         }
-        if !covariance_cholesky(&c.view()).is_ok_and(|l| refine_residuals(&c.view(), &l)) {
+        if !conservative_covariance_cholesky(&c.view())
+            .is_ok_and(|l| refine_residuals(&c.view(), &l))
+        {
             return Ok(None);
         }
         let sample = Sample::new(&self.data.view(), ids, c)?;
@@ -1027,11 +1034,12 @@ impl Decomposition {
     fn fit(rows: &ArrayView2<f64>) -> Result<Self, String> {
         let model = LocalGaussian::new(rows, None)?;
         let c = model.cov.view();
-        let sample = if !covariance_cholesky(&c).is_ok_and(|l| !refine_residuals(&c, &l)) {
-            Some(Sample::full(&model.data.view(), &c.to_owned())?)
-        } else {
-            None
-        };
+        let sample =
+            if !conservative_covariance_cholesky(&c).is_ok_and(|l| !refine_residuals(&c, &l)) {
+                Some(Sample::full(&model.data.view(), &c.to_owned())?)
+            } else {
+                None
+            };
         Ok(Self {
             cov: model.cov.into_owned(),
             sample,

@@ -8,7 +8,21 @@ import numpy as np
 
 from .. import _core
 from .._typing import NDArray
-from ._codec import _encode_ordered_array, _fits_i64, encode_2d_array, decode_state
+from ._codec import (
+    _as_symbol,
+    _encode_ordered_array,
+    _fits_i64,
+    _symbol_array,
+    decode_state,
+    encode_2d_array,
+)
+
+
+def _as_2d_observations(data: NDArray[Any]) -> np.ndarray:
+    arr = _symbol_array(data)
+    if arr.ndim != 2:
+        raise ValueError("The data must be two-dimensional.")
+    return arr
 
 DiscreteDist = dict[tuple[Any, ...], float]
 
@@ -34,6 +48,7 @@ def _encode_alphabet(data, alphabet):
     for state in states:
         row = []
         for symbol, mapping, labels in zip(state, maps, dec):
+            symbol = _as_symbol(symbol)
             if symbol not in mapping:
                 mapping[symbol] = len(labels)
                 labels.append(symbol)
@@ -241,12 +256,13 @@ def mutual_information(
     float
         Estimated mutual information in the units of `estimator` (nats by default).
     """
+    arr = _as_2d_observations(data)
     x, y = list(idxs_x), list(idxs_y)
     return fsum(
         (
-            estimator(data[x, :], **entropy_kwargs),
-            estimator(data[y, :], **entropy_kwargs),
-            -estimator(data[x + y, :], **entropy_kwargs),
+            estimator(arr[x, :], **entropy_kwargs),
+            estimator(arr[y, :], **entropy_kwargs),
+            -estimator(arr[x + y, :], **entropy_kwargs),
         )
     )
 
@@ -283,13 +299,14 @@ def conditional_mutual_information(
         Estimated conditional mutual information in the units of `estimator`
         (nats by default).
     """
+    arr = _as_2d_observations(data)
     x, y, z = list(idxs_x), list(idxs_y), list(idxs_z)
     return fsum(
         (
-            estimator(data[x + z, :], **entropy_kwargs),
-            estimator(data[y + z, :], **entropy_kwargs),
-            -estimator(data[z, :], **entropy_kwargs),
-            -estimator(data[x + y + z, :], **entropy_kwargs),
+            estimator(arr[x + z, :], **entropy_kwargs),
+            estimator(arr[y + z, :], **entropy_kwargs),
+            -estimator(arr[z, :], **entropy_kwargs),
+            -estimator(arr[x + y + z, :], **entropy_kwargs),
         )
     )
 
@@ -319,9 +336,10 @@ def total_correlation(
     float
         Estimated total correlation in the units of `estimator` (nats by default).
     """
+    arr = _as_2d_observations(data)
     ids = list(idxs)
-    marginals = [estimator(data[[i], :], **entropy_kwargs) for i in ids]
-    return fsum([*marginals, -estimator(data[ids, :], **entropy_kwargs)])
+    marginals = [estimator(arr[[i], :], **entropy_kwargs) for i in ids]
+    return fsum([*marginals, -estimator(arr[ids, :], **entropy_kwargs)])
 
 
 def delta_k(
@@ -352,15 +370,19 @@ def delta_k(
     float
         Estimated delta-k value in the units of `estimator` (nats by default).
     """
+    if isinstance(k, (bool, np.bool_)) or not isinstance(k, (int, np.integer)):
+        raise TypeError("k must be an integer.")
+    k = int(k)
+    arr = _as_2d_observations(data)
     ids = list(idxs)
-    marginals = [estimator(data[[i], :], **entropy_kwargs) for i in ids]
-    whole = fsum([*marginals, -estimator(data[ids, :], **entropy_kwargs)])
+    marginals = [estimator(arr[[i], :], **entropy_kwargs) for i in ids]
+    whole = fsum([*marginals, -estimator(arr[ids, :], **entropy_kwargs)])
     parts = []
     if len(ids) > 2:
         # Delete one position even when a coordinate occurs more than once.
         for pos in range(len(ids)):
             remaining = ids[:pos] + ids[pos + 1 :]
-            joint = estimator(data[remaining, :], **entropy_kwargs)
+            joint = estimator(arr[remaining, :], **entropy_kwargs)
             parts.append(fsum([*marginals, -marginals[pos], -joint]))
     return (len(ids) - k) * whole - fsum(parts)
 

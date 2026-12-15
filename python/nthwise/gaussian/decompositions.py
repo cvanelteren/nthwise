@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Sequence
 import numpy as np
 
 from .. import _core
@@ -103,6 +103,20 @@ def local_precompute_sources(
     return _ExtendedSources(values, columns, bits, extra)
 
 
+def _select_indices(group: Iterable[int], ids: Sequence[int]) -> tuple[int, ...]:
+    n = len(ids)
+    out = []
+    for idx in group:
+        if (
+            isinstance(idx, (bool, np.bool_))
+            or not isinstance(idx, (int, np.integer))
+            or not 0 <= int(idx) < n
+        ):
+            raise ValueError("Atom indices must be non-negative integers in range.")
+        out.append(ids[int(idx)])
+    return tuple(out)
+
+
 def hmin_differential_redundancy(
     atom: Atom, sources: dict
 ) -> NDArray[np.floating]:
@@ -122,6 +136,8 @@ def hmin_differential_redundancy(
         Pointwise minimum differential entropy across sources in ``atom``,
         with shape ``(1, n_samples)`` in nats.
     """
+    if not atom or any(not g for g in atom):
+        raise ValueError("Expected a nonempty antichain of nonempty sources.")
     return np.minimum.reduce(
         [sources[tuple(sorted(set(g)))] for g in atom], dtype=np.float64
     )
@@ -160,17 +176,29 @@ def mmi_differential_redundancy(
     """
     mn = np.inf
     if single_target_flag:
-        atom_inputs = tuple(tuple(inputs[x] for x in a) for a in atom)
+        if not atom:
+            return float("nan")
+        if any(not a for a in atom):
+            raise ValueError("Expected nonempty sources in each redundancy atom.")
+        atom_inputs = tuple(_select_indices(a, inputs) for a in atom)
         for idxs_x in atom_inputs:
             mi = mutual_information(idxs_x=idxs_x, idxs_y=target, cov=cov)
+            if np.isnan(mi):
+                return float("nan")
             if mi < mn:
                 mn = mi
     else:
-        atom_inputs = tuple(tuple(inputs[x] for x in a) for a in atom[0])
-        atom_targets = tuple(tuple(target[i] for i in x) for x in atom[1])
+        if not atom[0] or not atom[1]:
+            return float("nan")
+        if any(not a for a in atom[0]) or any(not b for b in atom[1]):
+            raise ValueError("Expected nonempty sources in each redundancy atom.")
+        atom_inputs = tuple(_select_indices(a, inputs) for a in atom[0])
+        atom_targets = tuple(_select_indices(x, target) for x in atom[1])
         for idxs_x in atom_inputs:
             for idxs_y in atom_targets:
                 mi = mutual_information(idxs_x=idxs_x, idxs_y=idxs_y, cov=cov)
+                if np.isnan(mi):
+                    return float("nan")
                 if mi < mn:
                     mn = mi
     return float(mn)
@@ -215,11 +243,19 @@ def ipm_differential_redundancy(
     num_inputs = len(inputs)
     num_target = len(target)
     target_ = tuple(range(num_inputs, num_inputs + num_target))
+    local_inputs = tuple(range(num_inputs))
     if single_target_flag:
-        left, right = atom, (target_,)
+        if not atom or not target_:
+            raise ValueError("Expected nonempty input atom and target indices.")
+        left = tuple(_select_indices(a, local_inputs) for a in atom)
+        right = (target_,)
     else:
-        left = atom[0]
-        right = tuple(tuple(target_[i] for i in g) for g in atom[1])
+        if not atom[0] or not atom[1]:
+            raise ValueError("Expected nonempty product-lattice atoms.")
+        left = tuple(_select_indices(a, local_inputs) for a in atom[0])
+        right = tuple(_select_indices(g, target_) for g in atom[1])
+    if any(not a for a in left) or any(not b for b in right):
+        raise ValueError("Expected nonempty sources in each redundancy atom.")
     joint = tuple(tuple(a) + b for a in left for b in right)
     x = hmin_differential_redundancy(left, sources)
     y = hmin_differential_redundancy(right, sources)
@@ -229,7 +265,7 @@ def ipm_differential_redundancy(
     with np.errstate(over="ignore", invalid="ignore"):
         diff = x - z
         hi = diff - x
-        lo = (x - (diff - hi)) - (z + hi)
+        lo = np.where(np.isfinite(diff), (x - (diff - hi)) - (z + hi), 0.0)
         score = (diff + y) + lo
     if isinstance(sources, _ExtendedSources):
         sources.refine(score, left, right, joint)

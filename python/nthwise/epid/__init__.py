@@ -23,11 +23,15 @@ from ..discrete._codec import _encode_ordered_array, _symbol_array
 
 
 def _encode_1d_int(arr: Sequence[Any] | NDArray[Any]) -> NDArray[np.int64]:
-    a = _symbol_array(arr).ravel()
+    a = _symbol_array(arr)
+    if a.ndim != 1:
+        raise ValueError("Expected a one-dimensional discrete sequence.")
+    if a.dtype.kind in "fc":
+        raise ValueError("The array must contain discrete variables.")
+    if a.size == 0:
+        return np.empty(0, dtype=np.int64)
     if np.can_cast(a.dtype, np.int64, casting="safe"):
         return np.ascontiguousarray(a, dtype=np.int64)
-    if a.dtype.kind == "f":
-        a = np.asarray(arr, dtype=object).ravel()
     encoded, _ = _encode_ordered_array(a[None, :])
     return encoded[0]
 
@@ -88,7 +92,10 @@ def acib_embedding(
     """
     s = _encode_1d_int(source)
     y = _encode_1d_int(target)
-    rem_arr = np.atleast_2d(_symbol_array(remainder))
+    rem_sym = _symbol_array(remainder)
+    if rem_sym.ndim not in (1, 2):
+        raise ValueError("Remainder must be a one- or two-dimensional discrete array.")
+    rem_arr = np.atleast_2d(rem_sym)
     rem_enc, _ = _encode_ordered_array(rem_arr)
     return _core.epid.acib_embedding(
         s,

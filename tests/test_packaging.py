@@ -107,7 +107,9 @@ def test_wrong_wheel_fails_before_upload(release, tmp_path):
         release.verify_dist(tmp_path, "1.2.4")
 
 
-def test_release_version(tmp_path):
+def test_release_version(tmp_path, monkeypatch):
+    monkeypatch.delenv("RELEASED_AT", raising=False)
+    monkeypatch.delenv("RELEASE_ARCHIVE", raising=False)
     files = ("Cargo.toml", "Cargo.lock")
     for filename in files:
         shutil.copyfile(ROOT / filename, tmp_path / filename)

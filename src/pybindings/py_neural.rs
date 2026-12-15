@@ -75,7 +75,30 @@ fn check_columns(
     eval: Option<&PyReadonlyArray2<f64>>,
     groups: &[&[usize]],
 ) -> PyResult<()> {
-    let d = data.as_array().ncols();
+    check_columns_opt(data, eval, groups, true)
+}
+
+fn check_columns_opt(
+    data: &PyReadonlyArray2<f64>,
+    eval: Option<&PyReadonlyArray2<f64>>,
+    groups: &[&[usize]],
+    require_first_nonempty: bool,
+) -> PyResult<()> {
+    let a = data.as_array();
+    let d = a.ncols();
+    if a.nrows() == 0 || a.iter().any(|v| !v.is_finite()) {
+        return Err(err_to_py(
+            "Flows require nonempty, finite training data".into(),
+        ));
+    }
+    if let Some(x) = eval {
+        let xa = x.as_array();
+        if xa.nrows() == 0 || xa.ncols() != d || xa.iter().any(|v| !v.is_finite()) {
+            return Err(err_to_py(
+                "Flows require nonempty, finite evaluation data matching training columns".into(),
+            ));
+        }
+    }
     let mut seen = vec![false; d];
     for group in groups {
         for &i in *group {
@@ -85,10 +108,7 @@ fn check_columns(
             seen[i] = true;
         }
     }
-    if d == 0
-        || groups.first().is_some_and(|s| s.is_empty())
-        || eval.is_some_and(|x| x.as_array().ncols() != d)
-    {
+    if d == 0 || (require_first_nonempty && groups.first().is_some_and(|s| s.is_empty())) {
         return Err(err_to_py(
             "Select variables and supply matching training and evaluation columns".into(),
         ));
@@ -314,7 +334,7 @@ fn mutual_information<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
-    check_columns(&data, data_test.as_ref(), &[&idxs_x, &idxs_y])?;
+    check_columns_opt(&data, data_test.as_ref(), &[&idxs_x, &idxs_y], false)?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -336,7 +356,12 @@ fn conditional_mutual_information<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
-    check_columns(&data, data_test.as_ref(), &[&idxs_x, &idxs_y, &idxs_z])?;
+    check_columns_opt(
+        &data,
+        data_test.as_ref(),
+        &[&idxs_x, &idxs_y, &idxs_z],
+        false,
+    )?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());
@@ -986,7 +1011,7 @@ fn mutual_information_rate<'py>(
     train_kwargs: Option<&Bound<'py, PyDict>>,
     verbose: bool,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
-    check_columns(&data, data_test.as_ref(), &[&idxs_x, &idxs_y])?;
+    check_columns_opt(&data, data_test.as_ref(), &[&idxs_x, &idxs_y], false)?;
     let fc = parse_flow_cfg(flow_kwargs)?;
     let tc = parse_train_cfg(train_kwargs, verbose)?;
     let dt = data_test.as_ref().map(|d| d.as_array());

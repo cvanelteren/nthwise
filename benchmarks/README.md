@@ -19,18 +19,18 @@ We compare the last results of both batches in every round and report the larges
 
 ## How much did timing vary?
 
-For v0.4.0 we ran the suites separately from each other, builds and tests. The charts include the middle 50% of each set of timings in the expandable table. We repeated the complete suite with six Rayon workers and restricted both libraries to the same six physical cores.
+For v0.4.5 we ran the suites separately from each other, builds and tests. The charts include the middle 50% of each set of timings in the expandable table. We repeated the complete suite with six Rayon workers and restricted both libraries to the same six physical cores.
 
 | Setup | Median versus dit | Median versus syntropy |
 |---|---:|---:|
-| 16 threads, default CPU affinity | [425.4×](results_dit.json) | [27.9×](results.json) |
-| Six physical cores | [432.1×](six-cores/results_dit.json) | [27.2×](six-cores/results.json) |
+| 16 threads, default CPU affinity | [409.3×](results_dit.json) | [26.6×](results.json) |
+| Six physical cores | [437.1×](six-cores/results_dit.json) | [26.3×](six-cores/results.json) |
 
 Both sets use the same distributions, machine and versions. Background activity varied. To repeat the second run on this machine, set `RAYON_NUM_THREADS=6` and prefix both benchmark commands with `taskset -c 2,4,6,8,10,12`. Choose the CPU list for your machine.
 
-The JSON files also contain process CPU time per call in `nthwise_cpu_rounds_ms` and `baseline_cpu_rounds_ms`. CPU time sums across all threads and can exceed elapsed time. All speedups use elapsed time. In the 16-thread dit run, other work used an estimated 1.85 of 16 logical CPUs on average. For the syntropy run the estimate was 1.88. These estimates subtract the benchmark's CPU time from system-wide busy time. The [pinned PID checks](revisions/README.md#discrete-pid) measured scheduling delay for each worker.
+The JSON files also contain process CPU time per call in `nthwise_cpu_rounds_ms` and `baseline_cpu_rounds_ms`. CPU time sums across all threads and can exceed elapsed time. All speedups use elapsed time. In the 16-thread dit run, other work used an estimated 1.39 of 16 logical CPUs on average. For the syntropy run the estimate was 1.35. These estimates subtract the benchmark's CPU time from system-wide busy time. The [pinned PID checks](revisions/README.md#discrete-pid) measured scheduling delay for each worker.
 
-The two ratios answer different questions. On the four-source MMI example, the default run took 0.186 ms for nthwise and 144 ms for dit, a ratio of 774×. In a separate test of the two published PyPI wheels, v0.4.0 took 0.161 ms and v0.3.2 took 2.87 ms, a ratio of 17.8×.
+For four-source MMI the default run took 0.181 ms for nthwise and 143 ms for dit, a ratio of 791×. The [comparison across releases](revisions/README.md) instead times different versions of nthwise on the same core.
 
 ## Repeat the CPU run
 

@@ -7,12 +7,27 @@ from typing import Any
 import numpy as np
 
 
+def _has_complex_value(value) -> bool:
+    if isinstance(value, (complex, np.complexfloating)):
+        return True
+    if isinstance(value, np.ndarray):
+        if value.dtype.kind == "c":
+            return True
+        if value.dtype == object:
+            return any(_has_complex_value(item) for item in value.flat)
+    return False
+
+
 def _validate_distribution(dist):
     if not dist:
         raise ValueError("A probability distribution must be nonempty.")
     n = len(next(iter(dist)))
     if any(len(s) != n for s in dist):
         raise ValueError("All states must have the same number of variables.")
+    if any(
+        type(p) not in (float, int) and _has_complex_value(p) for p in dist.values()
+    ):
+        raise TypeError("Probabilities must be real-valued, not complex.")
     if any(not isfinite(p) or p < 0 for p in dist.values()):
         raise ValueError("Probabilities must be finite and nonnegative.")
     total = fsum(dist.values())
@@ -182,8 +197,12 @@ def decode_state(state: list[int] | tuple[int, ...], decoders, idxs=None) -> tup
 def _as_symbol(value):
     # .item() turns nanosecond dates into integers, and coarser
     # dates into Python objects with different alphabet keys.
+    if isinstance(value, (np.datetime64, np.timedelta64)) and np.isnat(value):
+        raise ValueError("Discrete symbols must not contain missing NaT values.")
     if isinstance(value, np.generic) and value.dtype.kind not in "Mm":
-        return value.item()
+        value = value.item()
+    if isinstance(value, (float, np.floating, complex, np.complexfloating)):
+        raise ValueError("The array must contain discrete variables, not float or complex values.")
     return value
 
 
@@ -231,7 +250,7 @@ def encode_2d_array(data: np.ndarray):
         or int(arr.max()) < 2**63
     ):
         return np.ascontiguousarray(arr, dtype=np.int64), None
-    if np.issubdtype(arr.dtype, np.floating):
+    if arr.dtype.kind in "fc":
         raise ValueError("The array must contain discrete variables.")
     n_vars, n_samples = arr.shape
     out = np.empty((n_vars, n_samples), dtype=np.int64)

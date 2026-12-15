@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "nthwise"
-version = "0.4.0"
+version = "0.4.5"
 dependencies = [
  "bytemuck",
  "ndarray",

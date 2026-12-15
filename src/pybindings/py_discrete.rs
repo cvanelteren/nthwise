@@ -7,9 +7,22 @@ use pyo3::types::{PyDict, PyList, PyTuple};
 
 type LocalInformation = (Vec<(State, f64)>, f64);
 
-fn dist_from_vecs(states: Vec<Vec<i64>>, probs: Vec<f64>) -> DiscreteDist {
+fn dist_from_vecs(states: Vec<Vec<i64>>, probs: Vec<f64>) -> PyResult<DiscreteDist> {
+    if states.len() != probs.len() {
+        return Err(err_to_py(
+            "states and probs must have the same length.".into(),
+        ));
+    }
+    if let Some(first) = states.first() {
+        let width = first.len();
+        if states.iter().any(|s| s.len() != width) {
+            return Err(err_to_py(
+                "All states must have the same number of variables.".into(),
+            ));
+        }
+    }
     let pairs: Vec<(State, f64)> = states.into_iter().zip(probs).collect();
-    DiscreteDist::from_pairs(pairs)
+    Ok(DiscreteDist::from_pairs(pairs))
 }
 
 fn state_to_py<'py>(py: Python<'py>, s: &[i64]) -> PyResult<Bound<'py, PyTuple>> {
@@ -21,10 +34,13 @@ fn dist_to_py_pairs(dist: DiscreteDist) -> (Vec<Vec<i64>>, Vec<f64>) {
 }
 
 #[pyfunction]
-fn shannon_entropy(states: Vec<Vec<i64>>, probs: Vec<f64>) -> (Vec<(Vec<i64>, f64)>, f64) {
-    let dist = dist_from_vecs(states, probs);
+fn shannon_entropy(
+    states: Vec<Vec<i64>>,
+    probs: Vec<f64>,
+) -> PyResult<(Vec<(Vec<i64>, f64)>, f64)> {
+    let dist = dist_from_vecs(states, probs)?;
     let (ptw, avg) = discrete::shannon_entropy(&dist);
-    (ptw.into_iter().collect(), avg)
+    Ok((ptw.into_iter().collect(), avg))
 }
 
 #[pyfunction]
@@ -34,7 +50,7 @@ fn conditional_entropy(
     states: Vec<Vec<i64>>,
     probs: Vec<f64>,
 ) -> PyResult<(Vec<((Vec<i64>, Vec<i64>), f64)>, f64)> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     check_indices(dist.n_vars, &[&idxs_x, &idxs_y]).map_err(err_to_py)?;
     let (ptw, avg) = discrete::conditional_entropy(&idxs_x, &idxs_y, &dist);
     Ok((ptw.into_iter().collect(), avg))
@@ -47,7 +63,7 @@ fn mutual_information(
     states: Vec<Vec<i64>>,
     probs: Vec<f64>,
 ) -> PyResult<(Vec<((Vec<i64>, Vec<i64>), f64)>, f64)> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     check_indices(dist.n_vars, &[&idxs_x, &idxs_y]).map_err(err_to_py)?;
     let (ptw, avg) = discrete::mutual_information(&idxs_x, &idxs_y, &dist);
     Ok((ptw.into_iter().collect(), avg))
@@ -61,7 +77,7 @@ fn conditional_mutual_information(
     states: Vec<Vec<i64>>,
     probs: Vec<f64>,
 ) -> PyResult<(Vec<((Vec<i64>, Vec<i64>, Vec<i64>), f64)>, f64)> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     check_indices(dist.n_vars, &[&idxs_x, &idxs_y, &idxs_z]).map_err(err_to_py)?;
     let (ptw, avg) = discrete::conditional_mutual_information(&idxs_x, &idxs_y, &idxs_z, &dist);
     Ok((ptw.into_iter().collect(), avg))
@@ -74,66 +90,90 @@ fn kullback_leibler_divergence(
     prior_states: Vec<Vec<i64>>,
     prior_probs: Vec<f64>,
 ) -> PyResult<(Vec<(Vec<i64>, f64)>, f64)> {
-    let post = dist_from_vecs(post_states, post_probs);
-    let prior = dist_from_vecs(prior_states, prior_probs);
+    let post = dist_from_vecs(post_states, post_probs)?;
+    let prior = dist_from_vecs(prior_states, prior_probs)?;
     let (ptw, avg) = discrete::kullback_leibler_divergence(&post, &prior).map_err(err_to_py)?;
     Ok((ptw.into_iter().collect(), avg))
 }
 
 #[pyfunction]
-fn total_correlation(states: Vec<Vec<i64>>, probs: Vec<f64>) -> (Vec<(Vec<i64>, f64)>, f64) {
-    let dist = dist_from_vecs(states, probs);
+fn total_correlation(
+    states: Vec<Vec<i64>>,
+    probs: Vec<f64>,
+) -> PyResult<(Vec<(Vec<i64>, f64)>, f64)> {
+    let dist = dist_from_vecs(states, probs)?;
     let (ptw, avg) = discrete::total_correlation(&dist);
-    (ptw.into_iter().collect(), avg)
+    Ok((ptw.into_iter().collect(), avg))
 }
 
 #[pyfunction]
-fn delta_k(k: i64, states: Vec<Vec<i64>>, probs: Vec<f64>) -> (Vec<(Vec<i64>, f64)>, f64) {
-    let dist = dist_from_vecs(states, probs);
+fn delta_k(
+    k: i64,
+    states: Vec<Vec<i64>>,
+    probs: Vec<f64>,
+) -> PyResult<(Vec<(Vec<i64>, f64)>, f64)> {
+    let dist = dist_from_vecs(states, probs)?;
     let (ptw, avg) = discrete::delta_k(k, &dist);
-    (ptw.into_iter().collect(), avg)
+    Ok((ptw.into_iter().collect(), avg))
 }
 
 #[pyfunction]
-fn s_information(states: Vec<Vec<i64>>, probs: Vec<f64>) -> (Vec<(Vec<i64>, f64)>, f64) {
-    let dist = dist_from_vecs(states, probs);
+fn s_information(
+    states: Vec<Vec<i64>>,
+    probs: Vec<f64>,
+) -> PyResult<(Vec<(Vec<i64>, f64)>, f64)> {
+    let dist = dist_from_vecs(states, probs)?;
     let (ptw, avg) = discrete::s_information(&dist);
-    (ptw.into_iter().collect(), avg)
+    Ok((ptw.into_iter().collect(), avg))
 }
 
 #[pyfunction]
-fn dual_total_correlation(states: Vec<Vec<i64>>, probs: Vec<f64>) -> (Vec<(Vec<i64>, f64)>, f64) {
-    let dist = dist_from_vecs(states, probs);
+fn dual_total_correlation(
+    states: Vec<Vec<i64>>,
+    probs: Vec<f64>,
+) -> PyResult<(Vec<(Vec<i64>, f64)>, f64)> {
+    let dist = dist_from_vecs(states, probs)?;
     let (ptw, avg) = discrete::dual_total_correlation(&dist);
-    (ptw.into_iter().collect(), avg)
+    Ok((ptw.into_iter().collect(), avg))
 }
 
 #[pyfunction]
-fn o_information(states: Vec<Vec<i64>>, probs: Vec<f64>) -> (Vec<(Vec<i64>, f64)>, f64) {
-    let dist = dist_from_vecs(states, probs);
+fn o_information(
+    states: Vec<Vec<i64>>,
+    probs: Vec<f64>,
+) -> PyResult<(Vec<(Vec<i64>, f64)>, f64)> {
+    let dist = dist_from_vecs(states, probs)?;
     let (ptw, avg) = discrete::o_information(&dist);
-    (ptw.into_iter().collect(), avg)
+    Ok((ptw.into_iter().collect(), avg))
 }
 
 #[pyfunction]
-fn description_complexity(states: Vec<Vec<i64>>, probs: Vec<f64>) -> (Vec<(Vec<i64>, f64)>, f64) {
-    let dist = dist_from_vecs(states, probs);
+fn description_complexity(
+    states: Vec<Vec<i64>>,
+    probs: Vec<f64>,
+) -> PyResult<(Vec<(Vec<i64>, f64)>, f64)> {
+    let dist = dist_from_vecs(states, probs)?;
     let (ptw, avg) = discrete::description_complexity(&dist);
-    (ptw.into_iter().collect(), avg)
+    Ok((ptw.into_iter().collect(), avg))
 }
 
 #[pyfunction]
 fn co_information(states: Vec<Vec<i64>>, probs: Vec<f64>) -> PyResult<LocalInformation> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     crate::core_math::check_subset_size(dist.n_vars, None).map_err(err_to_py)?;
     let (ptw, avg) = discrete::co_information(&dist);
     Ok((ptw.into_iter().collect(), avg))
 }
 
 #[pyfunction]
-fn tse_complexity(states: Vec<Vec<i64>>, probs: Vec<f64>, num_samples: usize, seed: u64) -> f64 {
-    let dist = dist_from_vecs(states, probs);
-    discrete::tse_complexity(&dist, num_samples, seed)
+fn tse_complexity(
+    states: Vec<Vec<i64>>,
+    probs: Vec<f64>,
+    num_samples: usize,
+    seed: u64,
+) -> PyResult<f64> {
+    let dist = dist_from_vecs(states, probs)?;
+    Ok(discrete::tse_complexity(&dist, num_samples, seed))
 }
 
 #[pyfunction]
@@ -145,7 +185,7 @@ fn constrained_maximum_entropy_distributions(
     max_iters: usize,
     tol: f64,
 ) -> PyResult<(Vec<Vec<i64>>, Vec<f64>)> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     let me = discrete::constrained_maximum_entropy_distributions(
         &dist,
         marginal_constraints.as_deref(),
@@ -163,7 +203,7 @@ fn connected_information(
     probs: Vec<f64>,
     maximum_order: Option<usize>,
 ) -> PyResult<Vec<f64>> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     discrete::connected_information(&dist, maximum_order).map_err(err_to_py)
 }
 
@@ -174,7 +214,7 @@ fn partial_entropy_decomposition<'py>(
     probs: Vec<f64>,
     redundancy_function: &str,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     let (ptw, avg) =
         discrete::partial_entropy_decomposition(&dist, redundancy_function).map_err(err_to_py)?;
     let ptw_py = PyDict::new(py);
@@ -201,7 +241,7 @@ fn partial_information_decomposition<'py>(
     probs: Vec<f64>,
     redundancy_function: &str,
 ) -> PyResult<(Option<Bound<'py, PyDict>>, Bound<'py, PyDict>)> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     let (ptw_opt, avg) =
         discrete::partial_information_decomposition(&inputs, &target, &dist, redundancy_function)
             .map_err(err_to_py)?;
@@ -243,7 +283,7 @@ fn integrated_information_decomposition<'py>(
     probs: Vec<f64>,
     redundancy_function: &str,
 ) -> PyResult<(Option<Bound<'py, PyDict>>, Bound<'py, PyDict>)> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     let (ptw_opt, avg) = discrete::integrated_information_decomposition(
         &inputs,
         &target,
@@ -282,8 +322,8 @@ fn generalized_information_decomposition<'py>(
     prior_probs: Vec<f64>,
     redundancy_function: &str,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
-    let post = dist_from_vecs(post_states, post_probs);
-    let prior = dist_from_vecs(prior_states, prior_probs);
+    let post = dist_from_vecs(post_states, post_probs)?;
+    let prior = dist_from_vecs(prior_states, prior_probs)?;
     let (ptw, avg) =
         discrete::generalized_information_decomposition(&post, &prior, redundancy_function)
             .map_err(err_to_py)?;
@@ -311,7 +351,7 @@ fn idep_partial_information_decomposition<'py>(
     states: Vec<Vec<i64>>,
     probs: Vec<f64>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     let res = discrete::idep_partial_information_decomposition(&input_0, &input_1, &target, &dist)
         .map_err(err_to_py)?;
     idep_to_py(py, res)
@@ -326,7 +366,7 @@ fn alpha_synergistic_entropy(
     definition: &str,
     seed: u64,
 ) -> PyResult<Vec<(Vec<i64>, f64)>> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     let res = discrete::alpha_synergistic_entropy(&dist, alpha, num_samples, definition, seed)
         .map_err(err_to_py)?;
     Ok(res.into_iter().collect())
@@ -340,7 +380,7 @@ fn partial_entropy_spectra(
     definition: &str,
     seed: u64,
 ) -> PyResult<Vec<(Vec<i64>, Vec<f64>)>> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     let res = discrete::partial_entropy_spectra(&dist, num_samples, definition, seed)
         .map_err(err_to_py)?;
     Ok(res.into_iter().collect())
@@ -356,8 +396,8 @@ fn partial_kullback_leibler_spectra(
     definition: &str,
     seed: u64,
 ) -> PyResult<Vec<(Vec<i64>, Vec<f64>)>> {
-    let post = dist_from_vecs(post_states, post_probs);
-    let prior = dist_from_vecs(prior_states, prior_probs);
+    let post = dist_from_vecs(post_states, post_probs)?;
+    let prior = dist_from_vecs(prior_states, prior_probs)?;
     let res =
         discrete::partial_kullback_leibler_spectra(&post, &prior, num_samples, definition, seed)
             .map_err(err_to_py)?;
@@ -372,7 +412,7 @@ fn partial_total_correlation_spectra(
     definition: &str,
     seed: u64,
 ) -> PyResult<Vec<(Vec<i64>, Vec<f64>)>> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     let res = discrete::partial_total_correlation_spectra(&dist, num_samples, definition, seed)
         .map_err(err_to_py)?;
     Ok(res.into_iter().collect())
@@ -388,7 +428,7 @@ fn partial_information_spectra(
     definition: &str,
     seed: u64,
 ) -> PyResult<Vec<f64>> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     discrete::partial_information_spectra(&inputs, &target, &dist, num_samples, definition, seed)
         .map_err(err_to_py)
 }
@@ -447,7 +487,7 @@ fn get_marginal_distribution(
     states: Vec<Vec<i64>>,
     probs: Vec<f64>,
 ) -> PyResult<(Vec<Vec<i64>>, Vec<f64>)> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     check_indices(dist.n_vars, &[&idxs]).map_err(err_to_py)?;
     Ok(dist_to_py_pairs(discrete::get_marginal_distribution(
         &idxs, &dist,
@@ -523,7 +563,7 @@ fn local_precompute_sources<'py>(
     states: Vec<Vec<i64>>,
     probs: Vec<f64>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     crate::core_math::check_subset_size(dist.n_vars, None).map_err(err_to_py)?;
     let src = discrete::local_precompute_sources(&dist);
     let out = PyDict::new(py);
@@ -544,7 +584,12 @@ fn hsx_discrete_redundancy(
     states: Vec<Vec<i64>>,
     probs: Vec<f64>,
 ) -> PyResult<f64> {
-    let dist = dist_from_vecs(states, probs);
+    if atom.is_empty() || atom.iter().any(Vec::is_empty) {
+        return Err(err_to_py(
+            "Expected nonempty antichain of nonempty sources".into(),
+        ));
+    }
+    let dist = dist_from_vecs(states, probs)?;
     for group in &atom {
         check_indices(dist.n_vars, &[group]).map_err(err_to_py)?;
     }
@@ -558,10 +603,15 @@ fn _mmi_redundancy(
     states: Vec<Vec<i64>>,
     probs: Vec<f64>,
 ) -> PyResult<f64> {
-    if left.is_empty() || right.is_empty() {
-        return Err(err_to_py("MMI requires nonempty antichains".into()));
+    if left.is_empty()
+        || right.is_empty()
+        || left.iter().chain(&right).any(Vec::is_empty)
+    {
+        return Err(err_to_py(
+            "MMI requires nonempty antichains of nonempty sources".into(),
+        ));
     }
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     for group in left.iter().chain(&right) {
         check_indices(dist.n_vars, &[group]).map_err(err_to_py)?;
     }
@@ -583,7 +633,7 @@ fn _information_redundancy(
     probs: Vec<f64>,
     isx: bool,
 ) -> PyResult<f64> {
-    let dist = dist_from_vecs(states, probs);
+    let dist = dist_from_vecs(states, probs)?;
     if left.is_empty() || right.is_empty() || left.iter().chain(&right).any(Vec::is_empty) {
         return Err(err_to_py(
             "Expected nonempty antichains of nonempty sources".to_owned(),

@@ -80,6 +80,7 @@ pub(super) fn copy_delta(
     let full = Form::new(&c.view(), (0..r).collect(), 0)?;
     let det = full.determinant();
     let floor = rational(crate::core_math::COV_ROUNDING)?;
+    let borderline = crate::core_math::is_certified_borderline_spd(&c.view());
     for j in 0..=r {
         let ids: Vec<_> = (0..r).filter(|&i| j != i).collect();
         let reduced;
@@ -90,7 +91,7 @@ pub(super) fn copy_delta(
             // det(C) / det(C without j) is Var(j | all others).
             // A rounded covariance can create a spurious last direction.
             // Test every coordinate, including the retained copy.
-            if det <= &floor * &variances[j] * reduced.determinant() {
+            if !borderline && det <= &floor * &variances[j] * reduced.determinant() {
                 return Ok(vec![f64::NAN; points.len().max(1)]);
             }
             (&reduced, if j == 0 { 0 } else { -1 })
@@ -116,12 +117,407 @@ pub(super) fn copy_delta(
         .into_iter()
         .map(|q| {
             let half = q / Rational::from_integer(2.into());
-            Ok(mean
-                + half
-                    .to_f64()
-                    .ok_or("Gaussian density ratio is out of range")?)
+            let v = half
+                .to_f64()
+                .filter(|x| x.is_finite())
+                .ok_or("Gaussian density ratio is out of range")?;
+            Ok(mean + v)
         })
         .collect()
+}
+
+/// Verify that centered observations satisfy every exact kernel relation of a
+/// certified singular covariance matrix without letting a floating-point
+/// eigenvalue threshold misclassify a distinct near-collinear channel.
+pub(super) fn check_kernel_support(
+    data: &ArrayView2<f64>,
+    ids: &[usize],
+    kernel: &[Vec<num_bigint::BigInt>],
+) -> Result<(), String> {
+    let sub = super::subrows(data, ids);
+    if sub.iter().any(|v| !v.is_finite()) {
+        return Err("Gaussian observations must be finite".into());
+    }
+    let cols: Vec<usize> = (0..sub.ncols()).collect();
+    let points = centered(&sub.view(), &cols)?;
+    let mut row_scale = vec![0.0_f64; sub.nrows()];
+    for (r, row) in sub.rows().into_iter().enumerate() {
+        let (o, s) = super::row_center(row);
+        row_scale[r] = row
+            .iter()
+            .map(|&v| ((v - o) - s).abs())
+            .fold(0.0, f64::max);
+    }
+    let rels: Vec<Vec<Rational>> = kernel
+        .iter()
+        .map(|k| k.iter().map(|c| Rational::from_integer(c.clone())).collect())
+        .collect();
+    for x in &points {
+        for (rel, k_int) in rels.iter().zip(kernel) {
+            let mut dot = Rational::zero();
+            for (c, xi) in rel.iter().zip(x) {
+                if !c.is_zero() {
+                    dot += c * xi;
+                }
+            }
+            if dot.is_zero() {
+                continue;
+            }
+            let residual = dot.to_f64().unwrap_or(f64::INFINITY).abs();
+            let norm: f64 = k_int
+                .iter()
+                .zip(&row_scale)
+                .map(|(c, &s)| c.to_f64().unwrap_or(f64::INFINITY).abs() * s)
+                .sum();
+            if !residual.is_finite() || residual > 1e-8 * norm.max(1e-300) {
+                return Err("Sample outside the support of the Gaussian law".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn symmetrized_form(c: &ArrayView2<f64>, s: Vec<usize>) -> Result<Form, String> {
+    Form::from_entries(s, 0, |i, j| {
+        let entry = if i == j || c[[i, j]] == c[[j, i]] {
+            c[[i, j]]
+        } else {
+            c[[i, j]].midpoint(c[[j, i]])
+        };
+        rational(entry)
+    })
+}
+
+fn mul_ratio_pow(
+    num: &mut num_bigint::BigInt,
+    den: &mut num_bigint::BigInt,
+    ratio: Rational,
+    exp: i64,
+) {
+    if exp == 0 {
+        return;
+    }
+    let (p, q) = ratio.into_raw();
+    let count = exp.unsigned_abs() as u32;
+    let pp = p.pow(count);
+    let qq = q.pow(count);
+    if exp > 0 {
+        *num *= pp;
+        *den *= qq;
+    } else {
+        *num *= qq;
+        *den *= pp;
+    }
+}
+
+/// Exact arbitrary-precision Gaussian `delta_k` (global and local) for a
+/// certified full-rank positive-definite covariance where floating-point
+/// leave-one-out TC terms lose precision or fail Cholesky.
+pub(super) fn exact_delta_k(
+    k: i64,
+    cov: &ArrayView2<f64>,
+    ids: &[usize],
+    data: Option<&ArrayView2<f64>>,
+) -> Result<Vec<f64>, String> {
+    use num_bigint::BigInt;
+
+    let c = super::submatrix(cov, ids);
+    let n = ids.len();
+    let points = match data {
+        Some(data) => centered(
+            &super::subrows(data, ids).view(),
+            &(0..data.ncols()).collect::<Vec<_>>(),
+        )?,
+        None => Vec::new(),
+    };
+    let variances = c
+        .diag()
+        .iter()
+        .map(|&v| rational(v))
+        .collect::<Result<Vec<_>, _>>()?;
+    let full = symmetrized_form(&c.view(), (0..n).collect())?;
+    let mut loos = Vec::with_capacity(n);
+    for i in 0..n {
+        let rem: Vec<usize> = (0..n).filter(|&j| j != i).collect();
+        loos.push(symmetrized_form(&c.view(), rem)?);
+    }
+    let marg_exp = 1i64.saturating_sub(k);
+    let full_exp = k.saturating_sub(n as i64);
+    let mean = if marg_exp.unsigned_abs() <= 64 && full_exp.unsigned_abs() <= 64 {
+        let mut num = BigInt::from(1u8);
+        let mut den = BigInt::from(1u8);
+        for v in &variances {
+            mul_ratio_pow(&mut num, &mut den, v.clone(), marg_exp);
+        }
+        mul_ratio_pow(&mut num, &mut den, full.determinant(), full_exp);
+        for loo in &loos {
+            mul_ratio_pow(&mut num, &mut den, loo.determinant(), 1);
+        }
+        0.5 * log_ratio_ints(&num, &den)
+    } else {
+        let mut acc = CompensatedSum::default();
+        for v in &variances {
+            acc += (marg_exp as f64) * log_ratio(v);
+        }
+        acc += (full_exp as f64) * log_ratio(&full.determinant());
+        for loo in &loos {
+            acc += log_ratio(&loo.determinant());
+        }
+        0.5 * acc.total()
+    };
+    if data.is_none() {
+        return Ok(vec![mean]);
+    }
+    let marg_w = Rational::from_integer(marg_exp.into());
+    let full_w = Rational::from_integer(full_exp.into());
+    let two = Rational::from_integer(2.into());
+    let mut out = Vec::with_capacity(points.len());
+    for point in &points {
+        let mut q = Rational::zero();
+        if !marg_w.is_zero() {
+            let marg: Rational = (0..n)
+                .map(|i| &point[i] * &point[i] / &variances[i])
+                .sum();
+            q += marg * &marg_w;
+        }
+        if !full_w.is_zero() {
+            q += full.distance(point) * &full_w;
+        }
+        for loo in &loos {
+            q += loo.distance(point);
+        }
+        let half = (q / &two)
+            .to_f64()
+            .filter(|x| x.is_finite())
+            .ok_or("Gaussian density ratio is out of range")?;
+        out.push(mean + half);
+    }
+    Ok(out)
+}
+
+/// Exact arbitrary-precision Gaussian co-information (global and local)
+/// for a certified full-rank positive-definite submatrix whose floating-point
+/// evaluation suffers from near-collinearity or inclusion-exclusion cancellation.
+pub(super) fn exact_co_information(
+    cov: &ArrayView2<f64>,
+    independent: &[usize],
+    data: Option<&ArrayView2<f64>>,
+) -> Result<Vec<f64>, String> {
+    use num_bigint::BigInt;
+
+    let c = super::submatrix(cov, independent);
+    let r = independent.len();
+    let points = match data {
+        Some(data) => centered(
+            &super::subrows(data, independent).view(),
+            &(0..data.ncols()).collect::<Vec<_>>(),
+        )?,
+        None => Vec::new(),
+    };
+    let mut num = BigInt::from(1u8);
+    let mut den = BigInt::from(1u8);
+    let mut corrections = vec![Rational::zero(); points.len()];
+    let local_ids: Vec<usize> = (0..r).collect();
+    for k in 1..=r {
+        let odd = k % 2 == 1;
+        for s in crate::core_math::combinations(&local_ids, k) {
+            let form = symmetrized_form(&c.view(), s)?;
+            let (p, q) = form.determinant().into_raw();
+            if odd {
+                num *= p;
+                den *= q;
+            } else {
+                den *= p;
+                num *= q;
+            }
+            if !points.is_empty() {
+                for (sum, point) in corrections.iter_mut().zip(&points) {
+                    let dist = form.distance(point);
+                    if odd {
+                        *sum += dist;
+                    } else {
+                        *sum -= dist;
+                    }
+                }
+            }
+        }
+    }
+    let mean = 0.5 * log_ratio_ints(&num, &den);
+    if data.is_none() {
+        return Ok(vec![mean]);
+    }
+    let two = Rational::from_integer(2.into());
+    corrections
+        .into_iter()
+        .map(|q| {
+            let half = (q / &two)
+                .to_f64()
+                .filter(|x| x.is_finite())
+                .ok_or("Gaussian density ratio is out of range")?;
+            Ok(mean + half)
+        })
+        .collect()
+}
+
+/// Precompute the exact signed precision kernel `K = sum_S (-1)^{|S|-1} E_S C_S^{-1} E_S^T`
+/// and exact determinant ratio once in `BigRational`, then evaluate all sample
+/// columns in `O(r^2)` per sample using 106-bit `CompensatedSum` + `ExactSum`.
+/// Cost is independent of batch size and cancels `z + x^T K x` before conversion.
+pub(super) fn exact_co_information_kernel(
+    cov: &ArrayView2<f64>,
+    ids: &[usize],
+    data: &ArrayView2<f64>,
+) -> Result<Array2<f64>, String> {
+    use crate::core_math::ExactSum;
+    use num_bigint::BigInt;
+    use num_traits::One;
+
+    let r = ids.len();
+    let m = data.ncols();
+    let mut exps = Vec::with_capacity(r);
+    for &id in ids {
+        let v = cov[[id, id]];
+        if !(v > 0.0 && v.is_finite()) {
+            return Err("Gaussian ratio requires a positive definite covariance".into());
+        }
+        let u = crate::core_math::binary_unit(v.sqrt());
+        exps.push(((u.to_bits() >> 52) as i32) - 1023);
+    }
+    let mut c = Array2::<f64>::zeros((r, r));
+    for i in 0..r {
+        for j in 0..r {
+            let scaled =
+                crate::core_math::scale_pow_two(cov[[ids[i], ids[j]]], -(exps[i] + exps[j]));
+            if !scaled.is_finite() {
+                return Err("Gaussian ratio requires finite covariance entries".into());
+            }
+            c[[i, j]] = scaled;
+        }
+    }
+    let mut num = BigInt::from(1u8);
+    let mut den = BigInt::from(1u8);
+    let mut kernel = vec![vec![Rational::zero(); r]; r];
+    let local_ids: Vec<usize> = (0..r).collect();
+    for k in 1..=r {
+        let odd = k % 2 == 1;
+        for s in crate::core_math::combinations(&local_ids, k) {
+            let form = symmetrized_form(&c.view(), s.clone())?;
+            let (p, q) = form.determinant().into_raw();
+            if odd {
+                num *= p;
+                den *= q;
+            } else {
+                den *= p;
+                num *= q;
+            }
+            let factor = form.factor();
+            let mut binv = vec![vec![Rational::zero(); k]; k];
+            for a in 0..k {
+                binv[a][a] = Rational::one();
+                for b in 0..a {
+                    let mut acc = Rational::zero();
+                    for mid in b..a {
+                        if !factor[a][mid].is_zero() && !binv[mid][b].is_zero() {
+                            acc += &factor[a][mid] * &binv[mid][b];
+                        }
+                    }
+                    binv[a][b] = -acc;
+                }
+            }
+            for a in 0..k {
+                for b in 0..=a {
+                    let mut entry = Rational::zero();
+                    for mid in a..k {
+                        if !binv[mid][a].is_zero() && !binv[mid][b].is_zero() {
+                            entry += &binv[mid][a] * &binv[mid][b] / &factor[mid][mid];
+                        }
+                    }
+                    let (ra, rb) = (s[a], s[b]);
+                    if odd {
+                        kernel[ra][rb] += entry;
+                    } else {
+                        kernel[ra][rb] -= entry;
+                    }
+                }
+            }
+        }
+    }
+    let mut k_comp = Array2::<CompensatedSum>::default((r, r));
+    for i in 0..r {
+        for j in 0..=i {
+            k_comp[[i, j]] = crate::core_math::rational_to_compensated(&kernel[i][j]);
+        }
+    }
+    let ratio = Rational::new(num, den);
+    let v = ratio.to_f64().unwrap_or(f64::INFINITY);
+    let near_one = (0.5..=1.5).contains(&v);
+    let (z_comp, rem, mean) = if near_one {
+        let z_rat = &ratio - Rational::from_integer(1.into());
+        let zc = crate::core_math::rational_to_compensated(&z_rat);
+        let zf = zc.total();
+        (zc, crate::core_math::log1p_remainder(zf), 0.0)
+    } else {
+        (CompensatedSum::default(), 0.0, 0.5 * log_ratio(&ratio))
+    };
+
+    let centers: Vec<(f64, f64)> = ids
+        .iter()
+        .map(|&id| {
+            let row = data.row(id);
+            if row.iter().any(|x| !x.is_finite()) {
+                return Err("Gaussian observations must be finite".to_string());
+            }
+            Ok(super::row_center(row))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut out = Array2::<f64>::zeros((1, m));
+    let mut x = vec![CompensatedSum::default(); r];
+    let mut exact = ExactSum::default();
+    for t in 0..m {
+        for i in 0..r {
+            let (origin, shift) = centers[i];
+            let d = data[[ids[i], t]] - origin;
+            let mut xi = if d.is_finite() {
+                CompensatedSum::from(crate::core_math::scale_pow_two(d, -exps[i]))
+            } else {
+                let mut s = CompensatedSum::from(crate::core_math::scale_pow_two(
+                    data[[ids[i], t]],
+                    -exps[i],
+                ));
+                s += -crate::core_math::scale_pow_two(origin, -exps[i]);
+                s
+            };
+            xi += -crate::core_math::scale_pow_two(shift, -exps[i]);
+            if !xi.total().is_finite() {
+                return Err("Gaussian density ratio is out of range".into());
+            }
+            x[i] = xi;
+        }
+        exact.clear();
+        if near_one {
+            exact.add(z_comp);
+        }
+        for i in 0..r {
+            exact.add(k_comp[[i, i]].times(x[i]).times(x[i]));
+            for j in 0..i {
+                let cross = k_comp[[i, j]].times(x[i]).times(x[j]);
+                exact.add(cross);
+                exact.add(cross);
+            }
+        }
+        let sum = exact.to_compensated();
+        let score = if near_one {
+            0.5 * sum.subtract(CompensatedSum::from(rem)).total()
+        } else {
+            mean + 0.5 * sum.total()
+        };
+        if !score.is_finite() {
+            return Err("Gaussian density ratio is out of range".into());
+        }
+        out[[0, t]] = score;
+    }
+    Ok(out)
 }
 
 fn centered(data: &ArrayView2<f64>, columns: &[usize]) -> Result<Vec<Vec<Rational>>, String> {
@@ -165,6 +561,10 @@ pub(super) fn mark(values: &mut [CompensatedSum], revisit: &mut [bool]) {
 struct Score {
     quadratic: Rational,
     volume2: Rational,
+}
+
+pub(super) fn log_ratio_ints(num: &num_bigint::BigInt, den: &num_bigint::BigInt) -> f64 {
+    log_ratio(&Rational::new(num.clone(), den.clone()))
 }
 
 pub(super) fn log_ratio(r: &Rational) -> f64 {

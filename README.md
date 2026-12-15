@@ -61,15 +61,15 @@ print(pid["syn"])  # 1.0
 ## Citation
 
 <!-- start generated release citation -->
-Please cite [nthwise 0.4.5 on GitHub](https://github.com/cvanelteren/nthwise/releases/tag/v0.4.5) and the [original papers for the measures you use](MEASURE_AUDIT.md).
+Please cite [nthwise 0.4.6 on GitHub](https://github.com/cvanelteren/nthwise/releases/tag/v0.4.6) and the [original papers for the measures you use](MEASURE_AUDIT.md).
 
 ```bibtex
-@software{nthwise-0.4.5,
+@software{nthwise-0.4.6,
   author = {van Elteren, Casper},
   title = {{nthwise: High-Speed Multivariate Information Theory in Rust and Python}},
-  version = {0.4.5},
+  version = {0.4.6},
   year = {2026},
-  url = {https://github.com/cvanelteren/nthwise/releases/tag/v0.4.5}
+  url = {https://github.com/cvanelteren/nthwise/releases/tag/v0.4.6}
 }
 ```
 <!-- end generated release citation -->

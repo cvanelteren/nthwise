@@ -10,11 +10,13 @@ using ..Nthwise:
     _extract_decomp,
     _extract_impact_result,
     _representational_complexity,
+    _mark_handle_created!,
     CIDepResult
 
 mutable struct DiscreteDist
     ptr::Ptr{Cvoid}
     function DiscreteDist(ptr::Ptr{Cvoid})
+        _mark_handle_created!()
         d = new(ptr)
         finalizer(d) do obj
             if obj.ptr != C_NULL

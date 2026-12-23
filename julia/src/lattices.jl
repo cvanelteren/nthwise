@@ -1,10 +1,11 @@
 module Lattices
 
-using ..Nthwise: _sym, _check, _to_rm2_f64, _from_rm2
+using ..Nthwise: _sym, _check, _to_rm2_f64, _from_rm2, _mark_handle_created!
 
 mutable struct Lattice
     ptr::Ptr{Cvoid}
     function Lattice(ptr::Ptr{Cvoid})
+        _mark_handle_created!()
         l = new(ptr)
         finalizer(l) do obj
             if obj.ptr != C_NULL

@@ -1,48 +1,175 @@
 # Low-level C99 FFI bridge and shared marshalling helpers for Nthwise.jl.
 
+const _LIB_LOCK = ReentrantLock()
 const _LIB_HANDLE = Ref{Ptr{Cvoid}}(C_NULL)
 const _LIB_PATH = Ref{String}("")
+const _RETIRED_LIB_HANDLES = Ptr{Cvoid}[]
+const _HANDLES_CREATED = Ref{Bool}(false)
+const _SYM_CACHE = Dict{Symbol, Ptr{Cvoid}}()
 
-function _find_library()::String
-    if haskey(ENV, "NTHWISE_LIB") && isfile(ENV["NTHWISE_LIB"])
-        return abspath(ENV["NTHWISE_LIB"])
+function _mark_handle_created!()
+    _HANDLES_CREATED[] = true
+    return nothing
+end
+
+function _jll_module()
+    if isdefined(@__MODULE__, :nthwise_c_jll)
+        return getfield(@__MODULE__, :nthwise_c_jll)
     end
-    ext = Sys.isapple() ? "dylib" : (Sys.iswindows() ? "dll" : "so")
-    prefix = Sys.iswindows() ? "" : "lib"
-    fname = "$(prefix)nthwise_c.$(ext)"
-    repo_root = normpath(joinpath(@__DIR__, "..", ".."))
-    candidates = [
-        joinpath(repo_root, "target", "release", fname),
-        joinpath(repo_root, "target", "debug", fname),
-        joinpath(@__DIR__, "..", "deps", fname),
-    ]
-    for c in candidates
-        if isfile(c)
-            return abspath(c)
+    pkgid = Base.identify_package(@__MODULE__, "nthwise_c_jll")
+    if pkgid !== nothing
+        try
+            return Base.require(pkgid)
+        catch
         end
     end
+    for (pid, mod) in Base.loaded_modules
+        if pid.name == "nthwise_c_jll"
+            return mod
+        end
+    end
+    return nothing
+end
+
+function _jll_lib_path(jll = _jll_module())::Union{String, Nothing}
+    try
+        if jll !== nothing && jll.is_available()
+            cand = jll.get_libnthwise_c_path()
+            return (!isempty(cand) && isfile(cand)) ? cand : nothing
+        end
+    catch
+        return nothing
+    end
+    return nothing
+end
+
+function _default_lib_candidates()::Vector{String}
+    ext = Libdl.dlext
+    libnames = Sys.iswindows() ? ("nthwise_c.$ext", "libnthwise_c.$ext") : ("libnthwise_c.$ext",)
+    repo_root = normpath(joinpath(@__DIR__, "..", ".."))
+    pkg_root = normpath(joinpath(@__DIR__, ".."))
+    candidates = String[]
+
+    env_path = get(ENV, "NTHWISE_LIB", "")
+    if !isempty(env_path)
+        push!(candidates, env_path)
+    end
+
+    cargo_target = get(ENV, "CARGO_TARGET_DIR", "")
+    if !isempty(cargo_target)
+        for profile in ("release", "debug")
+            for libname in libnames
+                push!(candidates, joinpath(cargo_target, profile, libname))
+            end
+        end
+    end
+
+    for profile in ("release", "debug")
+        for libname in libnames
+            push!(candidates, joinpath(repo_root, "target", profile, libname))
+        end
+    end
+
+    for libname in libnames
+        push!(candidates, joinpath(pkg_root, "deps", libname))
+    end
+
+    jll = _jll_lib_path()
+    if jll !== nothing
+        push!(candidates, jll)
+    end
+
     found = Libdl.find_library(["libnthwise_c", "nthwise_c"])
     if !isempty(found)
-        return found
+        push!(candidates, found)
     end
-    error(
-        "Could not locate $(fname). Build it with `cargo build -p nthwise-c --release` " *
-        "or set ENV[\"NTHWISE_LIB\"] to the shared library path.",
-    )
+
+    push!(candidates, first(libnames))
+    return candidates
 end
 
-function _lib()::Ptr{Cvoid}
-    h = _LIB_HANDLE[]
-    if h == C_NULL
-        p = _find_library()
-        h = Libdl.dlopen(p)
-        _LIB_PATH[] = p
-        _LIB_HANDLE[] = h
+"""
+    library_path() -> String
+
+Return the resolved path to `libnthwise_c`.
+
+Resolution order:
+1. Explicit override via [`set_library!`](@ref)
+2. `ENV["NTHWISE_LIB"]`
+3. `ENV["CARGO_TARGET_DIR"]/{release,debug}/`
+4. Local Rust workspace `target/{release,debug}/` (for development and CI)
+5. `julia/deps/` (legacy local build directory)
+6. Prebuilt artifact from `nthwise_c_jll` (respects `Preferences.jl` overrides)
+7. System library search path (`Libdl.find_library`)
+"""
+function library_path()::String
+    lock(_LIB_LOCK) do
+        if !isempty(_LIB_PATH[])
+            return _LIB_PATH[]
+        end
+        candidates = _default_lib_candidates()
+        for cand in candidates
+            if isfile(cand)
+                resolved = abspath(cand)
+                _LIB_PATH[] = resolved
+                return resolved
+            end
+        end
+        return last(candidates)
     end
-    return h
 end
 
-@inline _sym(name::Symbol) = Libdl.dlsym(_lib(), name)
+"""
+    set_library!(path::AbstractString)
+
+Override the shared library path used by `Nthwise` before making FFI calls.
+Pass `""` to clear the cached path and re-run automatic library discovery.
+"""
+function set_library!(path::AbstractString)
+    lock(_LIB_LOCK) do
+        if _LIB_HANDLE[] != C_NULL
+            if _HANDLES_CREATED[]
+                # Keep previously loaded handles mapped so GC finalizers on
+                # native objects (Lattice, DiscreteDist, NormalizingFlow) can
+                # never jump into unmapped memory.
+                push!(_RETIRED_LIB_HANDLES, _LIB_HANDLE[])
+            else
+                Libdl.dlclose(_LIB_HANDLE[])
+            end
+            _LIB_HANDLE[] = C_NULL
+        end
+        empty!(_SYM_CACHE)
+        _LIB_PATH[] = String(path)
+    end
+    return path
+end
+
+function _ensure_loaded()::Ptr{Cvoid}
+    lock(_LIB_LOCK) do
+        if _LIB_HANDLE[] != C_NULL
+            return _LIB_HANDLE[]
+        end
+        path = library_path()
+        handle = Libdl.dlopen_e(path)
+        if handle == C_NULL
+            error(
+                "Failed to load nthwise C ABI library (`$path`). " *
+                "Install `nthwise_c_jll`, build locally with `cargo build -p nthwise-c --release`, " *
+                "or set `ENV[\"NTHWISE_LIB\"]`.",
+            )
+        end
+        _LIB_HANDLE[] = handle
+        return handle
+    end
+end
+
+function _sym(name::Symbol)::Ptr{Cvoid}
+    lock(_LIB_LOCK) do
+        return get!(_SYM_CACHE, name) do
+            Libdl.dlsym(_ensure_loaded(), name)
+        end
+    end
+end
 
 const NTHWISE_OK = Int32(0)
 

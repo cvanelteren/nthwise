@@ -10,6 +10,7 @@ using ..Nthwise:
     _extract_decomp,
     _extract_impact_result,
     _representational_complexity,
+    _mark_handle_created!,
     CIDepResult,
     FlowConfig,
     TrainConfig
@@ -17,6 +18,7 @@ using ..Nthwise:
 mutable struct NormalizingFlow
     ptr::Ptr{Cvoid}
     function NormalizingFlow(ptr::Ptr{Cvoid})
+        _mark_handle_created!()
         f = new(ptr)
         finalizer(f) do obj
             if obj.ptr != C_NULL

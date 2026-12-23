@@ -12,7 +12,32 @@ using Nthwise.EPID
 @testset "Nthwise.jl" begin
     @testset "Version & Error handling" begin
         @test !isempty(Nthwise.version())
+        @test isfile(Nthwise.library_path())
         @test_throws Nthwise.NthwiseError Lattices.build_single_lattice(99)
+    end
+
+    @testset "Library resolution & JLL integration" begin
+        orig = Nthwise.library_path()
+        @test isfile(orig)
+
+        # ENV["NTHWISE_LIB"] override takes highest priority in candidate list
+        withenv("NTHWISE_LIB" => orig) do
+            cands = Nthwise._default_lib_candidates()
+            @test first(cands) == orig
+        end
+
+        # JLL integration hook respects is_available() and get_libnthwise_c_path()
+        mock_avail = (is_available = () -> true, get_libnthwise_c_path = () -> orig)
+        mock_unavail = (is_available = () -> false, get_libnthwise_c_path = () -> orig)
+        mock_missing = (is_available = () -> true, get_libnthwise_c_path = () -> joinpath(tempdir(), "nonexistent_libnthwise_c.so"))
+        @test Nthwise._jll_lib_path(mock_avail) == orig
+        @test Nthwise._jll_lib_path(mock_unavail) === nothing
+        @test Nthwise._jll_lib_path(mock_missing) === nothing
+
+        # set_library! re-binds cleanly without breaking subsequent FFI calls
+        @test Nthwise.set_library!(orig) == orig
+        @test Nthwise.library_path() == orig
+        @test !isempty(Nthwise.version())
     end
 
     @testset "Lattices" begin

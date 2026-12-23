@@ -589,42 +589,40 @@ h2 {
 
 /* Regime-grouped tutorial index */
 .regime-block {
-  margin-top: 3.15rem;
-  padding-top: 1.4rem;
-  border-top: 2px solid var(--border-strong);
+  margin-top: 3.5rem;
+  padding-top: 1.65rem;
+  border-top: 1px solid var(--border);
 }
 .regime-block:first-of-type {
-  margin-top: 2.25rem;
+  margin-top: 2.5rem;
 }
 .regime-head {
-  margin-bottom: 1.05rem;
-  padding-left: 0.95rem;
-  border-left: 3px solid var(--accent);
+  margin-bottom: 1.15rem;
 }
 .regime-head h2,
 .regime-head h3 {
   font-family: var(--font-serif);
-  font-size: clamp(1.5rem, 2.25vw, 1.78rem);
+  font-size: clamp(1.65rem, 2.5vw, 1.95rem);
   font-weight: 600;
-  letter-spacing: -0.02em;
-  margin: 0 0 0.3rem;
+  letter-spacing: -0.025em;
+  margin: 0 0 0.35rem;
   padding: 0;
   border: 0;
   color: var(--text);
 }
 .regime-head p {
   margin: 0;
-  font-size: 0.95rem;
+  font-size: 0.94rem;
   color: var(--text-muted);
   max-width: 660px;
 }
 
 .chapter-list {
   list-style: none;
-  margin: 1rem 0 0;
+  margin: 1.05rem 0 0;
   padding: 0;
   background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   overflow: hidden;
 }
@@ -638,14 +636,12 @@ h2 {
   gap: 1.25rem;
   align-items: center;
   padding: 1.05rem 1.25rem;
-  border-left: 3px solid transparent;
   text-decoration: none;
   color: inherit;
-  transition: background-color 0.15s ease, border-left-color 0.15s ease;
+  transition: background-color 0.15s ease;
 }
 .chapter-row:hover {
   background: var(--bg-hover);
-  border-left-color: var(--accent);
   text-decoration: none;
 }
 .chapter-row:hover .chapter-title {
@@ -653,7 +649,7 @@ h2 {
 }
 .chapter-title {
   font-family: var(--font-sans);
-  font-size: 1.04rem;
+  font-size: 1.02rem;
   font-weight: 600;
   color: var(--accent-ink);
   margin: 0 0 0.22rem;
@@ -661,7 +657,7 @@ h2 {
 }
 .chapter-desc {
   margin: 0;
-  font-size: 0.92rem;
+  font-size: 0.91rem;
   color: var(--text-muted);
   max-width: 640px;
 }
@@ -697,7 +693,7 @@ h2 {
   }
 }
 
-/* Docs layout with clearly separated editorial sidebar */
+/* Docs layout with quiet, clearly separated editorial sidebar */
 .docs-shell {
   max-width: 1120px;
   margin: 0 auto;
@@ -721,7 +717,6 @@ h2 {
   .sidebar {
     position: static !important;
     grid-row: 2;
-    border-right: 1px solid var(--border) !important;
   }
 }
 
@@ -735,18 +730,17 @@ h2 {
   font-size: 0.88rem;
   background: var(--bg-sidebar);
   border: 1px solid var(--border);
-  border-right: 2px solid var(--border-strong);
   border-radius: var(--radius);
   padding: 1.15rem 0.85rem;
 }
 .sidebar-group + .sidebar-group {
-  margin-top: 1.05rem;
-  padding-top: 0.95rem;
+  margin-top: 1.1rem;
+  padding-top: 1rem;
   border-top: 1px solid var(--border);
 }
 .sidebar h4 {
   margin: 0 0 0.45rem;
-  padding: 0 0.55rem;
+  padding: 0 0.65rem;
   font-family: var(--font-sans);
   font-size: 0.72rem;
   font-weight: 700;
@@ -767,20 +761,18 @@ h2 {
   padding: 0.38rem 0.65rem;
   color: var(--text-muted);
   text-decoration: none;
-  border-left: 3px solid transparent;
   border-radius: 6px;
   font-weight: 500;
   line-height: 1.38;
-  transition: background-color 0.14s ease, color 0.14s ease, border-left-color 0.14s ease;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 .sidebar a:hover {
   background: var(--bg-hover);
   color: var(--text);
 }
 .sidebar a.active {
-  background: color-mix(in srgb, var(--accent) 14%, var(--bg-elevated));
+  background: var(--bg-inset);
   color: var(--accent);
-  border-left-color: var(--accent);
   font-weight: 600;
 }
 
@@ -1004,7 +996,7 @@ h2 {
   overflow-x: auto;
   margin: 1.35rem 0 2rem;
   background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   border-radius: var(--radius);
 }
 .spec-table {

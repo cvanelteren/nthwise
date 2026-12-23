@@ -116,9 +116,9 @@ const sidebarGroups = [
       <main class="docs-shell">
         {showSidebar ? (
           <div class="docs-grid">
-            <aside class="sidebar">
+            <aside class="sidebar" aria-label="Tutorial navigation">
               {sidebarGroups.map((group) => (
-                <div>
+                <div class="sidebar-group">
                   <h4>{group.heading}</h4>
                   <ul>
                     {group.items.map((item) => (

@@ -34,9 +34,9 @@ const FOUNDATIONS = [
     gates. The module notebooks below cover each estimator and its API.
   </p>
 
-  <div class="regime-block">
+  <section class="regime-block">
     <div class="regime-head">
-      <h3>Foundations</h3>
+      <h2>Foundations</h2>
       <p>Three short examples that move from Shannon entropy to Partial Information Decomposition.</p>
     </div>
     <ul class="chapter-list">
@@ -55,12 +55,12 @@ const FOUNDATIONS = [
         </li>
       ))}
     </ul>
-  </div>
+  </section>
 
   {TUTORIAL_REGIMES.map((regime) => (
-    <div class="regime-block">
+    <section class="regime-block">
       <div class="regime-head">
-        <h3>{regime.name}</h3>
+        <h2>{regime.name}</h2>
         <p>{regime.description}</p>
       </div>
       <ul class="chapter-list">
@@ -82,7 +82,7 @@ const FOUNDATIONS = [
           );
         })}
       </ul>
-    </div>
+    </section>
   ))}
 
   <h2>Estimator inputs and units</h2>

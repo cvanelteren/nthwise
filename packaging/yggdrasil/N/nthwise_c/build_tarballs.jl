@@ -3,13 +3,13 @@
 using BinaryBuilder
 
 name = "nthwise_c"
-version = v"0.4.6"
+version = v"0.5.0"
 
 # Collection of sources required to complete build.
 # Before opening the JuliaPackaging/Yggdrasil PR, replace the placeholder SHA
 # below with the 40-character commit SHA from `main` (or the release tag commit)
 # once the C99/Julia/R bindings branch is merged and pushed:
-#   git rev-parse v0.4.6   # or `git rev-parse origin/main`
+#   git rev-parse v0.5.0   # or `git rev-parse origin/main`
 sources = [
     GitSource(
         "https://github.com/cvanelteren/nthwise.git",

@@ -29,7 +29,7 @@ guidelines.
    julia N/nthwise_c/build_tarballs.jl --verbose --debug x86_64-linux-gnu
    ```
 5. Open a PR to `JuliaPackaging/Yggdrasil` titled:
-   `[nthwise_c] New package v0.4.6`
+   `[nthwise_c] New package v0.5.0`
    Include the upstream URL, commit SHA, Apache-2.0 license, and note that the
    recipe follows Yggdrasil's Rust `cdylib` guidelines (`--locked`,
    `--crate-type cdylib`, `supported_platforms()`, musl
@@ -47,7 +47,7 @@ Once `nthwise_c_jll` is merged into `JuliaRegistries/General`:
    `JuliaBinaryWrappers/nthwise_c_jll.jl/Project.toml`.
 2. In [`julia/Project.toml`](../../julia/Project.toml):
    - Uncomment `nthwise_c_jll = "<uuid>"` under `[deps]`.
-   - Uncomment `nthwise_c_jll = "0.4"` under `[compat]` (matching the JLL minor
+   - Uncomment `nthwise_c_jll = "0.5"` under `[compat]` (matching the JLL minor
      version).
 3. In [`julia/src/Nthwise.jl`](../../julia/src/Nthwise.jl):
    - Uncomment `using nthwise_c_jll`.

@@ -1,6 +1,6 @@
 [package]
 name = "nthwise-c"
-version = "0.4.6"
+version = "0.5.0"
 edition = "2024"
 authors = ["Casper van Elteren <caspervanelteren@gmail.com>"]
 description = "C99 FFI bindings for nthwise multivariate information theory."

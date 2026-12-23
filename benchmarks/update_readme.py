@@ -84,7 +84,6 @@ def section():
             raise ValueError(
                 f"Different {key} settings. Rerun both comparisons together."
             )
-    cpu = dit["cpu"].removesuffix(" with Radeon Graphics")
     dark = chart_url("benchmarks_cpu_dark.png", digest)
     light = chart_url("benchmarks_cpu.png", digest)
     count = len(dit["rows"])
@@ -95,7 +94,7 @@ def section():
   </picture>
 </a>"""
     comparison = (
-        f"On an {cpu} with {dit['rayon_threads']} threads, nthwise achieved median "
+        f"With {dit['rayon_threads']} threads, nthwise achieved median "
         f"speedups of {summary(dit)} and {summary(syntropy)}. "
         f"We timed each task over {dit['rounds']} rounds on identical inputs."
     )
@@ -118,7 +117,7 @@ def gpu_section():
         "(https://cvanelteren.github.io/nthwise/tutorials/gpu/) computes sample entropy "
         "and cross-sample entropy with length-two templates. The CPU finished first for "
         "one signal. For 64 consecutive signals of 100,000 samples each, sample entropy "
-        f"took **{float(row['rtx_ms']) / 1000:.2f} s** on an RTX 2060 Max-Q and "
+        f"took **{float(row['rtx_ms']) / 1000:.2f} s** on a discrete GPU and "
         f"**{float(row['cpu_ms']) / 1000:.2f} s** on the CPU, including setup on both. "
         "[See when setup pays off](https://cvanelteren.github.io/nthwise/#gpu-sample-entropy)."
     )

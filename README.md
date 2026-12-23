@@ -28,14 +28,14 @@ pip install nthwise
 <!-- start generated CPU benchmarks -->
 <a href="https://cvanelteren.github.io/nthwise/?view=dit#speedups">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_cpu_dark.png?v=adb6d38267cd" />
-    <img src="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_cpu.png?v=0ed72320c841" alt="Speedups over dit for 9 CPU tasks, with nthwise time per call in parentheses" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_cpu_dark.png?v=30ae40213b1c" />
+    <img src="https://raw.githubusercontent.com/cvanelteren/nthwise/main/assets/benchmarks_cpu.png?v=d39ab148dff8" alt="Speedups over dit for 9 CPU tasks, with nthwise time per call in parentheses" width="100%" />
   </picture>
 </a>
 
-On an AMD Ryzen 9 4900HS with 16 threads, nthwise achieved median speedups of **409.3×** over dit (9 tasks) and **26.6×** over syntropy (13 tasks). We timed each task over 20 rounds on identical inputs.
+With 16 threads, nthwise achieved median speedups of **396.1×** over dit (9 tasks) and **26.5×** over syntropy (13 tasks). We timed each task over 20 rounds on identical inputs.
 
-[PyPI benchmarks over 36 rounds](https://cvanelteren.github.io/nthwise/#release-benchmarks) — From v0.4.0 to v0.4.5, the 6 discrete PID tasks together ran **1.02× faster**. The full 21-task CPU suite took **1.4% longer** (176.1 ms → 178.7 ms).
+[Release build benchmarks over 12 rounds](https://cvanelteren.github.io/nthwise/#release-benchmarks) — From v0.4.5 to v0.5.0, the 6 discrete PID tasks together took **0.6% longer**. The full 21-task CPU suite took **3.9% less time** (191.0 ms → 183.5 ms).
 <!-- end generated CPU benchmarks -->
 
 [Speedup vs dit](https://cvanelteren.github.io/nthwise/?view=dit#speedups) — [Speedup vs syntropy](https://cvanelteren.github.io/nthwise/?view=syntropy#speedups) — [Run times](https://cvanelteren.github.io/nthwise/?view=runtime#speedups)
@@ -43,7 +43,7 @@ On an AMD Ryzen 9 4900HS with 16 threads, nthwise achieved median speedups of **
 ## GPU support
 
 <!-- start generated GPU benchmarks -->
-The default installation runs on the CPU. The [optional GPU backend](https://cvanelteren.github.io/nthwise/tutorials/gpu/) computes sample entropy and cross-sample entropy with length-two templates. The CPU finished first for one signal. For 64 consecutive signals of 100,000 samples each, sample entropy took **1.36 s** on an RTX 2060 Max-Q and **2.42 s** on the CPU, including setup on both. [See when setup pays off](https://cvanelteren.github.io/nthwise/#gpu-sample-entropy).
+The default installation runs on the CPU. The [optional GPU backend](https://cvanelteren.github.io/nthwise/tutorials/gpu/) computes sample entropy and cross-sample entropy with length-two templates. The CPU finished first for one signal. For 64 consecutive signals of 100,000 samples each, sample entropy took **1.35 s** on a discrete GPU and **2.13 s** on the CPU, including setup on both. [See when setup pays off](https://cvanelteren.github.io/nthwise/#gpu-sample-entropy).
 <!-- end generated GPU benchmarks -->
 
 ## Example

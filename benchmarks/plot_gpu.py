@@ -80,7 +80,7 @@ def draw(rows, session, dark, directory, preview):
     )
     colors = ("#68c4f6", "#ff9d59") if dark else ("#0072b2", "#bf5000")
     if session:
-        title = "Including RTX 2060 setup"
+        title = "Including discrete GPU setup"
         xlabel, xlim = "Signals per session", (0.85, 500)
         ticks = [1, 5, 20, 100, 400]
         labels = [str(x) for x in ticks]
@@ -93,7 +93,7 @@ def draw(rows, session, dark, directory, preview):
         xlabel, xlim = "Samples per signal", (800, 125000)
         ticks = [1000, 4000, 20000, 100000]
         labels = ["1k", "4k", "20k", "100k"]
-        series = [("RTX 2060", None, "rtx_ms"), ("Radeon", None, "radeon_ms")]
+        series = [("Discrete GPU", None, "rtx_ms"), ("Integrated GPU", None, "radeon_ms")]
 
     style = {
         "font.size": 11,

@@ -219,17 +219,17 @@ def test_gpu_figure_values():
     warm = {int(r["samples"]): r for r in rows if r["timing"] == "warm"}
     for row in rows:
         assert 0 <= int(row["rtx_wins"]) <= int(row["runs"])
-    for size, rtx, radeon in [(1024, 1.07, 0.90), (100000, 0.75, 1.24)]:
+    for size, rtx, radeon in [(1024, 0.83, 0.69), (100000, 0.69, 0.99)]:
         row = warm[size]
         assert int(row["runs"]) == 60
         assert round(float(row["cpu_ms"]) / float(row["rtx_ms"]), 2) == rtx
         assert round(float(row["cpu_ms"]) / float(row["radeon_ms"]), 2) == radeon
-    for size, first in [(100000, 12), (20000, 174)]:
+    for size, first, wins in [(100000, 14, 6), (20000, 182, 5)]:
         runs = [
             r for r in rows if r["timing"] == "session" and int(r["samples"]) == size
         ]
         assert all(int(r["runs"]) == 6 for r in runs)
-        assert int(runs[-1]["rtx_wins"]) == 6
+        assert int(runs[-1]["rtx_wins"]) == wins
         assert (
             min(
                 int(r["signals"])

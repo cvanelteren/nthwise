@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
-<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="577.44pt" height="288.72pt" viewBox="0 0 577.44 288.72" xmlns="http://www.w3.org/2000/svg" version="1.1">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="602.64pt" height="289.44pt" viewBox="0 0 602.64 289.44" xmlns="http://www.w3.org/2000/svg" version="1.1">
  <metadata>
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
@@ -20,58 +20,58 @@
  </defs>
  <g id="figure_1">
   <g id="patch_1">
-   <path d="M 0 288.72
-L 577.44 288.72
-L 577.44 0
+   <path d="M 0 289.44
+L 602.64 289.44
+L 602.64 0
 L 0 0
 z
 " style="fill: #1a1722"/>
   </g>
   <g id="axes_1">
    <g id="patch_2">
-    <path d="M 142.475 255.82
-L 495.95001 255.82
-L 495.95001 38.13
-L 142.475 38.13
+    <path d="M 152.96 255.44
+L 506.057237 255.44
+L 506.057237 37.757422
+L 152.96 37.757422
 z
 " style="fill: #1a1722"/>
    </g>
    <g id="matplotlib.axis_1">
     <g id="xtick_1">
      <g id="line2d_1">
-      <path d="M 142.475 255.82
-L 142.475 38.13
-" clip-path="url(#p1da6980dc8)" style="fill: none; stroke-dasharray: 0.9,1.8; stroke-dashoffset: 0; stroke: #494257; stroke-opacity: 0.9; stroke-width: 0.6"/>
+      <path d="M 152.96 255.44
+L 152.96 37.757422
+" clip-path="url(#pec5d8bbc07)" style="fill: none; stroke-dasharray: 0.9,1.8; stroke-dashoffset: 0; stroke: #494257; stroke-opacity: 0.9; stroke-width: 0.6"/>
      </g>
      <g id="line2d_2"/>
      <g id="text_1">
-      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #f2eee7" x="142.475" y="268.11" transform="rotate(-0 142.475 268.11)">1×</text>
+      <text style="font-size: 10px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: middle; fill: #f2eee7" x="152.96" y="268.037656" transform="rotate(-0 152.96 268.037656)">1×</text>
      </g>
     </g>
     <g id="xtick_2">
      <g id="line2d_3">
-      <path d="M 261.682524 255.82
-L 261.682524 38.13
-" clip-path="url(#p1da6980dc8)" style="fill: none; stroke-dasharray: 0.9,1.8; stroke-dashoffset: 0; stroke: #494257; stroke-opacity: 0.9; stroke-width: 0.6"/>
+      <path d="M 272.520731 255.44
+L 272.520731 37.757422
+" clip-path="url(#pec5d8bbc07)" style="fill: none; stroke-dasharray: 0.9,1.8; stroke-dashoffset: 0; stroke: #494257; stroke-opacity: 0.9; stroke-width: 0.6"/>
      </g>
      <g id="line2d_4"/>
      <g id="text_2">
-      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #f2eee7" x="261.682524" y="268.11" transform="rotate(-0 261.682524 268.11)">10×</text>
+      <text style="font-size: 10px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: middle; fill: #f2eee7" x="272.520731" y="268.037656" transform="rotate(-0 272.520731 268.037656)">10×</text>
      </g>
     </g>
     <g id="xtick_3">
      <g id="line2d_5">
-      <path d="M 380.890048 255.82
-L 380.890048 38.13
-" clip-path="url(#p1da6980dc8)" style="fill: none; stroke-dasharray: 0.9,1.8; stroke-dashoffset: 0; stroke: #494257; stroke-opacity: 0.9; stroke-width: 0.6"/>
+      <path d="M 392.081462 255.44
+L 392.081462 37.757422
+" clip-path="url(#pec5d8bbc07)" style="fill: none; stroke-dasharray: 0.9,1.8; stroke-dashoffset: 0; stroke: #494257; stroke-opacity: 0.9; stroke-width: 0.6"/>
      </g>
      <g id="line2d_6"/>
      <g id="text_3">
-      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #f2eee7" x="380.890048" y="268.11" transform="rotate(-0 380.890048 268.11)">100×</text>
+      <text style="font-size: 10px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: middle; fill: #f2eee7" x="392.081462" y="268.037656" transform="rotate(-0 392.081462 268.037656)">100×</text>
      </g>
     </g>
     <g id="text_4">
-     <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #b2aabf" x="319.212505" y="281.56" transform="rotate(-0 319.212505 281.56)"> </text>
+     <text style="font-size: 10px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: middle; fill: #b2aabf" x="329.508618" y="282.037656" transform="rotate(-0 329.508618 282.037656)"> </text>
     </g>
    </g>
    <g id="matplotlib.axis_2">
@@ -79,35 +79,35 @@ L 380.890048 38.13
      <g id="line2d_7"/>
      <g id="text_5">
       <!-- PID $I_{\mathrm{min}}$ (4 → 1, 166 atoms) -->
-      <g style="fill: #f2eee7" transform="translate(11.275 53.873889)">
+      <g style="fill: #f2eee7" transform="translate(9.46 53.650898)">
        <text>
-        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">P</tspan>
-        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">I</tspan>
-        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">D</tspan>
-        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="33.768689" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="36.548688" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">(</tspan>
-        <tspan x="39.87869" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">4</tspan>
-        <tspan x="45.438687" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="48.218686" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">→</tspan>
-        <tspan x="58.218671" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="60.998669" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">1</tspan>
-        <tspan x="66.558667" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">,</tspan>
-        <tspan x="69.338666" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="72.118665" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">1</tspan>
-        <tspan x="77.678662" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">6</tspan>
-        <tspan x="83.23866" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">6</tspan>
-        <tspan x="88.798657" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="91.578656" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">a</tspan>
-        <tspan x="97.138654" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">t</tspan>
-        <tspan x="99.918652" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">o</tspan>
-        <tspan x="105.47865" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">m</tspan>
-        <tspan x="113.808636" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">s</tspan>
-        <tspan x="118.808636" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">)</tspan>
-        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">I</tspan>
-        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">m</tspan>
-        <tspan x="28.060971" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">i</tspan>
-        <tspan x="29.614972" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">n</tspan>
+        <tspan x="0" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">P</tspan>
+        <tspan x="6.030273" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">I</tspan>
+        <tspan x="8.979492" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">D</tspan>
+        <tspan x="16.679688" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="36.28125" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="39.459961" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">(</tspan>
+        <tspan x="43.361328" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">4</tspan>
+        <tspan x="49.723633" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="52.902344" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">→</tspan>
+        <tspan x="61.28125" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="64.459961" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">1</tspan>
+        <tspan x="70.822266" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">,</tspan>
+        <tspan x="74.000977" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="77.179688" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">1</tspan>
+        <tspan x="83.541992" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">6</tspan>
+        <tspan x="89.904297" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">6</tspan>
+        <tspan x="96.266602" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="99.445312" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">a</tspan>
+        <tspan x="105.573242" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">t</tspan>
+        <tspan x="109.494141" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">o</tspan>
+        <tspan x="115.612305" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">m</tspan>
+        <tspan x="125.353516" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">s</tspan>
+        <tspan x="130.563477" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">)</tspan>
+        <tspan x="19.858398" y="-0.40625" style="font-style: oblique; font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">I</tspan>
+        <tspan x="22.807617" y="1.093745" style="font-size: 7px; font-family: 'DejaVu Sans'; fill: #f2eee7">m</tspan>
+        <tspan x="29.626465" y="1.093745" style="font-size: 7px; font-family: 'DejaVu Sans'; fill: #f2eee7">i</tspan>
+        <tspan x="31.571289" y="1.093745" style="font-size: 7px; font-family: 'DejaVu Sans'; fill: #f2eee7">n</tspan>
        </text>
       </g>
      </g>
@@ -116,35 +116,35 @@ L 380.890048 38.13
      <g id="line2d_8"/>
      <g id="text_6">
       <!-- PID $I_{\mathrm{mmi}}$ (4 → 1, 166 atoms) -->
-      <g style="fill: #f2eee7" transform="translate(9.375 78.061667)">
+      <g style="fill: #f2eee7" transform="translate(7.06 77.837852)">
        <text>
-        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">P</tspan>
-        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">I</tspan>
-        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">D</tspan>
-        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="35.707681" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="38.48768" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">(</tspan>
-        <tspan x="41.817682" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">4</tspan>
-        <tspan x="47.377679" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="50.157678" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">→</tspan>
-        <tspan x="60.157663" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="62.937662" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">1</tspan>
-        <tspan x="68.497659" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">,</tspan>
-        <tspan x="71.277658" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="74.057657" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">1</tspan>
-        <tspan x="79.617654" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">6</tspan>
-        <tspan x="85.177652" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">6</tspan>
-        <tspan x="90.73765" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="93.517648" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">a</tspan>
-        <tspan x="99.077646" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">t</tspan>
-        <tspan x="101.857645" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">o</tspan>
-        <tspan x="107.417642" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">m</tspan>
-        <tspan x="115.747629" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">s</tspan>
-        <tspan x="120.747629" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">)</tspan>
-        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">I</tspan>
-        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">m</tspan>
-        <tspan x="28.060971" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">m</tspan>
-        <tspan x="33.891962" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">i</tspan>
+        <tspan x="0" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">P</tspan>
+        <tspan x="6.030273" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">I</tspan>
+        <tspan x="8.979492" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">D</tspan>
+        <tspan x="16.679688" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="38.663574" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="41.842285" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">(</tspan>
+        <tspan x="45.743652" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">4</tspan>
+        <tspan x="52.105957" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="55.284668" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">→</tspan>
+        <tspan x="63.663574" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="66.842285" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">1</tspan>
+        <tspan x="73.20459" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">,</tspan>
+        <tspan x="76.383301" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="79.562012" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">1</tspan>
+        <tspan x="85.924316" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">6</tspan>
+        <tspan x="92.286621" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">6</tspan>
+        <tspan x="98.648926" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="101.827637" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">a</tspan>
+        <tspan x="107.955566" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">t</tspan>
+        <tspan x="111.876465" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">o</tspan>
+        <tspan x="117.994629" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">m</tspan>
+        <tspan x="127.73584" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">s</tspan>
+        <tspan x="132.945801" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">)</tspan>
+        <tspan x="19.858398" y="-0.40625" style="font-style: oblique; font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">I</tspan>
+        <tspan x="22.807617" y="1.093745" style="font-size: 7px; font-family: 'DejaVu Sans'; fill: #f2eee7">m</tspan>
+        <tspan x="29.626465" y="1.093745" style="font-size: 7px; font-family: 'DejaVu Sans'; fill: #f2eee7">m</tspan>
+        <tspan x="36.445312" y="1.093745" style="font-size: 7px; font-family: 'DejaVu Sans'; fill: #f2eee7">i</tspan>
        </text>
       </g>
      </g>
@@ -153,33 +153,33 @@ L 380.890048 38.13
      <g id="line2d_9"/>
      <g id="text_7">
       <!-- PID $I_{\mathrm{pm}}$ (3 → 1, 18 atoms) -->
-      <g style="fill: #f2eee7" transform="translate(18.375 102.249444)">
+      <g style="fill: #f2eee7" transform="translate(17.76 102.024805)">
        <text>
-        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">P</tspan>
-        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">I</tspan>
-        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">D</tspan>
-        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="32.214688" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="34.994687" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">(</tspan>
-        <tspan x="38.324689" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">3</tspan>
-        <tspan x="43.884686" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="46.664685" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">→</tspan>
-        <tspan x="56.66467" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="59.444669" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">1</tspan>
-        <tspan x="65.004666" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">,</tspan>
-        <tspan x="67.784665" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="70.564664" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">1</tspan>
-        <tspan x="76.124661" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">8</tspan>
-        <tspan x="81.684659" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="84.464658" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">a</tspan>
-        <tspan x="90.024655" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">t</tspan>
-        <tspan x="92.804654" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">o</tspan>
-        <tspan x="98.364651" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">m</tspan>
-        <tspan x="106.694638" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">s</tspan>
-        <tspan x="111.694638" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">)</tspan>
-        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">I</tspan>
-        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">p</tspan>
-        <tspan x="26.121979" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">m</tspan>
+        <tspan x="0" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">P</tspan>
+        <tspan x="6.030273" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">I</tspan>
+        <tspan x="8.979492" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">D</tspan>
+        <tspan x="16.679688" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="34.343262" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="37.521973" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">(</tspan>
+        <tspan x="41.42334" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">3</tspan>
+        <tspan x="47.785645" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="50.964355" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">→</tspan>
+        <tspan x="59.343262" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="62.521973" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">1</tspan>
+        <tspan x="68.884277" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">,</tspan>
+        <tspan x="72.062988" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="75.241699" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">1</tspan>
+        <tspan x="81.604004" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">8</tspan>
+        <tspan x="87.966309" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="91.14502" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">a</tspan>
+        <tspan x="97.272949" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">t</tspan>
+        <tspan x="101.193848" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">o</tspan>
+        <tspan x="107.312012" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">m</tspan>
+        <tspan x="117.053223" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">s</tspan>
+        <tspan x="122.263184" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">)</tspan>
+        <tspan x="19.858398" y="-0.40625" style="font-style: oblique; font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">I</tspan>
+        <tspan x="22.807617" y="1.093745" style="font-size: 7px; font-family: 'DejaVu Sans'; fill: #f2eee7">p</tspan>
+        <tspan x="27.250977" y="1.093745" style="font-size: 7px; font-family: 'DejaVu Sans'; fill: #f2eee7">m</tspan>
        </text>
       </g>
      </g>
@@ -188,30 +188,30 @@ L 380.890048 38.13
      <g id="line2d_10"/>
      <g id="text_8">
       <!-- PID $I_{\mathrm{dep}}$ (3 vars, IPF) -->
-      <g style="fill: #f2eee7" transform="translate(41.475 126.437222)">
+      <g style="fill: #f2eee7" transform="translate(44.66 126.211758)">
        <text>
-        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">P</tspan>
-        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">I</tspan>
-        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">D</tspan>
-        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="34.167694" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="36.947693" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">(</tspan>
-        <tspan x="40.277695" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">3</tspan>
-        <tspan x="45.837692" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="48.617691" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">v</tspan>
-        <tspan x="53.617691" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">a</tspan>
-        <tspan x="59.177689" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">r</tspan>
-        <tspan x="62.50769" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">s</tspan>
-        <tspan x="67.50769" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">,</tspan>
-        <tspan x="70.287689" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="73.067688" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">I</tspan>
-        <tspan x="75.847687" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">P</tspan>
-        <tspan x="82.517685" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">F</tspan>
-        <tspan x="88.627686" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">)</tspan>
-        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">I</tspan>
-        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">d</tspan>
-        <tspan x="26.121979" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">e</tspan>
-        <tspan x="30.013977" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">p</tspan>
+        <tspan x="0" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">P</tspan>
+        <tspan x="6.030273" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">I</tspan>
+        <tspan x="8.979492" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">D</tspan>
+        <tspan x="16.679688" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="36.274414" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="39.453125" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">(</tspan>
+        <tspan x="43.354492" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">3</tspan>
+        <tspan x="49.716797" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="52.895508" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">v</tspan>
+        <tspan x="58.813477" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">a</tspan>
+        <tspan x="64.941406" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">r</tspan>
+        <tspan x="69.052734" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">s</tspan>
+        <tspan x="74.262695" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">,</tspan>
+        <tspan x="77.441406" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="80.620117" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">I</tspan>
+        <tspan x="83.569336" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">P</tspan>
+        <tspan x="89.599609" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">F</tspan>
+        <tspan x="95.351562" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">)</tspan>
+        <tspan x="19.858398" y="-0.40625" style="font-style: oblique; font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">I</tspan>
+        <tspan x="22.807617" y="1.093745" style="font-size: 7px; font-family: 'DejaVu Sans'; fill: #f2eee7">d</tspan>
+        <tspan x="27.250977" y="1.093745" style="font-size: 7px; font-family: 'DejaVu Sans'; fill: #f2eee7">e</tspan>
+        <tspan x="31.557617" y="1.093745" style="font-size: 7px; font-family: 'DejaVu Sans'; fill: #f2eee7">p</tspan>
        </text>
       </g>
      </g>
@@ -220,33 +220,33 @@ L 380.890048 38.13
      <g id="line2d_11"/>
      <g id="text_9">
       <!-- PID $I_{\mathrm{sx}}$ (3 → 1, 18 atoms) -->
-      <g style="fill: #f2eee7" transform="translate(21.075 150.625)">
+      <g style="fill: #f2eee7" transform="translate(21.26 150.398711)">
        <text>
-        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">P</tspan>
-        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">I</tspan>
-        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">D</tspan>
-        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="29.491699" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="32.271698" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">(</tspan>
-        <tspan x="35.6017" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">3</tspan>
-        <tspan x="41.161697" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="43.941696" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">→</tspan>
-        <tspan x="53.941681" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="56.72168" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">1</tspan>
-        <tspan x="62.281677" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">,</tspan>
-        <tspan x="65.061676" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="67.841675" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">1</tspan>
-        <tspan x="73.401672" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">8</tspan>
-        <tspan x="78.96167" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="81.741669" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">a</tspan>
-        <tspan x="87.301666" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">t</tspan>
-        <tspan x="90.081665" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">o</tspan>
-        <tspan x="95.641663" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">m</tspan>
-        <tspan x="103.971649" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">s</tspan>
-        <tspan x="108.971649" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">)</tspan>
-        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">I</tspan>
-        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">s</tspan>
-        <tspan x="25.72998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">x</tspan>
+        <tspan x="0" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">P</tspan>
+        <tspan x="6.030273" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">I</tspan>
+        <tspan x="8.979492" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">D</tspan>
+        <tspan x="16.679688" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="30.870605" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="34.049316" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">(</tspan>
+        <tspan x="37.950684" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">3</tspan>
+        <tspan x="44.312988" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="47.491699" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">→</tspan>
+        <tspan x="55.870605" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="59.049316" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">1</tspan>
+        <tspan x="65.411621" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">,</tspan>
+        <tspan x="68.590332" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="71.769043" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">1</tspan>
+        <tspan x="78.131348" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">8</tspan>
+        <tspan x="84.493652" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="87.672363" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">a</tspan>
+        <tspan x="93.800293" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">t</tspan>
+        <tspan x="97.721191" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">o</tspan>
+        <tspan x="103.839355" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">m</tspan>
+        <tspan x="113.580566" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">s</tspan>
+        <tspan x="118.790527" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">)</tspan>
+        <tspan x="19.858398" y="-0.40625" style="font-style: oblique; font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">I</tspan>
+        <tspan x="22.807617" y="1.093745" style="font-size: 7px; font-family: 'DejaVu Sans'; fill: #f2eee7">s</tspan>
+        <tspan x="26.45459" y="1.093745" style="font-size: 7px; font-family: 'DejaVu Sans'; fill: #f2eee7">x</tspan>
        </text>
       </g>
      </g>
@@ -254,41 +254,41 @@ L 380.890048 38.13
     <g id="ytick_6">
      <g id="line2d_12"/>
      <g id="text_10">
-      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: end; fill: #f2eee7" x="133.475" y="174.897934" transform="rotate(-0 133.475 174.897934)">Connected Info (4 vars, IPF)</text>
+      <text style="font-size: 10px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: end; fill: #f2eee7" x="143.96" y="174.584883" transform="rotate(-0 143.96 174.584883)">Connected Info (4 vars, IPF)</text>
      </g>
     </g>
     <g id="ytick_7">
      <g id="line2d_13"/>
      <g id="text_11">
       <!-- PID $I_{\mathrm{min}}$ (3 → 1, 18 atoms) -->
-      <g style="fill: #f2eee7" transform="translate(16.875 199.000556)">
+      <g style="fill: #f2eee7" transform="translate(15.76 198.772617)">
        <text>
-        <tspan x="0" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">P</tspan>
-        <tspan x="6.669998" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">I</tspan>
-        <tspan x="9.449997" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">D</tspan>
-        <tspan x="16.669983" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="33.768689" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="36.548688" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">(</tspan>
-        <tspan x="39.87869" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">3</tspan>
-        <tspan x="45.438687" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="48.218686" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">→</tspan>
-        <tspan x="58.218671" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="60.998669" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">1</tspan>
-        <tspan x="66.558667" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">,</tspan>
-        <tspan x="69.338666" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="72.118665" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">1</tspan>
-        <tspan x="77.678662" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">8</tspan>
-        <tspan x="83.23866" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7"> </tspan>
-        <tspan x="86.018658" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">a</tspan>
-        <tspan x="91.578656" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">t</tspan>
-        <tspan x="94.358655" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">o</tspan>
-        <tspan x="99.918652" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">m</tspan>
-        <tspan x="108.248639" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">s</tspan>
-        <tspan x="113.248639" y="-0.703125" style="font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">)</tspan>
-        <tspan x="19.449982" y="-0.703125" style="font-style: italic; font-size: 10px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">I</tspan>
-        <tspan x="22.22998" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">m</tspan>
-        <tspan x="28.060971" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">i</tspan>
-        <tspan x="29.614972" y="0.867188" style="font-size: 7px; font-family: 'TeX Gyre Heros'; fill: #f2eee7">n</tspan>
+        <tspan x="0" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">P</tspan>
+        <tspan x="6.030273" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">I</tspan>
+        <tspan x="8.979492" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">D</tspan>
+        <tspan x="16.679688" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="36.28125" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="39.459961" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">(</tspan>
+        <tspan x="43.361328" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">3</tspan>
+        <tspan x="49.723633" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="52.902344" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">→</tspan>
+        <tspan x="61.28125" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="64.459961" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">1</tspan>
+        <tspan x="70.822266" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">,</tspan>
+        <tspan x="74.000977" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="77.179688" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">1</tspan>
+        <tspan x="83.541992" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">8</tspan>
+        <tspan x="89.904297" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7"> </tspan>
+        <tspan x="93.083008" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">a</tspan>
+        <tspan x="99.210938" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">t</tspan>
+        <tspan x="103.131836" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">o</tspan>
+        <tspan x="109.25" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">m</tspan>
+        <tspan x="118.991211" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">s</tspan>
+        <tspan x="124.201172" y="-0.40625" style="font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">)</tspan>
+        <tspan x="19.858398" y="-0.40625" style="font-style: oblique; font-size: 10px; font-family: 'DejaVu Sans'; fill: #f2eee7">I</tspan>
+        <tspan x="22.807617" y="1.093745" style="font-size: 7px; font-family: 'DejaVu Sans'; fill: #f2eee7">m</tspan>
+        <tspan x="29.626465" y="1.093745" style="font-size: 7px; font-family: 'DejaVu Sans'; fill: #f2eee7">i</tspan>
+        <tspan x="31.571289" y="1.093745" style="font-size: 7px; font-family: 'DejaVu Sans'; fill: #f2eee7">n</tspan>
        </text>
       </g>
      </g>
@@ -296,342 +296,342 @@ L 380.890048 38.13
     <g id="ytick_8">
      <g id="line2d_14"/>
      <g id="text_12">
-      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: end; fill: #f2eee7" x="133.475" y="223.27349" transform="rotate(-0 133.475 223.27349)">O-Information (6 vars)</text>
+      <text style="font-size: 10px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: end; fill: #f2eee7" x="143.96" y="222.958789" transform="rotate(-0 143.96 222.958789)">O-Information (6 vars)</text>
      </g>
     </g>
     <g id="ytick_9">
      <g id="line2d_15"/>
      <g id="text_13">
-      <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: end; fill: #f2eee7" x="133.475" y="247.461267" transform="rotate(-0 133.475 247.461267)">TSE Complexity (6 vars)</text>
+      <text style="font-size: 10px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: end; fill: #f2eee7" x="143.96" y="247.145742" transform="rotate(-0 143.96 247.145742)">TSE Complexity (6 vars)</text>
      </g>
     </g>
    </g>
    <g id="patch_3">
-    <path d="M 142.475 255.82
-L 142.475 38.13
+    <path d="M 152.96 255.44
+L 152.96 37.757422
 " style="fill: none"/>
    </g>
    <g id="patch_4">
-    <path d="M 142.475 255.82
-L 495.95001 255.82
+    <path d="M 152.96 255.44
+L 506.057237 255.44
 " style="fill: none"/>
    </g>
    <g id="patch_5">
-    <path d="M 142.475 57.480222
-L 488.714371 57.480222
-L 488.714371 42.967556
-L 142.475 42.967556
+    <path d="M 152.96 57.106984
+L 498.800158 57.106984
+L 498.800158 42.594813
+L 152.96 42.594813
 z
-" clip-path="url(#p1da6980dc8)" style="fill: #ff883e"/>
+" clip-path="url(#pec5d8bbc07)" style="fill: #ff883e"/>
    </g>
    <g id="text_14">
     <g id="patch_6">
-     <path d="M 496.244371 55.135389
-L 526.190714 55.135389
-L 526.190714 45.312389
-L 496.244371 45.312389
+     <path d="M 506.330158 55.020898
+L 544.878971 55.020898
+L 544.878971 44.680898
+L 506.330158 44.680898
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-weight: 700; font-size: 9.4px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #f2eee7" x="496.714371" y="52.634989" transform="rotate(-0 496.714371 52.634989)">802.6×</text>
+    <text style="font-weight: 700; font-size: 9.4px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #f2eee7" x="506.800158" y="52.292695" transform="rotate(-0 506.800158 52.292695)">780.9×</text>
    </g>
    <g id="text_15">
     <g id="patch_7">
-     <path d="M 528.352714 54.939176
-L 573.051777 54.939176
-L 573.051777 45.508601
-L 528.352714 45.508601
+     <path d="M 547.040971 54.818898
+L 597.971596 54.818898
+L 597.971596 44.882898
+L 547.040971 44.882898
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-size: 9.2px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #b2aabf" x="528.720714" y="52.583976" transform="rotate(-0 528.720714 52.583976)">(0.178 ms)</text>
+    <text style="font-size: 9.2px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #b2aabf" x="547.408971" y="52.240742" transform="rotate(-0 547.408971 52.240742)">(0.183 ms)</text>
    </g>
    <g id="patch_8">
-    <path d="M 142.475 81.668
-L 487.950901 81.668
-L 487.950901 67.155333
-L 142.475 67.155333
+    <path d="M 152.96 81.293938
+L 496.721922 81.293938
+L 496.721922 66.781766
+L 152.96 66.781766
 z
-" clip-path="url(#p1da6980dc8)" style="fill: #ff883e"/>
+" clip-path="url(#pec5d8bbc07)" style="fill: #ff883e"/>
    </g>
    <g id="text_16">
     <g id="patch_9">
-     <path d="M 495.480901 79.323167
-L 525.427245 79.323167
-L 525.427245 69.500167
-L 495.480901 69.500167
+     <path d="M 504.251922 79.207852
+L 542.800735 79.207852
+L 542.800735 68.867852
+L 504.251922 68.867852
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-weight: 700; font-size: 9.4px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #f2eee7" x="495.950901" y="76.822767" transform="rotate(-0 495.950901 76.822767)">790.9×</text>
+    <text style="font-weight: 700; font-size: 9.4px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #f2eee7" x="504.721922" y="76.479648" transform="rotate(-0 504.721922 76.479648)">750.3×</text>
    </g>
    <g id="text_17">
     <g id="patch_10">
-     <path d="M 527.589245 79.126954
-L 572.288307 79.126954
-L 572.288307 69.696379
-L 527.589245 69.696379
+     <path d="M 544.962735 79.005852
+L 595.89336 79.005852
+L 595.89336 69.069852
+L 544.962735 69.069852
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-size: 9.2px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #b2aabf" x="527.957245" y="76.771754" transform="rotate(-0 527.957245 76.771754)">(0.181 ms)</text>
+    <text style="font-size: 9.2px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #b2aabf" x="545.330735" y="76.427695" transform="rotate(-0 545.330735 76.427695)">(0.195 ms)</text>
    </g>
    <g id="patch_11">
-    <path d="M 142.475 105.855778
-L 470.668402 105.855778
-L 470.668402 91.343111
-L 142.475 91.343111
+    <path d="M 152.96 105.480891
+L 483.514634 105.480891
+L 483.514634 90.968719
+L 152.96 90.968719
 z
-" clip-path="url(#p1da6980dc8)" style="fill: #ff883e"/>
+" clip-path="url(#pec5d8bbc07)" style="fill: #ff883e"/>
    </g>
    <g id="text_18">
     <g id="patch_12">
-     <path d="M 478.198402 103.510944
-L 508.144745 103.510944
-L 508.144745 93.687944
-L 478.198402 93.687944
+     <path d="M 491.044634 103.394805
+L 529.593447 103.394805
+L 529.593447 93.054805
+L 491.044634 93.054805
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-weight: 700; font-size: 9.4px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #f2eee7" x="478.668402" y="101.010544" transform="rotate(-0 478.668402 101.010544)">566.4×</text>
+    <text style="font-weight: 700; font-size: 9.4px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #f2eee7" x="491.514634" y="100.666602" transform="rotate(-0 491.514634 100.666602)">581.8×</text>
    </g>
    <g id="text_19">
     <g id="patch_13">
-     <path d="M 510.306745 103.314732
-L 555.005808 103.314732
-L 555.005808 93.884157
-L 510.306745 93.884157
+     <path d="M 531.755447 103.192805
+L 570.979072 103.192805
+L 570.979072 93.256805
+L 531.755447 93.256805
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-size: 9.2px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #b2aabf" x="510.674745" y="100.959532" transform="rotate(-0 510.674745 100.959532)">(0.191 ms)</text>
+    <text style="font-size: 9.2px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #b2aabf" x="532.123447" y="100.614648" transform="rotate(-0 532.123447 100.614648)">(0.2 ms)</text>
    </g>
    <g id="patch_14">
-    <path d="M 142.475 130.043556
-L 465.085448 130.043556
-L 465.085448 115.530889
-L 142.475 115.530889
+    <path d="M 152.96 129.667844
+L 473.62876 129.667844
+L 473.62876 115.155672
+L 152.96 115.155672
 z
-" clip-path="url(#p1da6980dc8)" style="fill: #ff883e"/>
+" clip-path="url(#pec5d8bbc07)" style="fill: #ff883e"/>
    </g>
    <g id="text_20">
     <g id="patch_15">
-     <path d="M 472.615448 127.698722
-L 502.561792 127.698722
-L 502.561792 117.875722
-L 472.615448 117.875722
+     <path d="M 481.15876 127.581758
+L 519.707572 127.581758
+L 519.707572 117.241758
+L 481.15876 117.241758
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-weight: 700; font-size: 9.4px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #f2eee7" x="473.085448" y="125.198322" transform="rotate(-0 473.085448 125.198322)">508.5×</text>
+    <text style="font-weight: 700; font-size: 9.4px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #f2eee7" x="481.62876" y="124.853555" transform="rotate(-0 481.62876 124.853555)">480.9×</text>
    </g>
    <g id="text_21">
     <g id="patch_16">
-     <path d="M 504.723792 127.50251
-L 554.53748 127.50251
-L 554.53748 118.071935
-L 504.723792 118.071935
+     <path d="M 521.869572 127.379758
+L 578.653697 127.379758
+L 578.653697 117.443758
+L 521.869572 117.443758
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-size: 9.2px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #b2aabf" x="505.091792" y="125.14731" transform="rotate(-0 505.091792 125.14731)">(0.0262 ms)</text>
+    <text style="font-size: 9.2px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #b2aabf" x="522.237572" y="124.801602" transform="rotate(-0 522.237572 124.801602)">(0.0282 ms)</text>
    </g>
    <g id="patch_17">
-    <path d="M 142.475 154.231333
-L 453.854822 154.231333
-L 453.854822 139.718667
-L 142.475 139.718667
+    <path d="M 152.96 153.854797
+L 463.559622 153.854797
+L 463.559622 139.342625
+L 152.96 139.342625
 z
-" clip-path="url(#p1da6980dc8)" style="fill: #ff883e"/>
+" clip-path="url(#pec5d8bbc07)" style="fill: #ff883e"/>
    </g>
    <g id="text_22">
     <g id="patch_18">
-     <path d="M 461.384822 151.8865
-L 491.331166 151.8865
-L 491.331166 142.0635
-L 461.384822 142.0635
+     <path d="M 471.089622 151.768711
+L 509.638434 151.768711
+L 509.638434 141.428711
+L 471.089622 141.428711
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-weight: 700; font-size: 9.4px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #f2eee7" x="461.854822" y="149.3861" transform="rotate(-0 461.854822 149.3861)">409.3×</text>
+    <text style="font-weight: 700; font-size: 9.4px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #f2eee7" x="471.559622" y="149.040508" transform="rotate(-0 471.559622 149.040508)">396.1×</text>
    </g>
    <g id="text_23">
     <g id="patch_19">
-     <path d="M 493.493166 151.690288
-L 538.192228 151.690288
-L 538.192228 142.259713
-L 493.493166 142.259713
+     <path d="M 511.800434 151.566711
+L 562.731059 151.566711
+L 562.731059 141.630711
+L 511.800434 141.630711
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-size: 9.2px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #b2aabf" x="493.861166" y="149.335088" transform="rotate(-0 493.861166 149.335088)">(0.159 ms)</text>
+    <text style="font-size: 9.2px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #b2aabf" x="512.168434" y="148.988555" transform="rotate(-0 512.168434 148.988555)">(0.178 ms)</text>
    </g>
    <g id="patch_20">
-    <path d="M 142.475 178.419111
-L 450.950097 178.419111
-L 450.950097 163.906444
-L 142.475 163.906444
+    <path d="M 152.96 178.04175
+L 463.32329 178.04175
+L 463.32329 163.529578
+L 152.96 163.529578
 z
-" clip-path="url(#p1da6980dc8)" style="fill: #c3a8ff"/>
+" clip-path="url(#pec5d8bbc07)" style="fill: #c3a8ff"/>
    </g>
    <g id="text_24">
     <g id="patch_21">
-     <path d="M 458.480097 176.074278
-L 488.426441 176.074278
-L 488.426441 166.251278
-L 458.480097 166.251278
+     <path d="M 470.85329 175.955664
+L 509.402102 175.955664
+L 509.402102 165.615664
+L 470.85329 165.615664
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-weight: 700; font-size: 9.4px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #f2eee7" x="458.950097" y="173.573878" transform="rotate(-0 458.950097 173.573878)">387.0×</text>
+    <text style="font-weight: 700; font-size: 9.4px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #f2eee7" x="471.32329" y="173.227461" transform="rotate(-0 471.32329 173.227461)">394.3×</text>
    </g>
    <g id="text_25">
     <g id="patch_22">
-     <path d="M 490.588441 175.878065
-L 540.402128 175.878065
-L 540.402128 166.44749
-L 490.588441 166.44749
+     <path d="M 511.564102 175.753664
+L 568.348227 175.753664
+L 568.348227 165.817664
+L 511.564102 165.817664
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-size: 9.2px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #b2aabf" x="490.956441" y="173.522865" transform="rotate(-0 490.956441 173.522865)">(0.0411 ms)</text>
+    <text style="font-size: 9.2px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #b2aabf" x="511.932102" y="173.175508" transform="rotate(-0 511.932102 173.175508)">(0.0422 ms)</text>
    </g>
    <g id="patch_23">
-    <path d="M 142.475 202.606889
-L 414.241568 202.606889
-L 414.241568 188.094222
-L 142.475 188.094222
+    <path d="M 152.96 202.228703
+L 424.678923 202.228703
+L 424.678923 187.716531
+L 152.96 187.716531
 z
-" clip-path="url(#p1da6980dc8)" style="fill: #ff883e"/>
+" clip-path="url(#pec5d8bbc07)" style="fill: #ff883e"/>
    </g>
    <g id="text_26">
     <g id="patch_24">
-     <path d="M 421.771568 200.262056
-L 451.717912 200.262056
-L 451.717912 190.439056
-L 421.771568 190.439056
+     <path d="M 432.208923 200.142617
+L 470.757735 200.142617
+L 470.757735 189.802617
+L 432.208923 189.802617
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-weight: 700; font-size: 9.4px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #f2eee7" x="422.241568" y="197.761656" transform="rotate(-0 422.241568 197.761656)">190.4×</text>
+    <text style="font-weight: 700; font-size: 9.4px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #f2eee7" x="432.678923" y="197.414414" transform="rotate(-0 432.678923 197.414414)">187.3×</text>
    </g>
    <g id="text_27">
     <g id="patch_25">
-     <path d="M 453.879912 200.065843
-L 503.693599 200.065843
-L 503.693599 190.635268
-L 453.879912 190.635268
+     <path d="M 472.919735 199.940617
+L 529.70386 199.940617
+L 529.70386 190.004617
+L 472.919735 190.004617
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-size: 9.2px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #b2aabf" x="454.247912" y="197.710643" transform="rotate(-0 454.247912 197.710643)">(0.0354 ms)</text>
+    <text style="font-size: 9.2px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #b2aabf" x="473.287735" y="197.362461" transform="rotate(-0 473.287735 197.362461)">(0.0375 ms)</text>
    </g>
    <g id="patch_26">
-    <path d="M 142.475 226.794667
-L 330.947386 226.794667
-L 330.947386 212.282
-L 142.475 212.282
+    <path d="M 152.96 226.415656
+L 338.419595 226.415656
+L 338.419595 211.903484
+L 152.96 211.903484
 z
-" clip-path="url(#p1da6980dc8)" style="fill: #c3a8ff"/>
+" clip-path="url(#pec5d8bbc07)" style="fill: #c3a8ff"/>
    </g>
    <g id="text_28">
     <g id="patch_27">
-     <path d="M 338.477386 224.449833
-L 363.197917 224.449833
-L 363.197917 214.626833
-L 338.477386 214.626833
+     <path d="M 345.949595 224.32957
+L 377.958064 224.32957
+L 377.958064 213.98957
+L 345.949595 213.98957
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-weight: 700; font-size: 9.4px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #f2eee7" x="338.947386" y="221.949433" transform="rotate(-0 338.947386 221.949433)">38.1×</text>
+    <text style="font-weight: 700; font-size: 9.4px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #f2eee7" x="346.419595" y="221.601367" transform="rotate(-0 346.419595 221.601367)">35.6×</text>
    </g>
    <g id="text_29">
     <g id="patch_28">
-     <path d="M 365.359917 224.253621
-L 410.05898 224.253621
-L 410.05898 214.823046
-L 365.359917 214.823046
+     <path d="M 380.120064 224.12757
+L 431.050689 224.12757
+L 431.050689 214.19157
+L 380.120064 214.19157
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-size: 9.2px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #b2aabf" x="365.727917" y="221.898421" transform="rotate(-0 365.727917 221.898421)">(0.145 ms)</text>
+    <text style="font-size: 9.2px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #b2aabf" x="380.488064" y="221.549414" transform="rotate(-0 380.488064 221.549414)">(0.156 ms)</text>
    </g>
    <g id="patch_29">
-    <path d="M 142.475 250.982444
-L 321.419657 250.982444
-L 321.419657 236.469778
-L 142.475 236.469778
+    <path d="M 152.96 250.602609
+L 336.564313 250.602609
+L 336.564313 236.090437
+L 152.96 236.090437
 z
-" clip-path="url(#p1da6980dc8)" style="fill: #c3a8ff"/>
+" clip-path="url(#pec5d8bbc07)" style="fill: #c3a8ff"/>
    </g>
    <g id="text_30">
     <g id="patch_30">
-     <path d="M 328.949657 248.637611
-L 353.670188 248.637611
-L 353.670188 238.814611
-L 328.949657 238.814611
+     <path d="M 344.094313 248.516523
+L 376.102781 248.516523
+L 376.102781 238.176523
+L 344.094313 238.176523
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-weight: 700; font-size: 9.4px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #f2eee7" x="329.419657" y="246.137211" transform="rotate(-0 329.419657 246.137211)">31.7×</text>
+    <text style="font-weight: 700; font-size: 9.4px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #f2eee7" x="344.564313" y="245.78832" transform="rotate(-0 344.564313 245.78832)">34.3×</text>
    </g>
    <g id="text_31">
     <g id="patch_31">
-     <path d="M 355.832188 248.441399
-L 395.416625 248.441399
-L 395.416625 239.010824
-L 355.832188 239.010824
+     <path d="M 378.264781 248.314523
+L 429.195406 248.314523
+L 429.195406 238.378523
+L 378.264781 238.378523
 z
 " style="fill: #1a1722"/>
     </g>
-    <text style="font-size: 9.2px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #b2aabf" x="356.200188" y="246.086199" transform="rotate(-0 356.200188 246.086199)">(0.32 ms)</text>
+    <text style="font-size: 9.2px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #b2aabf" x="378.632781" y="245.736367" transform="rotate(-0 378.632781 245.736367)">(0.302 ms)</text>
    </g>
   </g>
   <g id="axes_2">
    <g id="patch_32">
-    <path d="M 142.475 33.13
-L 495.95001 33.13
-L 495.95001 18.73
-L 142.475 18.73
-L 142.475 33.13
+    <path d="M 152.96 32.757422
+L 506.057237 32.757422
+L 506.057237 18.357422
+L 152.96 18.357422
+L 152.96 32.757422
 z
 " style="fill: none"/>
    </g>
    <g id="text_32">
-    <text style="font-weight: 700; font-size: 11px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #f2eee7" x="319.212505" y="13.73" transform="rotate(-0 319.212505 13.73)">Speedup vs dit</text>
+    <text style="font-weight: 700; font-size: 11px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: middle; fill: #f2eee7" x="329.508618" y="13.357422" transform="rotate(-0 329.508618 13.357422)">Speedup vs dit</text>
    </g>
    <g id="legend_1">
     <g id="patch_33">
-     <path d="M 269.51563 32.131
-L 278.51563 32.131
-L 278.51563 24.076
-L 269.51563 24.076
+     <path d="M 275.8419 31.540312
+L 284.8419 31.540312
+L 284.8419 23.485312
+L 275.8419 23.485312
 z
 " style="fill: #ff883e"/>
     </g>
     <g id="text_33">
-     <text style="font-size: 9px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #f2eee7" x="283.01563" y="31.186" transform="rotate(-0 283.01563 31.186)">PID</text>
+     <text style="font-size: 9px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #f2eee7" x="289.3419" y="30.595312" transform="rotate(-0 289.3419 30.595312)">PID</text>
     </g>
     <g id="patch_34">
-     <path d="M 309.718911 32.131
-L 318.718911 32.131
-L 318.718911 24.076
-L 309.718911 24.076
+     <path d="M 316.053618 31.540312
+L 325.053618 31.540312
+L 325.053618 23.485312
+L 316.053618 23.485312
 z
 " style="fill: #c3a8ff"/>
     </g>
     <g id="text_34">
-     <text style="font-size: 9px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #f2eee7" x="323.218911" y="31.186" transform="rotate(-0 323.218911 31.186)">Multivariate</text>
+     <text style="font-size: 9px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: start; fill: #f2eee7" x="329.553618" y="30.595312" transform="rotate(-0 329.553618 30.595312)">Multivariate</text>
     </g>
    </g>
   </g>
   <g id="text_35">
-   <text style="font-size: 10px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: middle; fill: #b2aabf" x="319.212505" y="281.740312" transform="rotate(-0 319.212505 281.740312)">Speedup (log scale)</text>
+   <text style="font-size: 10px; font-family: 'Helvetica', 'Arial', 'DejaVu Sans', sans-serif; text-anchor: middle; fill: #b2aabf" x="329.508618" y="282.038437" transform="rotate(-0 329.508618 282.038437)">Speedup (log scale)</text>
   </g>
  </g>
  <defs>
-  <clipPath id="p1da6980dc8">
-   <rect x="142.475" y="38.13" width="353.47501" height="217.69"/>
+  <clipPath id="pec5d8bbc07">
+   <rect x="152.96" y="37.757422" width="353.097237" height="217.682578"/>
   </clipPath>
  </defs>
 </svg>

@@ -11,4 +11,4 @@ authors:
 doi: 10.5281/zenodo.25145876
 repository-code: "https://github.com/cvanelteren/nthwise"
 url: "https://nthwise.readthedocs.io"
-license: MIT
+license: Apache-2.0

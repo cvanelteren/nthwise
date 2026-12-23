@@ -9,12 +9,12 @@ authors = [{ name = "Casper van Elteren", email = "caspervanelteren@gmail.com" }
 description = "High-speed multivariate information theory in Rust and Python across discrete, Gaussian, KNN, neural, and mixed estimators, including PID, ePID, and Information Impact."
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = { text = "Apache-2.0" }
 keywords = ["information-theory", "entropy", "mutual-information", "pid", "epid", "synergy", "rust"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Rust",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",
@@ -49,7 +49,7 @@ python-source = "python"
 module-name = "nthwise._core"
 features = ["python"]
 manifest-path = "Cargo.toml"
-exclude = ["docs/**", "assets/**", "benchmarks/**"]
+exclude = ["docs/**", "assets/**", "benchmarks/**", "c/**", "julia/**", "r/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

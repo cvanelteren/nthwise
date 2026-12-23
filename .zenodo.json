@@ -2,7 +2,7 @@
   "title": "nthwise: High-Speed Multivariate Information Theory in Rust and Python",
   "description": "Fast multivariate information theory in Rust with Python bindings across discrete, Gaussian, KNN, pure-Rust normalizing flow, and mixed estimators, including Partial Information Decomposition (PID/PED/GID/PhiID/I_dep/ePID) and dynamical Information Impact / Asymptotic Information.",
   "upload_type": "software",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "access_right": "open",
   "creators": [
     {

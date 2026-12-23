@@ -11,7 +11,7 @@
   <a href="https://crates.io/crates/nthwise"><img src="https://img.shields.io/crates/v/nthwise?style=flat&color=FD5F00&labelColor=290C56&logo=rust&logoColor=white" alt="crates.io" /></a>
   <a href="https://nthwise.readthedocs.io"><img src="https://img.shields.io/readthedocs/nthwise?style=flat&labelColor=290C56&logo=readthedocs&logoColor=white" alt="Documentation" /></a>
   <a href="https://pepy.tech/projects/nthwise"><img src="https://static.pepy.tech/personalized-badge/nthwise?period=total&amp;units=none&amp;left_color=black&amp;right_color=orange&amp;left_text=Downloads" alt="Total PyPI downloads" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/cvanelteren/nthwise.svg?style=flat&color=808080" alt="License: MIT" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/cvanelteren/nthwise.svg?style=flat&color=808080" alt="License: Apache-2.0" /></a>
   <a href="https://doi.org/10.5281/zenodo.25145876"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.25145876.svg" alt="Zenodo archive" /></a>
 </p>
 

@@ -11,7 +11,7 @@ keywords:
   - complex networks
   - rust
   - python
-license: MIT
+license: Apache-2.0
 repository: https://github.com/cvanelteren/nthwise
 ---
 
@@ -47,7 +47,7 @@ Rust and Python tests check the implementation against the mathematical definiti
 
 ## Availability
 
-We release the source code, benchmarks, and test suite under the MIT License at [https://github.com/cvanelteren/nthwise](https://github.com/cvanelteren/nthwise).
+We release the source code, benchmarks, and test suite under the Apache-2.0 License at [https://github.com/cvanelteren/nthwise](https://github.com/cvanelteren/nthwise).
 
 ## References
 

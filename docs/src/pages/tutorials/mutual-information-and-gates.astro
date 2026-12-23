@@ -1,0 +1,130 @@
+---
+import fs from 'node:fs';
+import path from 'node:path';
+import Layout from '../../layouts/Layout.astro';
+import NotebookCell from '../../components/NotebookCell.astro';
+import PlotatoPlate from '../../components/PlotatoPlate.astro';
+import { typst } from '../../data/math';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
+
+const embedHtml = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/data/embeds/gate-mutual-info.html'),
+  'utf-8',
+);
+
+const eqMi = typst('I(X_0; Y) = H(Y) - H(Y | X_0)');
+const eqDelta = typst('Delta = I(X_0, X_1; Y) - I(X_0; Y) - I(X_1; Y)');
+
+const cellCode = `import nthwise as nw
+
+gates = {
+    "RED": {(0, 0, 0): 0.5, (1, 1, 1): 0.5},
+    "UNQ": {(0, 0, 0): 0.25, (0, 1, 0): 0.25, (1, 0, 1): 0.25, (1, 1, 1): 0.25},
+    "AND": {(0, 0, 0): 0.25, (0, 1, 0): 0.25, (1, 0, 0): 0.25, (1, 1, 1): 0.25},
+    "XOR": {(0, 0, 0): 0.25, (0, 1, 1): 0.25, (1, 0, 1): 0.25, (1, 1, 0): 0.25},
+}
+
+for name, d in gates.items():
+    _, i0 = nw.discrete.mutual_information((0,), (2,), d)
+    _, i1 = nw.discrete.mutual_information((1,), (2,), d)
+    _, ij = nw.discrete.mutual_information((0, 1), (2,), d)
+    _, omega = nw.discrete.o_information(d)
+    print(f"{name}: I(X0;Y)={i0:.4f}, I(X1;Y)={i1:.4f}, I(X0,X1;Y)={ij:.4f}, Omega={omega:+.4f}")`;
+
+const cellOut = `RED: I(X0;Y)=1.0000, I(X1;Y)=1.0000, I(X0,X1;Y)=1.0000, Omega=+1.0000
+UNQ: I(X0;Y)=1.0000, I(X1;Y)=0.0000, I(X0,X1;Y)=1.0000, Omega=+0.0000
+AND: I(X0;Y)=0.3113, I(X1;Y)=0.3113, I(X0,X1;Y)=0.8113, Omega=-0.1887
+XOR: I(X0;Y)=0.0000, I(X1;Y)=0.0000, I(X0,X1;Y)=1.0000, Omega=-1.0000`;
+---
+
+<Layout
+  title="Pairwise vs. joint information"
+  description="Part 2 of the Foundations track: comparing pairwise mutual information against joint information across RED, UNQ, AND, and XOR."
+  showSidebar={true}
+  currentPath="/tutorials/mutual-information-and-gates"
+  loadPlotatoEmbed={true}
+>
+  <p class="page-meta">Foundations · Part 2 of 3 · <span>bits</span></p>
+  <h1>When single inputs go blind</h1>
+  <p class="lead">
+    Mutual information <span set:html={eqMi} /> counts the bits one input tells you about the
+    output. Across four two-input gates, pairwise measures swing from double-counting the same bit
+    to missing the entire signal.
+  </p>
+
+  <section class="tut-act">
+    <div class="tut-act-head">
+      <span class="tut-act-num">01</span>
+      <h2>Four canonical gates</h2>
+    </div>
+    <p>
+      Hold the output fixed as a single bit and vary how <code>X0</code> and <code>X1</code> combine
+      to produce it.
+    </p>
+    <div class="gate-strip">
+      <div class="gate-pill">
+        <div class="gate-pill-name">RED</div>
+        <div class="gate-pill-val">1 + 1 → 1</div>
+        <div class="gate-pill-sub">Copied inputs: both predict Y, second adds zero.</div>
+      </div>
+      <div class="gate-pill">
+        <div class="gate-pill-name">UNQ</div>
+        <div class="gate-pill-val">1 + 0 → 1</div>
+        <div class="gate-pill-sub">Y = X0, X1 independent: one input owns the bit.</div>
+      </div>
+      <div class="gate-pill">
+        <div class="gate-pill-name">AND</div>
+        <div class="gate-pill-val">0.31 + 0.31 → 0.81</div>
+        <div class="gate-pill-sub">Joint beats the sum by +0.189 bits.</div>
+      </div>
+      <div class="gate-pill">
+        <div class="gate-pill-name">XOR</div>
+        <div class="gate-pill-val">0 + 0 → 1</div>
+        <div class="gate-pill-sub">Each input alone is blind; together they fix Y.</div>
+      </div>
+    </div>
+    <PlotatoPlate
+      title="Figure 2 · Pairwise mutual information vs. joint information"
+      html={embedHtml}
+      note="Left: pairwise I(X0; Y) and I(X1; Y) compared to joint I(X0, X1; Y). Right: the interaction gap Delta turns negative for redundant overlap (RED) and positive for collective gain (AND, XOR)."
+    />
+  </section>
+
+  <section class="tut-act">
+    <div class="tut-act-head">
+      <span class="tut-act-num">02</span>
+      <h2>Whole minus sum of parts</h2>
+    </div>
+    <p>
+      Subtracting the two single-input terms from the joint information gives a signed balance:
+    </p>
+    <div class="eq-inline-card" set:html={eqDelta} />
+    <p>
+      Negative values signal shared overlap (<code>RED</code> = <strong>-1.000 bit</strong>).
+      Positive values signal information that appears only when both inputs are read together
+      (<code>XOR</code> = <strong>+1.000 bit</strong>).
+    </p>
+  </section>
+
+  <section class="tut-act">
+    <div class="tut-act-head">
+      <span class="tut-act-num">03</span>
+      <h2>Verify the four gates in nthwise</h2>
+    </div>
+    <p>
+      Notice that O-information (<code>Omega</code>) flips sign opposite to Delta: positive for
+      redundancy-dominated systems, negative for synergy-dominated systems.
+    </p>
+    <details class="code-fold" open>
+      <summary>Run with nthwise.discrete</summary>
+      <NotebookCell index={1} title="Pairwise, joint, and O-information across four gates" code={cellCode} output={cellOut} />
+    </details>
+  </section>
+
+  <div class="pager">
+    <a href={href('/tutorials/entropy-and-gates')}>Previous: Entropy and logic gates</a>
+    <a href={href('/tutorials/synergy-and-pid')}>Next: From gates to synergy</a>
+  </div>
+</Layout>

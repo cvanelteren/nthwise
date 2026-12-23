@@ -986,3 +986,198 @@ h2 {
   font-size: 0.88rem;
   color: var(--text-muted);
 }
+
+/* Visual-first tutorial acts, figure plates, and compact gate tables */
+.tut-act {
+  margin: 2.3rem 0 0;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--border);
+}
+.tut-act-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.7rem;
+  margin-bottom: 0.55rem;
+}
+.tut-act-num {
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.tut-act h2 {
+  margin: 0;
+  font-size: 1.32rem;
+}
+.tut-act p {
+  margin: 0.55rem 0 0.9rem;
+  max-width: 66ch;
+}
+
+.plate-card {
+  margin: 1.25rem 0 1.4rem;
+  padding: 0.95rem 1.05rem 0.85rem;
+  background: #FDFBF7;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: #1E1926;
+}
+[data-theme='dark'] .plate-card {
+  border-color: var(--border-strong);
+}
+.plate-caption {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 0 0 0.65rem;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #290C56;
+}
+.plate-caption span {
+  font-weight: 400;
+  color: #585064;
+  font-size: 0.78rem;
+}
+.plate-embed .plotato-embed {
+  max-width: 100% !important;
+  margin: 0 !important;
+}
+.plate-embed .plotato-embed .mp-toolbar {
+  background: #F8F5EE !important;
+  border-color: #DFD8CB !important;
+  border-radius: 6px !important;
+  color: #585064 !important;
+  margin-bottom: 6px !important;
+}
+.plate-embed .plotato-embed .mp-btn {
+  background: #FDFBF7 !important;
+  border-color: #C9BFAE !important;
+  color: #1E1926 !important;
+  border-radius: 4px !important;
+}
+.plate-embed .plotato-embed .mp-btn[aria-pressed='true'] {
+  background: #290C56 !important;
+  border-color: #290C56 !important;
+  color: #FDFBF7 !important;
+}
+.plate-embed .plotato-embed .mp-stage {
+  background: #FDFBF7 !important;
+}
+.plate-note {
+  margin: 0.65rem 0 0;
+  padding-top: 0.55rem;
+  border-top: 1px solid #DFD8CB;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: #585064;
+}
+
+.gate-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.7rem;
+  margin: 1.1rem 0 1.4rem;
+}
+.gate-pill {
+  padding: 0.75rem 0.85rem;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.gate-pill-name {
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.gate-pill-val {
+  font-family: var(--font-serif);
+  font-size: 1.08rem;
+  font-weight: 600;
+  color: var(--text);
+  margin: 0.14rem 0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.gate-pill-sub {
+  font-size: 0.79rem;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.truth-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin: 1rem 0 1.3rem;
+}
+.truth-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.75rem 0.9rem;
+}
+.truth-card h3 {
+  margin: 0 0 0.45rem;
+  font-size: 0.92rem;
+  color: var(--accent-ink);
+}
+.truth-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+  font-variant-numeric: tabular-nums;
+}
+.truth-table th,
+.truth-table td {
+  padding: 0.28rem 0.5rem;
+  text-align: center;
+  border-bottom: 1px solid var(--border);
+}
+.truth-table th {
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-faint);
+}
+.truth-table tr:last-child td {
+  border-bottom: none;
+}
+
+.eq-inline-card {
+  margin: 1rem 0 1.25rem;
+  padding: 0.85rem 1.05rem;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  text-align: center;
+  overflow-x: auto;
+}
+
+.code-fold {
+  margin: 1rem 0 1.2rem;
+}
+.code-fold > summary {
+  cursor: pointer;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--accent-ink);
+  padding: 0.45rem 0;
+  user-select: none;
+}
+.code-fold > summary:hover {
+  color: var(--accent);
+}
+
+@media (max-width: 720px) {
+  .gate-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .truth-grid {
+    grid-template-columns: 1fr;
+  }
+}

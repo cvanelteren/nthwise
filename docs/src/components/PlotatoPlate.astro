@@ -1,0 +1,19 @@
+---
+interface Props {
+  title: string;
+  hint?: string;
+  html: string;
+  note?: string;
+}
+
+const { title, hint = 'Interactive · hover or zoom', html, note } = Astro.props;
+---
+
+<figure class="plate-card">
+  <figcaption class="plate-caption">
+    <strong>{title}</strong>
+    <span>{hint}</span>
+  </figcaption>
+  <div class="plate-embed" set:html={html} />
+  {note && <p class="plate-note">{note}</p>}
+</figure>

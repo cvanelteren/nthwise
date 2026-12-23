@@ -4,14 +4,58 @@ import { MODULE_META, TUTORIAL_REGIMES } from '../../data/apiReference';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
+
+const FOUNDATIONS = [
+  {
+    path: '/tutorials/entropy-and-gates',
+    title: '1. Entropy and logic gates',
+    summary: 'Start from one coin, pass two inputs through AND and XOR, and watch conditioning shrink uncertainty.',
+    badge: 'Part 1 of 3',
+  },
+  {
+    path: '/tutorials/mutual-information-and-gates',
+    title: '2. Pairwise vs. joint information',
+    summary: 'Compare RED, UNQ, AND, and XOR to see when single-input mutual information double-counts or goes blind.',
+    badge: 'Part 2 of 3',
+  },
+  {
+    path: '/tutorials/synergy-and-pid',
+    title: '3. From logic gates to synergy',
+    summary: 'Split joint information into redundancy, unique information, and synergy with PID and noisy XOR.',
+    badge: 'Part 3 of 3',
+  },
+];
 ---
 
 <Layout title="Tutorials" showSidebar={true} currentPath="/tutorials">
   <h1>Tutorials</h1>
   <p class="lead">
-    Short runnable notebooks grouped by analysis regime. Each page pairs minimal code with verified
-    output and an API lookup for that module.
+    Start with the three-part logic-gate track to build intuition for entropy, mutual information,
+    and synergy, then jump straight into the module reference notebooks below.
   </p>
+
+  <div class="regime-block">
+    <div class="regime-head">
+      <h3>Foundations: from logic gates to synergy</h3>
+      <p>Three short, visual-first steps from a single coin flip to Partial Information Decomposition.</p>
+    </div>
+    <ul class="chapter-list">
+      {FOUNDATIONS.map((item) => (
+        <li>
+          <a class="chapter-row" href={href(item.path)}>
+            <div>
+              <div class="chapter-title">{item.title}</div>
+              <p class="chapter-desc">{item.summary}</p>
+            </div>
+            <div class="chapter-meta">
+              {item.badge}
+              <span>bits</span>
+            </div>
+          </a>
+        </li>
+      ))}
+    </ul>
+  </div>
 
   {TUTORIAL_REGIMES.map((regime) => (
     <div class="regime-block">

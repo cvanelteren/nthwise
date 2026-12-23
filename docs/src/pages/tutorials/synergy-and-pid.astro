@@ -1,0 +1,116 @@
+---
+import fs from 'node:fs';
+import path from 'node:path';
+import Layout from '../../layouts/Layout.astro';
+import NotebookCell from '../../components/NotebookCell.astro';
+import PlotatoPlate from '../../components/PlotatoPlate.astro';
+import { typst } from '../../data/math';
+
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
+
+const embedHtml = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/data/embeds/gate-pid-synergy.html'),
+  'utf-8',
+);
+
+const eqPid = typst('I(X_0, X_1; Y) = R + U_0 + U_1 + S');
+const eqNoisyXor = typst('S(eta) = 1 - H_2(eta)');
+
+const cellCode = `import nthwise as nw
+
+gates = {
+    "RED": {(0, 0, 0): 0.5, (1, 1, 1): 0.5},
+    "UNQ": {(0, 0, 0): 0.25, (0, 1, 0): 0.25, (1, 0, 1): 0.25, (1, 1, 1): 0.25},
+    "AND": {(0, 0, 0): 0.25, (0, 1, 0): 0.25, (1, 0, 0): 0.25, (1, 1, 1): 0.25},
+    "XOR": {(0, 0, 0): 0.25, (0, 1, 1): 0.25, (1, 0, 1): 0.25, (1, 1, 0): 0.25},
+}
+
+for name, d in gates.items():
+    _, pid = nw.discrete.partial_information_decomposition(
+        (0, 1), (2,), d, redundancy_function="imin"
+    )
+    r = pid[((0,), (1,))]
+    u0, u1 = pid[((0,),)], pid[((1,),)]
+    s = pid[((0, 1),)]
+    print(f"{name} (I_min): R={r:.4f}, U0={u0:.4f}, U1={u1:.4f}, S={s:.4f}")
+
+# Compare I_dep on AND: splits unique and shared terms differently, same joint total
+idep_and = nw.discrete.idep_partial_information_decomposition(((0,), (1,)), (2,), gates["AND"])
+print("AND (I_dep):", {k: round(v, 4) for k, v in idep_and.items()})`;
+
+const cellOut = `RED (I_min): R=1.0000, U0=0.0000, U1=0.0000, S=0.0000
+UNQ (I_min): R=0.0000, U0=1.0000, U1=0.0000, S=0.0000
+AND (I_min): R=0.3113, U0=0.0000, U1=0.0000, S=0.5000
+XOR (I_min): R=0.0000, U0=0.0000, U1=0.0000, S=1.0000
+AND (I_dep): {'unq0': 0.2296, 'unq1': 0.2296, 'red': 0.0817, 'syn': 0.2704}`;
+---
+
+<Layout
+  title="From logic gates to synergy"
+  description="Part 3 of the Foundations track: decomposing joint information into redundancy, unique information, and synergy with PID."
+  showSidebar={true}
+  currentPath="/tutorials/synergy-and-pid"
+  loadPlotatoEmbed={true}
+>
+  <p class="page-meta">Foundations · Part 3 of 3 · <span>bits</span></p>
+  <h1>Splitting joint information into atoms</h1>
+  <p class="lead">
+    A single scalar balance cancels overlap against collective gain. Partial Information
+    Decomposition (PID) splits joint information into four nonnegative atoms so redundancy and
+    synergy can coexist in the same gate.
+  </p>
+
+  <section class="tut-act">
+    <div class="tut-act-head">
+      <span class="tut-act-num">01</span>
+      <h2>Four nonnegative atoms</h2>
+    </div>
+    <div class="eq-inline-card" set:html={eqPid} />
+    <p>
+      <strong>Redundancy (R)</strong> is available from either input alone.
+      <strong>Unique (U0, U1)</strong> belongs to one input only.
+      <strong>Synergy (S)</strong> exists only when both inputs are observed together.
+    </p>
+    <PlotatoPlate
+      title="Figure 3 · PID atoms across gates and noisy XOR decay"
+      html={embedHtml}
+      note="Left: RED is pure redundancy, UNQ is pure unique, XOR is pure synergy, and AND mixes 0.311 bits of redundancy with 0.500 bits of synergy. Right: flipping the XOR output with rate eta smoothly lowers synergy while pairwise mutual information stays identically zero."
+    />
+  </section>
+
+  <section class="tut-act">
+    <div class="tut-act-head">
+      <span class="tut-act-num">02</span>
+      <h2>Why AND matters more than XOR</h2>
+    </div>
+    <p>
+      <code>XOR</code> is the textbook extreme: 100% synergy, zero pairwise signal, and even under
+      output noise <span set:html={eqNoisyXor} /> stays purely synergistic until <code>eta = 0.5</code>.
+      Real systems look closer to <code>AND</code>, where redundancy and synergy coexist and the
+      choice of redundancy definition (<code>I_min</code> vs. <code>I_dep</code>) shifts how much
+      credit goes to unique terms.
+    </p>
+    <details class="code-fold" open>
+      <summary>Run with nthwise.discrete</summary>
+      <NotebookCell index={1} title="Exact PID atoms across four gates" code={cellCode} output={cellOut} />
+    </details>
+  </section>
+
+  <section class="tut-act">
+    <div class="tut-act-head">
+      <span class="tut-act-num">03</span>
+      <h2>Scaling beyond two inputs</h2>
+    </div>
+    <p>
+      The two-source lattice has 4 atoms, three sources have 18, and four sources jump to 166.
+      For exact small lattices, continue to <a href={href('/tutorials/discrete')}>Discrete and PID</a>;
+      for larger networks, use O-information or <a href={href('/tutorials/epid')}>Scalable ePID</a>.
+    </p>
+  </section>
+
+  <div class="pager">
+    <a href={href('/tutorials/mutual-information-and-gates')}>Previous: Pairwise vs. joint info</a>
+    <a href={href('/tutorials/discrete')}>Next: Discrete distributions and PID</a>
+  </div>
+</Layout>

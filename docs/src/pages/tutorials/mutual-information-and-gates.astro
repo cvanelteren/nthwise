@@ -33,82 +33,83 @@ XOR: I(X0;Y)=0.0000, I(X1;Y)=0.0000, I(X0,X1;Y)=1.0000, Omega=-1.0000`;
 ---
 
 <Layout
-  title="Pairwise vs. joint information"
-  description="Part 2 of the Foundations track: comparing pairwise mutual information against joint information across RED, UNQ, AND, and XOR."
+  title="Mutual information in logic gates"
+  description="Part 2 of Foundations: comparing single-input and joint mutual information across RED, UNQ, AND, and XOR."
   showSidebar={true}
   currentPath="/tutorials/mutual-information-and-gates"
 >
   <p class="page-meta">Foundations, Part 2 of 3, <span>bits</span></p>
-  <h1>When single inputs go blind</h1>
+  <h1>Mutual information in logic gates</h1>
   <p class="lead">
-    Mutual information <span set:html={eqMi} /> counts the bits one input tells you about the
-    output. Across four two-input gates, pairwise measures swing from double-counting the same bit
-    to missing the entire signal.
+    Mutual information <span set:html={eqMi} /> measures how much an input reduces uncertainty
+    about the output. Comparing four two-input gates shows when single-input mutual information
+    overlaps and when it misses the joint signal.
   </p>
 
   <section class="tut-act">
     <div class="tut-act-head">
       <span class="tut-act-num">01</span>
-      <h2>Four canonical gates</h2>
+      <h2>Four two-input gates</h2>
     </div>
     <p>
-      Hold the output fixed as a single bit and vary how <code>X0</code> and <code>X1</code> combine
-      to produce it.
+      Each gate outputs one bit <code>Y</code> from two binary inputs <code>X0</code> and
+      <code>X1</code>.
     </p>
     <div class="gate-strip">
       <div class="gate-pill">
         <div class="gate-pill-name">RED</div>
         <div class="gate-pill-val">1 + 1 → 1</div>
-        <div class="gate-pill-sub">Copied inputs: both predict Y, second adds zero.</div>
+        <div class="gate-pill-sub">X0 = X1 = Y. Either input determines Y, so the second adds 0 bits.</div>
       </div>
       <div class="gate-pill">
         <div class="gate-pill-name">UNQ</div>
         <div class="gate-pill-val">1 + 0 → 1</div>
-        <div class="gate-pill-sub">Y = X0, X1 independent: one input owns the bit.</div>
+        <div class="gate-pill-sub">Y = X0 with independent X1. Only X0 carries information about Y.</div>
       </div>
       <div class="gate-pill">
         <div class="gate-pill-name">AND</div>
         <div class="gate-pill-val">0.31 + 0.31 → 0.81</div>
-        <div class="gate-pill-sub">Joint beats the sum by +0.189 bits.</div>
+        <div class="gate-pill-sub">Joint information exceeds the single-input sum by 0.189 bits.</div>
       </div>
       <div class="gate-pill">
         <div class="gate-pill-name">XOR</div>
         <div class="gate-pill-val">0 + 0 → 1</div>
-        <div class="gate-pill-sub">Each input alone is blind; together they fix Y.</div>
+        <div class="gate-pill-sub">Neither input predicts Y alone. Together they determine Y.</div>
       </div>
     </div>
     <PlotatoPlate
-      title="Figure 2: Pairwise mutual information vs. joint information"
+      title="Figure 2: Single-input vs. joint mutual information"
       name="gate-mutual-info"
       alt="Two-panel plot comparing pairwise mutual information I(X0; Y) and I(X1; Y) against joint I(X0, X1; Y) on the left, and the signed interaction gap Delta on the right across RED, UNQ, AND, and XOR."
-      note="Left: pairwise I(X0; Y) and I(X1; Y) compared to joint I(X0, X1; Y). Right: the interaction gap Delta turns negative for redundant overlap (RED) and positive for collective gain (AND, XOR)."
+      note="Left: single-input I(X0; Y) and I(X1; Y) alongside joint I(X0, X1; Y). Right: the interaction gap Delta is negative for RED, zero for UNQ, and positive for AND and XOR."
     />
   </section>
 
   <section class="tut-act">
     <div class="tut-act-head">
       <span class="tut-act-num">02</span>
-      <h2>Whole minus sum of parts</h2>
+      <h2>Interaction gap</h2>
     </div>
     <p>
-      Subtracting the two single-input terms from the joint information gives a signed balance:
+      Subtracting both single-input mutual informations from the joint mutual information gives a
+      signed difference:
     </p>
     <div class="eq-inline-card" set:html={eqDelta} />
     <p>
-      Negative values signal shared overlap (<code>RED</code> = <strong>-1.000 bit</strong>).
-      Positive values signal information that appears only when both inputs are read together
-      (<code>XOR</code> = <strong>+1.000 bit</strong>).
+      A negative value shows redundant overlap, as in <code>RED</code> (-1.000 bit). A positive
+      value shows extra information that requires both inputs together, as in <code>AND</code>
+      (+0.189 bits) and <code>XOR</code> (+1.000 bit).
     </p>
   </section>
 
   <section class="tut-act">
     <div class="tut-act-head">
       <span class="tut-act-num">03</span>
-      <h2>Verify the four gates in nthwise</h2>
+      <h2>Computing the four gates in nthwise</h2>
     </div>
     <p>
-      Notice that O-information (<code>Omega</code>) flips sign opposite to Delta: positive for
-      redundancy-dominated systems, negative for synergy-dominated systems.
+      O-information (<code>Omega</code>) has the opposite sign to Delta. It is positive when
+      redundancy dominates and negative when synergy dominates.
     </p>
     <details class="code-fold" open>
       <summary>Run with nthwise.discrete</summary>
@@ -118,6 +119,6 @@ XOR: I(X0;Y)=0.0000, I(X1;Y)=0.0000, I(X0,X1;Y)=1.0000, Omega=-1.0000`;
 
   <div class="pager">
     <a href={href('/tutorials/entropy-and-gates')}>Previous: Entropy and logic gates</a>
-    <a href={href('/tutorials/synergy-and-pid')}>Next: From gates to synergy</a>
+    <a href={href('/tutorials/synergy-and-pid')}>Next: Synergy and PID</a>
   </div>
 </Layout>

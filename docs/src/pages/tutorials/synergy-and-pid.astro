@@ -40,49 +40,48 @@ AND (I_dep): {'unq0': 0.2296, 'unq1': 0.2296, 'red': 0.0817, 'syn': 0.2704}`;
 ---
 
 <Layout
-  title="From logic gates to synergy"
-  description="Part 3 of the Foundations track: decomposing joint information into redundancy, unique information, and synergy with PID."
+  title="Synergy and partial information decomposition"
+  description="Part 3 of Foundations: decomposing joint information into redundancy, unique information, and synergy."
   showSidebar={true}
   currentPath="/tutorials/synergy-and-pid"
 >
   <p class="page-meta">Foundations, Part 3 of 3, <span>bits</span></p>
-  <h1>Splitting joint information into atoms</h1>
+  <h1>Synergy and partial information decomposition</h1>
   <p class="lead">
-    A single scalar balance cancels overlap against collective gain. Partial Information
-    Decomposition (PID) splits joint information into four nonnegative atoms so redundancy and
-    synergy can coexist in the same gate.
+    A single signed difference cancels redundancy against synergy. Partial Information Decomposition
+    (PID) separates joint mutual information into four nonnegative terms so both can be measured at
+    the same time.
   </p>
 
   <section class="tut-act">
     <div class="tut-act-head">
       <span class="tut-act-num">01</span>
-      <h2>Four nonnegative atoms</h2>
+      <h2>The four PID atoms</h2>
     </div>
     <div class="eq-inline-card" set:html={eqPid} />
     <p>
-      <strong>Redundancy (R)</strong> is available from either input alone.
-      <strong>Unique (U0, U1)</strong> belongs to one input only.
-      <strong>Synergy (S)</strong> exists only when both inputs are observed together.
+      Redundancy (R) is the information available from either input alone. Unique information
+      (U0 and U1) comes from only one input. Synergy (S) requires both inputs together.
     </p>
     <PlotatoPlate
-      title="Figure 3: PID atoms across gates and noisy XOR decay"
+      title="Figure 3: PID atoms across gates and noisy XOR"
       name="gate-pid-synergy"
-      alt="Two-panel plot showing stacked PID atoms (Redundancy, Unique, Synergy) across RED, UNQ, AND, and XOR on the left, and noisy XOR synergy decay S(eta) = 1 - H2(eta) versus flip rate eta on the right."
-      note="Left: RED is pure redundancy, UNQ is pure unique, XOR is pure synergy, and AND mixes 0.311 bits of redundancy with 0.500 bits of synergy. Right: flipping the XOR output with rate eta smoothly lowers synergy while pairwise mutual information stays identically zero."
+      alt="Two-panel plot showing stacked PID atoms (Redundancy, Unique, Synergy) across RED, UNQ, AND, and XOR on the left, and noisy XOR synergy S(eta) = 1 - H2(eta) versus flip rate eta on the right."
+      note="Left: RED has 1.000 bit of redundancy, UNQ has 1.000 bit of unique information, XOR has 1.000 bit of synergy, and AND combines 0.311 bits of redundancy with 0.500 bits of synergy. Right: flipping the XOR output with probability eta lowers synergy as 1 - H2(eta), while single-input mutual information stays at 0."
     />
   </section>
 
   <section class="tut-act">
     <div class="tut-act-head">
       <span class="tut-act-num">02</span>
-      <h2>Why AND matters more than XOR</h2>
+      <h2>Comparing AND and noisy XOR</h2>
     </div>
     <p>
-      <code>XOR</code> is the textbook extreme: 100% synergy, zero pairwise signal, and even under
-      output noise <span set:html={eqNoisyXor} /> stays purely synergistic until <code>eta = 0.5</code>.
-      Real systems look closer to <code>AND</code>, where redundancy and synergy coexist and the
-      choice of redundancy definition (<code>I_min</code> vs. <code>I_dep</code>) shifts how much
-      credit goes to unique terms.
+      In a noisy <code>XOR</code> gate, all remaining information <span set:html={eqNoisyXor} /> is
+      synergy for every flip rate below <code>eta = 0.5</code>. The <code>AND</code> gate contains
+      both redundancy and synergy at the same time. Different redundancy definitions, such as
+      <code>I_min</code> and <code>I_dep</code>, assign different shares to the unique terms while
+      keeping the same total joint information.
     </p>
     <details class="code-fold" open>
       <summary>Run with nthwise.discrete</summary>
@@ -93,17 +92,18 @@ AND (I_dep): {'unq0': 0.2296, 'unq1': 0.2296, 'red': 0.0817, 'syn': 0.2704}`;
   <section class="tut-act">
     <div class="tut-act-head">
       <span class="tut-act-num">03</span>
-      <h2>Scaling beyond two inputs</h2>
+      <h2>More than two inputs</h2>
     </div>
     <p>
-      The two-source lattice has 4 atoms, three sources have 18, and four sources jump to 166.
-      For exact small lattices, continue to <a href={href('/tutorials/discrete')}>Discrete and PID</a>;
-      for larger networks, use O-information or <a href={href('/tutorials/epid')}>Scalable ePID</a>.
+      The PID lattice has 4 atoms for two inputs, 18 atoms for three inputs, and 166 atoms for four
+      inputs. Use <a href={href('/tutorials/discrete')}>Discrete and PID</a> for exact small
+      lattices. Use O-information or <a href={href('/tutorials/epid')}>Scalable ePID</a> for larger
+      networks.
     </p>
   </section>
 
   <div class="pager">
-    <a href={href('/tutorials/mutual-information-and-gates')}>Previous: Pairwise vs. joint info</a>
+    <a href={href('/tutorials/mutual-information-and-gates')}>Previous: Mutual information in logic gates</a>
     <a href={href('/tutorials/discrete')}>Next: Discrete distributions and PID</a>
   </div>
 </Layout>

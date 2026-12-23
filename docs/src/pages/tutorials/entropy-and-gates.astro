@@ -30,45 +30,44 @@ XOR: H(Y)=1.0000, H(Y|X0)=1.0000, H(Y|X0,X1)=0.0000 bits`;
 
 <Layout
   title="Entropy and logic gates"
-  description="Part 1 of the Foundations track: Shannon entropy, conditional entropy, and how binary logic gates transform uncertainty."
+  description="Part 1 of Foundations: Shannon entropy and conditional entropy on binary logic gates."
   showSidebar={true}
   currentPath="/tutorials/entropy-and-gates"
 >
   <p class="page-meta">Foundations, Part 1 of 3, <span>bits</span></p>
-  <h1>One bit, then a gate</h1>
+  <h1>Entropy and logic gates</h1>
   <p class="lead">
-    Entropy counts the average yes/no questions needed to identify an outcome. Feed two fair coins
-    into a logic gate and watch how differently uncertainty behaves before and after you peek at one
-    input.
+    Shannon entropy counts the average number of yes/no questions needed to identify an outcome.
+    This page computes output entropy and conditional entropy for two-input binary logic gates.
   </p>
 
   <section class="tut-act">
     <div class="tut-act-head">
       <span class="tut-act-num">01</span>
-      <h2>A single coin sets the scale</h2>
+      <h2>Binary entropy</h2>
     </div>
     <p>
-      A binary outcome with probability <em>p</em> has Shannon entropy
-      <span set:html={eqEntropy} />. A fair coin peaks at <strong>1.000 bit</strong>; a biased
-      output such as <code>AND</code> (<code>p = 0.25</code>) drops to <strong>0.811 bits</strong>.
+      A binary variable with outcome probability <em>p</em> has Shannon entropy
+      <span set:html={eqEntropy} />. A fair coin has entropy 1.000 bit. The <code>AND</code> gate
+      outputs <code>1</code> with probability <code>p = 0.25</code>, which gives 0.811 bits.
     </p>
     <PlotatoPlate
-      title="Figure 1: Binary entropy and remaining gate uncertainty"
+      title="Figure 1: Binary entropy and gate conditional entropy"
       name="gate-entropy"
       alt="Two-panel plot showing binary entropy H(X) versus outcome probability p on the left, and output entropy H(Y) versus conditional entropy H(Y|X0) for RED, UNQ, AND, and XOR gates on the right."
-      note="Left: H(X) peaks at p = 0.5 and vanishes at 0 or 1. Right: observing X0 eliminates all uncertainty in RED and UNQ, trims AND to 0.500 bits, and leaves XOR completely untouched at 1.000 bit."
+      note="Left: H(X) equals 1.000 bit at p = 0.5 and 0 at p = 0 or 1. Right: conditioning on X0 lowers H(Y | X0) to 0 for RED and UNQ, lowers AND to 0.500 bits, and leaves XOR at 1.000 bit."
     />
   </section>
 
   <section class="tut-act">
     <div class="tut-act-head">
       <span class="tut-act-num">02</span>
-      <h2>Why AND and XOR diverge</h2>
+      <h2>Truth tables for AND and XOR</h2>
     </div>
     <p>
-      Both gates take two independent fair bits, so the input pair carries 2 bits. <code>AND</code>
-      collapses three input rows to <code>0</code>, while <code>XOR</code> stays balanced at 50/50
-      no matter which single input you fix.
+      Both gates receive two independent fair bits, so the input pair has 2 bits of entropy.
+      The <code>AND</code> gate maps three input pairs to <code>0</code>. The <code>XOR</code> gate
+      produces equal counts of <code>0</code> and <code>1</code> for every value of either input.
     </p>
     <div class="truth-grid">
       <div class="truth-card">
@@ -101,12 +100,13 @@ XOR: H(Y)=1.0000, H(Y|X0)=1.0000, H(Y|X0,X1)=0.0000 bits`;
   <section class="tut-act">
     <div class="tut-act-head">
       <span class="tut-act-num">03</span>
-      <h2>Conditioning reveals the gap</h2>
+      <h2>Conditional entropy</h2>
     </div>
     <p>
-      Conditional entropy <span set:html={eqCond} /> measures what stays uncertain after seeing
-      <code>X0</code>. Knowing both inputs drives every deterministic gate to zero, yet knowing only
-      <code>X0</code> leaves <code>XOR</code> at a full bit.
+      Conditional entropy <span set:html={eqCond} /> measures the remaining uncertainty in
+      <code>Y</code> after observing <code>X0</code>. Knowing both inputs gives
+      <code>H(Y | X0, X1) = 0</code> for every deterministic gate. Knowing only <code>X0</code>
+      leaves <code>XOR</code> at 1.000 bit.
     </p>
     <details class="code-fold" open>
       <summary>Run with nthwise.discrete</summary>
@@ -116,6 +116,6 @@ XOR: H(Y)=1.0000, H(Y|X0)=1.0000, H(Y|X0,X1)=0.0000 bits`;
 
   <div class="pager">
     <a href={href('/tutorials')}>All tutorials</a>
-    <a href={href('/tutorials/mutual-information-and-gates')}>Next: Pairwise vs. joint info</a>
+    <a href={href('/tutorials/mutual-information-and-gates')}>Next: Mutual information in logic gates</a>
   </div>
 </Layout>

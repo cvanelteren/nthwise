@@ -1,23 +1,23 @@
 :root {
   --brand-indigo: #290C56;
-  --brand-orange: #FD5F00;
+  --brand-orange: #B03C00;
 
-  /* Warm editorial paper palette */
+  /* Warm editorial paper palette (WCAG AA >= 4.5:1 text, >= 3:1 UI borders) */
   --bg: #F8F5EE;
   --bg-elevated: #FDFBF7;
   --bg-inset: #EFEAE0;
-  --bg-output: #F5F1E8;
-  --border: #DFD8CB;
-  --border-strong: #C9BFAE;
+  --bg-output: #F2EDE2;
+  --border: #C9C0B0;
+  --border-strong: #8D8273;
 
-  --text: #1E1926;
-  --text-muted: #585064;
-  --text-faint: #847B90;
+  --text: #1A1523;
+  --text-muted: #433B50;
+  --text-faint: #595066;
 
-  --accent: #FD5F00;
+  --accent: #B03C00;
   --accent-ink: #290C56;
   --formula-indigo: #290C56;
-  --formula-orange: #FD5F00;
+  --formula-orange: #D94E00;
 
   --radius: 10px;
   --radius-sm: 6px;
@@ -28,19 +28,19 @@
 [data-theme='dark'] {
   --bg: #131118;
   --bg-elevated: #1A1722;
-  --bg-inset: #1E1B28;
-  --bg-output: #181520;
-  --border: #2C2738;
-  --border-strong: #3E384E;
+  --bg-inset: #221E2E;
+  --bg-output: #1D1928;
+  --border: #3F3952;
+  --border-strong: #6E6687;
 
-  --text: #F2EEE7;
-  --text-muted: #B2AABF;
-  --text-faint: #7E768C;
+  --text: #F5F2EB;
+  --text-muted: #CFC9DC;
+  --text-faint: #B5AEC4;
 
-  --accent: #FF741F;
-  --accent-ink: #EAE2FA;
+  --accent: #FF8A3D;
+  --accent-ink: #ECE5FC;
   --formula-indigo: #E2D6FA;
-  --formula-orange: #FF741F;
+  --formula-orange: #FF8A3D;
 }
 
 *, *::before, *::after {
@@ -87,7 +87,8 @@ code {
   font-weight: 500;
   background: var(--bg-inset);
   color: var(--accent-ink);
-  padding: 0.1em 0.36em;
+  border: 1px solid var(--border);
+  padding: 0.08em 0.34em;
   border-radius: 4px;
 }
 
@@ -784,6 +785,7 @@ h2 {
 }
 .nb-code code {
   background: transparent;
+  border: none;
   padding: 0;
   border-radius: 0;
   color: inherit;
@@ -793,12 +795,15 @@ h2 {
   margin: 0 !important;
   padding: 1.15rem 1.25rem !important;
   overflow-x: auto;
-  background: var(--bg-elevated) !important;
+  background: #FFFFFF !important;
+}
+[data-theme='dark'] .nb-code pre {
+  background: #16131E !important;
 }
 [data-theme='dark'] .astro-code,
 [data-theme='dark'] .astro-code span {
   color: var(--shiki-dark) !important;
-  background-color: var(--bg-elevated) !important;
+  background-color: #16131E !important;
 }
 
 .nb-out {

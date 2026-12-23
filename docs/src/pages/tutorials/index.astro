@@ -9,19 +9,19 @@ const FOUNDATIONS = [
   {
     path: '/tutorials/entropy-and-gates',
     title: '1. Entropy and logic gates',
-    summary: 'Start from one coin, pass two inputs through AND and XOR, and watch conditioning shrink uncertainty.',
+    summary: 'Compute binary entropy and conditional entropy on AND and XOR gates.',
     badge: 'Part 1 of 3',
   },
   {
     path: '/tutorials/mutual-information-and-gates',
-    title: '2. Pairwise vs. joint information',
-    summary: 'Compare RED, UNQ, AND, and XOR to see when single-input mutual information double-counts or goes blind.',
+    title: '2. Mutual information in logic gates',
+    summary: 'Compare single-input and joint mutual information across RED, UNQ, AND, and XOR.',
     badge: 'Part 2 of 3',
   },
   {
     path: '/tutorials/synergy-and-pid',
-    title: '3. From logic gates to synergy',
-    summary: 'Split joint information into redundancy, unique information, and synergy with PID and noisy XOR.',
+    title: '3. Synergy and partial information decomposition',
+    summary: 'Decompose joint information into redundancy, unique information, and synergy with PID.',
     badge: 'Part 3 of 3',
   },
 ];
@@ -30,14 +30,14 @@ const FOUNDATIONS = [
 <Layout title="Tutorials" showSidebar={true} currentPath="/tutorials">
   <h1>Tutorials</h1>
   <p class="lead">
-    Start with the three-part logic-gate track to build intuition for entropy, mutual information,
-    and synergy, then jump straight into the module reference notebooks below.
+    The three foundations pages introduce entropy, mutual information, and synergy on binary logic
+    gates. The module notebooks below cover each estimator and its API.
   </p>
 
   <div class="regime-block">
     <div class="regime-head">
-      <h3>Foundations: from logic gates to synergy</h3>
-      <p>Three short, visual-first steps from a single coin flip to Partial Information Decomposition.</p>
+      <h3>Foundations</h3>
+      <p>Three short examples that move from Shannon entropy to Partial Information Decomposition.</p>
     </div>
     <ul class="chapter-list">
       {FOUNDATIONS.map((item) => (

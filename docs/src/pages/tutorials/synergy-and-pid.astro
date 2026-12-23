@@ -1,6 +1,4 @@
 ---
-import fs from 'node:fs';
-import path from 'node:path';
 import Layout from '../../layouts/Layout.astro';
 import NotebookCell from '../../components/NotebookCell.astro';
 import PlotatoPlate from '../../components/PlotatoPlate.astro';
@@ -8,11 +6,6 @@ import { typst } from '../../data/math';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
-
-const embedHtml = fs.readFileSync(
-  path.resolve(process.cwd(), 'src/data/embeds/gate-pid-synergy.html'),
-  'utf-8',
-);
 
 const eqPid = typst('I(X_0, X_1; Y) = R + U_0 + U_1 + S');
 const eqNoisyXor = typst('S(eta) = 1 - H_2(eta)');
@@ -51,7 +44,6 @@ AND (I_dep): {'unq0': 0.2296, 'unq1': 0.2296, 'red': 0.0817, 'syn': 0.2704}`;
   description="Part 3 of the Foundations track: decomposing joint information into redundancy, unique information, and synergy with PID."
   showSidebar={true}
   currentPath="/tutorials/synergy-and-pid"
-  loadPlotatoEmbed={true}
 >
   <p class="page-meta">Foundations · Part 3 of 3 · <span>bits</span></p>
   <h1>Splitting joint information into atoms</h1>
@@ -74,7 +66,8 @@ AND (I_dep): {'unq0': 0.2296, 'unq1': 0.2296, 'red': 0.0817, 'syn': 0.2704}`;
     </p>
     <PlotatoPlate
       title="Figure 3 · PID atoms across gates and noisy XOR decay"
-      html={embedHtml}
+      name="gate-pid-synergy"
+      alt="Two-panel plot showing stacked PID atoms (Redundancy, Unique, Synergy) across RED, UNQ, AND, and XOR on the left, and noisy XOR synergy decay S(eta) = 1 - H2(eta) versus flip rate eta on the right."
       note="Left: RED is pure redundancy, UNQ is pure unique, XOR is pure synergy, and AND mixes 0.311 bits of redundancy with 0.500 bits of synergy. Right: flipping the XOR output with rate eta smoothly lowers synergy while pairwise mutual information stays identically zero."
     />
   </section>

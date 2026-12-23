@@ -1018,13 +1018,9 @@ h2 {
 .plate-card {
   margin: 1.25rem 0 1.4rem;
   padding: 0.95rem 1.05rem 0.85rem;
-  background: #FDFBF7;
+  background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  color: #1E1926;
-}
-[data-theme='dark'] .plate-card {
-  border-color: var(--border-strong);
 }
 .plate-caption {
   display: flex;
@@ -1034,45 +1030,30 @@ h2 {
   margin: 0 0 0.65rem;
   font-size: 0.84rem;
   font-weight: 600;
-  color: #290C56;
+  color: var(--accent-ink);
 }
-.plate-caption span {
-  font-weight: 400;
-  color: #585064;
-  font-size: 0.78rem;
+.plate-svg-wrap {
+  width: 100%;
 }
-.plate-embed .plotato-embed {
-  max-width: 100% !important;
-  margin: 0 !important;
+.plate-svg {
+  display: block;
+  width: 100%;
+  height: auto;
 }
-.plate-embed .plotato-embed .mp-toolbar {
-  background: #F8F5EE !important;
-  border-color: #DFD8CB !important;
-  border-radius: 6px !important;
-  color: #585064 !important;
-  margin-bottom: 6px !important;
+.plate-svg-dark,
+[data-theme='dark'] .plate-svg-light {
+  display: none;
 }
-.plate-embed .plotato-embed .mp-btn {
-  background: #FDFBF7 !important;
-  border-color: #C9BFAE !important;
-  color: #1E1926 !important;
-  border-radius: 4px !important;
-}
-.plate-embed .plotato-embed .mp-btn[aria-pressed='true'] {
-  background: #290C56 !important;
-  border-color: #290C56 !important;
-  color: #FDFBF7 !important;
-}
-.plate-embed .plotato-embed .mp-stage {
-  background: #FDFBF7 !important;
+[data-theme='dark'] .plate-svg-dark {
+  display: block;
 }
 .plate-note {
   margin: 0.65rem 0 0;
   padding-top: 0.55rem;
-  border-top: 1px solid #DFD8CB;
+  border-top: 1px solid var(--border);
   font-size: 0.82rem;
   line-height: 1.5;
-  color: #585064;
+  color: var(--text-muted);
 }
 
 .gate-strip {

@@ -1,6 +1,4 @@
 ---
-import fs from 'node:fs';
-import path from 'node:path';
 import Layout from '../../layouts/Layout.astro';
 import NotebookCell from '../../components/NotebookCell.astro';
 import PlotatoPlate from '../../components/PlotatoPlate.astro';
@@ -8,11 +6,6 @@ import { typst } from '../../data/math';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
-
-const embedHtml = fs.readFileSync(
-  path.resolve(process.cwd(), 'src/data/embeds/gate-mutual-info.html'),
-  'utf-8',
-);
 
 const eqMi = typst('I(X_0; Y) = H(Y) - H(Y | X_0)');
 const eqDelta = typst('Delta = I(X_0, X_1; Y) - I(X_0; Y) - I(X_1; Y)');
@@ -44,7 +37,6 @@ XOR: I(X0;Y)=0.0000, I(X1;Y)=0.0000, I(X0,X1;Y)=1.0000, Omega=-1.0000`;
   description="Part 2 of the Foundations track: comparing pairwise mutual information against joint information across RED, UNQ, AND, and XOR."
   showSidebar={true}
   currentPath="/tutorials/mutual-information-and-gates"
-  loadPlotatoEmbed={true}
 >
   <p class="page-meta">Foundations · Part 2 of 3 · <span>bits</span></p>
   <h1>When single inputs go blind</h1>
@@ -87,7 +79,8 @@ XOR: I(X0;Y)=0.0000, I(X1;Y)=0.0000, I(X0,X1;Y)=1.0000, Omega=-1.0000`;
     </div>
     <PlotatoPlate
       title="Figure 2 · Pairwise mutual information vs. joint information"
-      html={embedHtml}
+      name="gate-mutual-info"
+      alt="Two-panel plot comparing pairwise mutual information I(X0; Y) and I(X1; Y) against joint I(X0, X1; Y) on the left, and the signed interaction gap Delta on the right across RED, UNQ, AND, and XOR."
       note="Left: pairwise I(X0; Y) and I(X1; Y) compared to joint I(X0, X1; Y). Right: the interaction gap Delta turns negative for redundant overlap (RED) and positive for collective gain (AND, XOR)."
     />
   </section>

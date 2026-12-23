@@ -1,6 +1,4 @@
 ---
-import fs from 'node:fs';
-import path from 'node:path';
 import Layout from '../../layouts/Layout.astro';
 import NotebookCell from '../../components/NotebookCell.astro';
 import PlotatoPlate from '../../components/PlotatoPlate.astro';
@@ -8,11 +6,6 @@ import { typst } from '../../data/math';
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const href = (p: string) => `${base}${p === '/' ? '/' : p}`;
-
-const embedHtml = fs.readFileSync(
-  path.resolve(process.cwd(), 'src/data/embeds/gate-entropy.html'),
-  'utf-8',
-);
 
 const eqEntropy = typst('H(X) = - sum_x p(x) log_2 p(x)');
 const eqCond = typst('H(Y | X_0) = H(X_0, Y) - H(X_0)');
@@ -40,7 +33,6 @@ XOR: H(Y)=1.0000, H(Y|X0)=1.0000, H(Y|X0,X1)=0.0000 bits`;
   description="Part 1 of the Foundations track: Shannon entropy, conditional entropy, and how binary logic gates transform uncertainty."
   showSidebar={true}
   currentPath="/tutorials/entropy-and-gates"
-  loadPlotatoEmbed={true}
 >
   <p class="page-meta">Foundations · Part 1 of 3 · <span>bits</span></p>
   <h1>One bit, then a gate</h1>
@@ -62,7 +54,8 @@ XOR: H(Y)=1.0000, H(Y|X0)=1.0000, H(Y|X0,X1)=0.0000 bits`;
     </p>
     <PlotatoPlate
       title="Figure 1 · Binary entropy and remaining gate uncertainty"
-      html={embedHtml}
+      name="gate-entropy"
+      alt="Two-panel plot showing binary entropy H(X) versus outcome probability p on the left, and output entropy H(Y) versus conditional entropy H(Y|X0) for RED, UNQ, AND, and XOR gates on the right."
       note="Left: H(X) peaks at p = 0.5 and vanishes at 0 or 1. Right: observing X0 eliminates all uncertainty in RED and UNQ, trims AND to 0.500 bits, and leaves XOR completely untouched at 1.000 bit."
     />
   </section>

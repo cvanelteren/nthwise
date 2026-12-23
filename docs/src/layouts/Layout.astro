@@ -7,7 +7,6 @@ interface Props {
   showSidebar?: boolean;
   fullBleed?: boolean;
   currentPath?: string;
-  loadPlotatoEmbed?: boolean;
 }
 
 const {
@@ -16,7 +15,6 @@ const {
   showSidebar = false,
   fullBleed = false,
   currentPath = '',
-  loadPlotatoEmbed = false,
 } = Astro.props;
 
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
@@ -91,7 +89,6 @@ const sidebarGroups = [
         document.documentElement.setAttribute('data-theme', theme);
       })();
     </script>
-    {loadPlotatoEmbed && <script defer src={href('/js/plotato-embed-runtime.js')}></script>}
   </head>
   <body>
     <header class="site-header">

@@ -1,19 +1,22 @@
 ---
 interface Props {
   title: string;
-  hint?: string;
-  html: string;
+  name: string;
+  alt: string;
   note?: string;
 }
 
-const { title, hint = 'Interactive · hover or zoom', html, note } = Astro.props;
+const { title, name, alt, note } = Astro.props;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 ---
 
 <figure class="plate-card">
   <figcaption class="plate-caption">
     <strong>{title}</strong>
-    <span>{hint}</span>
   </figcaption>
-  <div class="plate-embed" set:html={html} />
+  <div class="plate-svg-wrap">
+    <img class="plate-svg plate-svg-light" src={`${base}/tutorials/${name}.svg`} alt={alt} loading="lazy" />
+    <img class="plate-svg plate-svg-dark" src={`${base}/tutorials/${name}-dark.svg`} alt={alt} loading="lazy" />
+  </div>
   {note && <p class="plate-note">{note}</p>}
 </figure>

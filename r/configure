@@ -1,0 +1,39 @@
+#!/bin/sh
+set -e
+
+PKG_DIR="$(pwd)"
+REPO_ROOT=""
+
+if [ -n "$NTHWISE_LIB_DIR" ] && [ -n "$NTHWISE_INCLUDE_DIR" ]; then
+    LIB_DIR="$NTHWISE_LIB_DIR"
+    INC_DIR="$NTHWISE_INCLUDE_DIR"
+elif [ -f "$PKG_DIR/../Cargo.toml" ] && [ -f "$PKG_DIR/../c/include/nthwise.h" ]; then
+    REPO_ROOT="$(cd "$PKG_DIR/.." && pwd)"
+    if [ ! -f "$REPO_ROOT/target/release/libnthwise_c.a" ] && [ ! -f "$REPO_ROOT/target/release/libnthwise_c.so" ] && [ ! -f "$REPO_ROOT/target/release/libnthwise_c.dylib" ]; then
+        echo "Building nthwise-c static library via cargo..."
+        (cd "$REPO_ROOT" && cargo build -p nthwise-c --release)
+    fi
+    LIB_DIR="$REPO_ROOT/target/release"
+    INC_DIR="$REPO_ROOT/c/include"
+else
+    echo "ERROR: Could not locate nthwise-c library. Set NTHWISE_LIB_DIR and NTHWISE_INCLUDE_DIR." >&2
+    exit 1
+fi
+
+UNAME_S="$(uname -s)"
+if [ "$UNAME_S" = "Darwin" ]; then
+    EXTRA_LIBS="-lm -lpthread"
+    LINK_FLAGS="-L\"$LIB_DIR\" -lnthwise_c -Wl,-rpath,\"$LIB_DIR\" $EXTRA_LIBS"
+else
+    EXTRA_LIBS="-lm -lpthread -ldl"
+    if [ -f "$LIB_DIR/libnthwise_c.a" ]; then
+        LINK_FLAGS="\"$LIB_DIR/libnthwise_c.a\" $EXTRA_LIBS"
+    else
+        LINK_FLAGS="-L\"$LIB_DIR\" -lnthwise_c -Wl,-rpath,\"$LIB_DIR\" $EXTRA_LIBS"
+    fi
+fi
+
+sed \
+    -e "s|@NTHWISE_INC@|$INC_DIR|g" \
+    -e "s|@NTHWISE_LIBS@|$LINK_FLAGS|g" \
+    src/Makevars.in > src/Makevars

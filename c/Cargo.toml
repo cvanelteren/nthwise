@@ -1,0 +1,19 @@
+[package]
+name = "nthwise-c"
+version = "0.4.6"
+edition = "2024"
+authors = ["Casper van Elteren <caspervanelteren@gmail.com>"]
+description = "C99 FFI bindings for nthwise multivariate information theory."
+license = "Apache-2.0"
+repository = "https://github.com/cvanelteren/nthwise"
+publish = false
+
+[lib]
+name = "nthwise_c"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+nthwise = { path = ".." }
+ndarray = "0.17"
+num-complex = "0.4"
+rustc-hash = "2.1"

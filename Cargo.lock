@@ -496,6 +496,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nthwise-c"
+version = "0.4.6"
+dependencies = [
+ "ndarray",
+ "nthwise",
+ "num-complex",
+ "rustc-hash 2.1.4",
+]
+
+[[package]]
 name = "num-bigint"
 version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"

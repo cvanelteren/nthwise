@@ -1,0 +1,5 @@
+NTHWISE_INC ?= ../../c/include
+NTHWISE_LIB_DIR ?= ../../target/release
+
+PKG_CPPFLAGS = -I"$(NTHWISE_INC)"
+PKG_LIBS = -L"$(NTHWISE_LIB_DIR)" -lnthwise_c -lws2_32 -luserenv -lbcrypt -lntdll

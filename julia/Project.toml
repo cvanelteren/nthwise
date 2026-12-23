@@ -1,0 +1,16 @@
+name = "Nthwise"
+uuid = "b7c42d90-6c18-4f2a-9a35-0e8b3a5f4612"
+authors = ["Casper van Elteren <caspervanelteren@gmail.com>"]
+version = "0.4.6"
+
+[deps]
+Libdl = "8f399da3-3557-5675-b5ff-fb832c97cbdb"
+
+[compat]
+julia = "1.9"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]

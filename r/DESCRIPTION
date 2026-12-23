@@ -1,0 +1,27 @@
+Package: nthwise
+Type: Package
+Title: Multivariate Information Theory in Rust
+Version: 0.4.6
+Authors@R: person(
+    given = "Casper",
+    family = "van Elteren",
+    email = "caspervanelteren@gmail.com",
+    role = c("aut", "cre"),
+    comment = c(ORCID = "0000-0001-9862-8936")
+  )
+Description: High-speed multivariate information theory powered by the Rust
+    nthwise core through its C99 FFI. Provides discrete, Gaussian, KNN,
+    normalizing-flow neural, and mixed estimators for Shannon measures,
+    higher-order interactions (TC, DTC, O-information, S-information,
+    Co-information, TSE complexity, connected information), lattice
+    decompositions (PID, PED, GID, PhiID, I_dep), dynamical Information Impact,
+    and embedding-based PID (ePID).
+License: Apache License (>= 2)
+URL: https://github.com/cvanelteren/nthwise
+BugReports: https://github.com/cvanelteren/nthwise/issues
+Encoding: UTF-8
+NeedsCompilation: yes
+SystemRequirements: Cargo (rustc >= 1.85)
+Suggests:
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3

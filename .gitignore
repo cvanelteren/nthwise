@@ -22,3 +22,11 @@ docs/.astro/
 
 # Lean build products and dependencies
 /formal/.lake/
+
+# C99, Julia, and R bindings build artifacts
+/c/build/
+/julia/Manifest.toml
+/r/src/Makevars
+/r/src/*.o
+/r/src/*.dll
+/r/*.Rcheck/

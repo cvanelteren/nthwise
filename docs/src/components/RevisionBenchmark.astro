@@ -113,8 +113,8 @@ const change = (ms: number[]) => {
   <details id="pid-benchmarks">
     <summary>All six PID comparisons and CPU load</summary>
     <p>
-      On this laptop, the system used an average of {busy} of its {pid.runs[0].hardware_threads}
-      logical CPUs during these tests, including the benchmark itself.
+      During these tests, the system used an average of {busy} of its {pid.runs[0].hardware_threads}
+      logical CPUs, including the benchmark itself.
       Each timed worker spent at most {wait.toFixed(2)}% of its time waiting for the CPU.
       We alternated versions on one logical CPU for {pid.rounds} rounds and repeated
       the experiment on a different physical core.

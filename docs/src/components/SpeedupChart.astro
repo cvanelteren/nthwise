@@ -34,7 +34,7 @@ function measureLabel(name: string) {
   <div class="d3-stage" id="d3-stage"></div>
   <div class="d3-tooltip" id="d3-tooltip" aria-hidden="true"></div>
   <div class="d3-footnote">
-    {cpuRun.date} — {cpuRun.cpu}, {cpuRun.threads} Rayon threads.
+    {cpuRun.date} — {cpuRun.threads} Rayon threads.
     We used dit {cpuRun.ditVersion} and
     {/^[0-9a-f]{40}$/.test(cpuRun.syntropyRevision)
       ? <a href={`https://github.com/thosvarley/syntropy/tree/${cpuRun.syntropyRevision}`}>syntropy {cpuRun.syntropyRevision.slice(0, 7)}</a>

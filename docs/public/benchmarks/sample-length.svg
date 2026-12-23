@@ -246,7 +246,7 @@ L 73.09 28.3625
      </g>
     </g>
     <g id="text_13">
-     <text style="font-size: 9.5px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #342c43" x="77.84" y="32.115" transform="rotate(-0 77.84 32.115)">RTX 2060</text>
+     <text style="font-size: 9.5px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #342c43" x="77.84" y="32.115" transform="rotate(-0 77.84 32.115)">Discrete GPU</text>
     </g>
     <g id="line2d_19">
      <path d="M 54.09 42.6695
@@ -258,7 +258,7 @@ L 73.09 42.6695
      </g>
     </g>
     <g id="text_14">
-     <text style="font-size: 9.5px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #342c43" x="77.84" y="46.422" transform="rotate(-0 77.84 46.422)">Radeon</text>
+     <text style="font-size: 9.5px; font-family: 'TeX Gyre Heros', 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Arial', 'Avenir', 'Fira Math', 'Fira Sans', 'Frutiger', 'Geneva', 'Gill Sans', 'Helvetica', 'Lucid', 'Lucida Grande', 'Myriad Pro', 'Noto Sans', 'Roboto', 'Source Sans Pro', 'Tahoma', 'Trebuchet MS', 'Ubuntu', 'Univers', 'Verdana', sans-serif; text-anchor: start; fill: #342c43" x="77.84" y="46.422" transform="rotate(-0 77.84 46.422)">Integrated GPU</text>
     </g>
    </g>
   </g>

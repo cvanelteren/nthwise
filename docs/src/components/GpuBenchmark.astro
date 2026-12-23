@@ -31,11 +31,11 @@ const times = (gpu: 'rtx' | 'radeon') =>
 const plots = [
   {
     name: 'sample-length',
-    alt: `At 1,024 and 100,000 samples, speedups after setup were ${times('rtx')} on the RTX 2060 and ${times('radeon')} on the Radeon.`,
+    alt: `At 1,024 and 100,000 samples, speedups after setup were ${times('rtx')} on a discrete GPU and ${times('radeon')} on an integrated GPU.`,
   },
   {
     name: 'sample-session',
-    alt: `First RTX 2060 wins including setup — ${batches.map(r => r.crossover).join(' and ')}.`,
+    alt: `First discrete GPU wins including setup — ${batches.map(r => r.crossover).join(' and ')}.`,
   },
 ];
 ---
@@ -45,18 +45,18 @@ const plots = [
     <h3 id="gpu-title">When does a GPU help with sample entropy?</h3>
     <p>
       The CPU finished first for a single signal. For {batches[0].signals} consecutive
-      signals of {batches[0].size} samples each, the RTX 2060 took
+      signals of {batches[0].size} samples each, the discrete GPU took
       <strong>{seconds(batches[0].rtx)}</strong> and the CPU took
       <strong>{seconds(batches[0].cpu)}</strong>, including setup.
-      The RTX first pulled ahead at <strong>{batches[0].crossover}</strong>
+      The discrete GPU first pulled ahead at <strong>{batches[0].crossover}</strong>
       and <strong>{batches[1].crossover}</strong>.
       <a href={`${base}/tutorials/gpu/`}>Try the GPU counter</a>.
     </p>
     <p>
       Spacing the calls out changed the result. When we alternated devices after setup,
       one 100,000-sample signal took <strong>{long.rtx.toFixed(1)}&nbsp;ms</strong>
-      on the RTX, <strong>{long.cpu.toFixed(1)}&nbsp;ms</strong> on the CPU
-      and <strong>{long.radeon.toFixed(1)}&nbsp;ms</strong> on the integrated Radeon.
+      on the discrete GPU, <strong>{long.cpu.toFixed(1)}&nbsp;ms</strong> on the CPU
+      and <strong>{long.radeon.toFixed(1)}&nbsp;ms</strong> on the integrated GPU.
     </p>
   </div>
   <figure>
@@ -78,8 +78,8 @@ const plots = [
     <summary>How we measured speedup</summary>
     <p>
       We divided median CPU time by median GPU time for Gaussian noise with a template
-      length of two and a maximum distance of 0.2 standard deviations. We used a Ryzen 9
-      4900HS with 16 threads, its integrated Radeon GPU and a GeForce RTX 2060 Max-Q.
+      length of two and a maximum distance of 0.2 standard deviations, comparing a
+      multi-threaded CPU against an integrated GPU and a discrete GPU on the same host.
     </p>
     <p>
       We timed {long.runs} rounds after setup. For the session totals we timed {batches[0].runs} fresh
@@ -87,7 +87,7 @@ const plots = [
       include data transfers and exclude imports and signal generation.
     </p>
     <p>
-      {batches.map(r => `For ${r.signals} signals of ${r.size} samples, the RTX finished first in ${r.wins} of ${r.runs} runs. `)}
+      {batches.map(r => `For ${r.signals} signals of ${r.size} samples, the discrete GPU finished first in ${r.wins} of ${r.runs} runs. `)}
       These crossover points depend on the machine and the signals.
       <a href={`${assets}/sample-entropy.csv`} download>Download the median times (CSV)</a>.
     </p>

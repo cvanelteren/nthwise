@@ -47,7 +47,7 @@ assert cross == knn.cross_sample_entropy((0,), (1,), data, m=2, r=0.2)`;
   <p>
     The standard Python package runs on the CPU. To try the GPU version, install Rust
     and use the following commands in a Unix shell. The extension uses Vulkan or Metal
-    through wgpu. We tested Vulkan on NVIDIA and AMD hardware under Linux.
+    through wgpu. We tested Vulkan on discrete and integrated GPUs under Linux.
     We have yet to test Metal on macOS.
   </p>
   <NotebookCell index={1} title="Build from source" lang="bash" code={build} />

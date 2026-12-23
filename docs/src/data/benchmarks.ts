@@ -46,7 +46,6 @@ const all = [...BENCH_DIT, ...BENCH_SYNTROPY];
 export const cpuRun = {
   date: dit.date === syntropy.date ? dit.date : [dit.date, syntropy.date].sort().join(' – '),
   version: dit.nthwise,
-  cpu: dit.cpu.replace(' with Radeon Graphics', ''),
   threads: dit.rayon_threads,
   rounds: dit.rounds,
   ditVersion: dit.baseline_version,

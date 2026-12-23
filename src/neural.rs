@@ -9,7 +9,8 @@ use crate::lattices::{
     mobius_inversion_scalar,
 };
 use crate::spectra::{Scores, Spectrum};
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::linalg::general_mat_mul;
+use ndarray::{Array1, Array2, ArrayView2, ArrayViewMut2};
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -74,6 +75,15 @@ struct MonotonicWarp {
     raw_w: Vec<f64>, // [dim * K]
     raw_g: Vec<f64>, // [dim * K]
     t: Vec<f64>,     // [dim * K]
+}
+
+struct WarpCache {
+    x_in: Vec<f64>,
+    /// Cached `tanh(g * x + t)` values laid out as `[dim][n][K]` so backward
+    /// avoids recomputing `tanh` across the entire batch.
+    ths: Vec<f64>,
+    /// Cached `dy` values laid out as `[dim][n]`.
+    dys: Vec<f64>,
 }
 
 impl MonotonicWarp {
@@ -154,22 +164,109 @@ impl MonotonicWarp {
 
     fn forward(&self, x: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
         let d = self.dim;
+        let k = NUM_WARP_KNOTS;
         let mut y = vec![0.0; n * d];
         let mut logdet = vec![0.0; n];
-        for i in 0..n {
-            let mut ld = 0.0;
-            for j in 0..d {
-                let (yj, dyj) = self.eval_scalar(j, x[i * d + j]);
+
+        // Hoist per-dimension softplus parameter transforms once per batch
+        // instead of recomputing them for every sample.
+        for j in 0..d {
+            let a = softplus(self.raw_a[j]) + 0.05;
+            let bj = self.b[j];
+            let base = j * k;
+            let mut w_arr = [0.0; NUM_WARP_KNOTS];
+            let mut g_arr = [0.0; NUM_WARP_KNOTS];
+            let mut wg_arr = [0.0; NUM_WARP_KNOTS];
+            let mut t_arr = [0.0; NUM_WARP_KNOTS];
+            for m in 0..k {
+                let wm = softplus(self.raw_w[base + m]);
+                let gm = softplus(self.raw_g[base + m]) + 0.05;
+                w_arr[m] = wm;
+                g_arr[m] = gm;
+                wg_arr[m] = wm * gm;
+                t_arr[m] = self.t[base + m];
+            }
+
+            for i in 0..n {
+                let xij = x[i * d + j];
+                let mut yj = a * xij + bj;
+                let mut dyj = a;
+                for m in 0..k {
+                    let z = g_arr[m] * xij + t_arr[m];
+                    let th = z.tanh();
+                    let sech2 = 1.0 - th * th;
+                    yj += w_arr[m] * th;
+                    dyj += wg_arr[m] * sech2;
+                }
                 y[i * d + j] = yj;
-                ld += if dyj.is_nan() {
+                logdet[i] += if dyj.is_nan() {
                     f64::NAN
                 } else {
                     dyj.max(1e-30).ln()
                 };
             }
-            logdet[i] = ld;
         }
         (y, logdet)
+    }
+
+    fn forward_with_cache(&self, x: Vec<f64>, n: usize) -> (Vec<f64>, Vec<f64>, WarpCache) {
+        let d = self.dim;
+        let k = NUM_WARP_KNOTS;
+        let mut y = vec![0.0; n * d];
+        let mut logdet = vec![0.0; n];
+        let mut ths = vec![0.0; d * n * k];
+        let mut dys = vec![0.0; d * n];
+
+        for j in 0..d {
+            let a = softplus(self.raw_a[j]) + 0.05;
+            let bj = self.b[j];
+            let base = j * k;
+            let mut w_arr = [0.0; NUM_WARP_KNOTS];
+            let mut g_arr = [0.0; NUM_WARP_KNOTS];
+            let mut wg_arr = [0.0; NUM_WARP_KNOTS];
+            let mut t_arr = [0.0; NUM_WARP_KNOTS];
+            for m in 0..k {
+                let wm = softplus(self.raw_w[base + m]);
+                let gm = softplus(self.raw_g[base + m]) + 0.05;
+                w_arr[m] = wm;
+                g_arr[m] = gm;
+                wg_arr[m] = wm * gm;
+                t_arr[m] = self.t[base + m];
+            }
+
+            let th_dim_base = j * n * k;
+            let dy_dim_base = j * n;
+            for i in 0..n {
+                let xij = x[i * d + j];
+                let mut yj = a * xij + bj;
+                let mut dyj = a;
+                let th_off = th_dim_base + i * k;
+                for m in 0..k {
+                    let z = g_arr[m] * xij + t_arr[m];
+                    let th = z.tanh();
+                    let sech2 = 1.0 - th * th;
+                    ths[th_off + m] = th;
+                    yj += w_arr[m] * th;
+                    dyj += wg_arr[m] * sech2;
+                }
+                y[i * d + j] = yj;
+                dys[dy_dim_base + i] = dyj;
+                logdet[i] += if dyj.is_nan() {
+                    f64::NAN
+                } else {
+                    dyj.max(1e-30).ln()
+                };
+            }
+        }
+        (
+            y,
+            logdet,
+            WarpCache {
+                x_in: x,
+                ths,
+                dys,
+            },
+        )
     }
 
     fn inverse(&self, y: &[f64], n: usize) -> Vec<f64> {
@@ -184,10 +281,11 @@ impl MonotonicWarp {
     }
 
     /// Backprop for loss L(y, logdet) given dL/dy [n*dim] and dL/dlogdet [n].
-    /// Returns dL/dx [n*dim] and accumulates parameter gradients into `grad`.
+    /// Reuses cached `tanh` and `dy` from `forward_with_cache` to eliminate
+    /// all transcendental calls on the backward pass.
     fn backward(
         &self,
-        x: &[f64],
+        cache: &WarpCache,
         n: usize,
         grad_y: &[f64],
         grad_logdet: &[f64],
@@ -195,10 +293,10 @@ impl MonotonicWarp {
     ) -> Vec<f64> {
         let d = self.dim;
         let k = NUM_WARP_KNOTS;
+        let x = &cache.x_in;
         let mut grad_x = vec![0.0; n * d];
 
         for j in 0..d {
-            let a = softplus(self.raw_a[j]) + 0.05;
             let da_draw = sigmoid(self.raw_a[j]);
             let base = j * k;
 
@@ -206,58 +304,65 @@ impl MonotonicWarp {
             let mut dw_arr = [0.0; NUM_WARP_KNOTS];
             let mut g_arr = [0.0; NUM_WARP_KNOTS];
             let mut dg_arr = [0.0; NUM_WARP_KNOTS];
+            let mut wg_arr = [0.0; NUM_WARP_KNOTS];
+            let mut neg2_wgg_arr = [0.0; NUM_WARP_KNOTS];
             for m in 0..k {
-                w_arr[m] = softplus(self.raw_w[base + m]);
+                let wm = softplus(self.raw_w[base + m]);
+                let gm = softplus(self.raw_g[base + m]) + 0.05;
+                w_arr[m] = wm;
                 dw_arr[m] = sigmoid(self.raw_w[base + m]);
-                g_arr[m] = softplus(self.raw_g[base + m]) + 0.05;
+                g_arr[m] = gm;
                 dg_arr[m] = sigmoid(self.raw_g[base + m]);
+                wg_arr[m] = wm * gm;
+                neg2_wgg_arr[m] = -2.0 * wm * gm * gm;
             }
 
+            let mut g_a_acc = 0.0;
+            let mut g_b_acc = 0.0;
+            let mut g_w_acc = [0.0; NUM_WARP_KNOTS];
+            let mut g_g_acc = [0.0; NUM_WARP_KNOTS];
+            let mut g_t_acc = [0.0; NUM_WARP_KNOTS];
+
+            let th_dim_base = j * n * k;
+            let dy_dim_base = j * n;
             for i in 0..n {
                 let xij = x[i * d + j];
                 let gy = grad_y[i * d + j];
                 let gld = grad_logdet[i];
 
-                // Compute dy = f'(x) and d2y = f''(x)
-                let mut dy = a;
-                let mut d2y = 0.0;
-                let mut ths = [0.0; NUM_WARP_KNOTS];
-                let mut sech2s = [0.0; NUM_WARP_KNOTS];
-                for m in 0..k {
-                    let z = g_arr[m] * xij + self.t[base + m];
-                    let th = z.tanh();
-                    let s2 = 1.0 - th * th;
-                    ths[m] = th;
-                    sech2s[m] = s2;
-                    dy += w_arr[m] * g_arr[m] * s2;
-                    d2y += -2.0 * w_arr[m] * g_arr[m] * g_arr[m] * th * s2;
-                }
+                let dy = cache.dys[dy_dim_base + i];
                 let inv_dy = 1.0 / if dy.is_nan() { f64::NAN } else { dy.max(1e-30) };
                 let g_dy = gld * inv_dy;
 
-                // dL/dx = gy * dy + g_dy * d2y
-                grad_x[i * d + j] = gy * dy + g_dy * d2y;
-
-                // dL/da = gy * x + g_dy
-                grad.raw_a[j] += (gy * xij + g_dy) * da_draw;
-                grad.b[j] += gy;
-
+                let th_off = th_dim_base + i * k;
+                let mut d2y = 0.0;
                 for m in 0..k {
-                    let th = ths[m];
-                    let s2 = sech2s[m];
+                    let th = cache.ths[th_off + m];
+                    let s2 = 1.0 - th * th;
+                    d2y += neg2_wgg_arr[m] * th * s2;
+
                     let wm = w_arr[m];
                     let gm = g_arr[m];
-                    // y += w * th; dy += w * g * s2
-                    let d_w = gy * th + g_dy * (gm * s2);
-                    grad.raw_w[base + m] += d_w * dw_arr[m];
-
-                    // dz/dg = x, dz/dt = 1
-                    // d(th)/dz = s2, d(s2)/dz = -2*th*s2
-                    let d_z = gy * (wm * s2) + g_dy * (-2.0 * wm * gm * th * s2);
-                    let d_g = d_z * xij + g_dy * (wm * s2);
-                    grad.raw_g[base + m] += d_g * dg_arr[m];
-                    grad.t[base + m] += d_z;
+                    let wm_s2 = wm * s2;
+                    g_w_acc[m] += gy * th + g_dy * (gm * s2);
+                    let d_z = gy * wm_s2 + g_dy * (-2.0 * wg_arr[m] * th * s2);
+                    g_g_acc[m] += d_z * xij + g_dy * wm_s2;
+                    g_t_acc[m] += d_z;
                 }
+
+                // dL/dx = gy * dy + g_dy * d2y
+                grad_x[i * d + j] = gy * dy + g_dy * d2y;
+                // dL/da = gy * x + g_dy
+                g_a_acc += gy * xij + g_dy;
+                g_b_acc += gy;
+            }
+
+            grad.raw_a[j] += g_a_acc * da_draw;
+            grad.b[j] += g_b_acc;
+            for m in 0..k {
+                grad.raw_w[base + m] += g_w_acc[m] * dw_arr[m];
+                grad.raw_g[base + m] += g_g_acc[m] * dg_arr[m];
+                grad.t[base + m] += g_t_acc[m];
             }
         }
         grad_x
@@ -318,9 +423,15 @@ struct MadeCache {
     x_in: Vec<f64>,
     h_act: Vec<f64>,
     h_dact: Vec<f64>,
-    mu: Vec<f64>,
-    s_raw: Vec<f64>,
-    alpha: Vec<f64>,
+    /// Cached `tanh(0.5 * s_raw) = 0.5 * alpha` (eliminates `tanh` in backward).
+    half_alpha: Vec<f64>,
+    /// Cached `exp(-alpha)` (eliminates `exp` in backward).
+    exp_neg_alpha: Vec<f64>,
+    /// Cached pre-permutation output `u_raw = (x - mu) * exp(-alpha)`.
+    u_raw: Vec<f64>,
+    /// Masked weights reused by backward without recomputation.
+    w1_eff: Vec<f64>,
+    w2_both: Vec<f64>,
 }
 
 struct MadeGrad {
@@ -420,6 +531,28 @@ impl MadeLayer {
         }
     }
 
+    fn masked_w1(&self) -> Vec<f64> {
+        self.w1
+            .iter()
+            .zip(&self.m1)
+            .map(|(&w, &m)| if m != 0.0 { w } else { 0.0 })
+            .collect()
+    }
+
+    /// Pack masked `[w2_mu; w2_s]` into a single `(2 * dim) x hidden` matrix so
+    /// both shift and log-scale projections execute in one GEMM.
+    fn masked_w2_both(&self) -> Vec<f64> {
+        let n_el = self.dim * self.hidden;
+        let mut out = Vec::with_capacity(2 * n_el);
+        for i in 0..n_el {
+            out.push(if self.m2[i] != 0.0 { self.w2_mu[i] } else { 0.0 });
+        }
+        for i in 0..n_el {
+            out.push(if self.m2[i] != 0.0 { self.w2_s[i] } else { 0.0 });
+        }
+        out
+    }
+
     fn forward(
         &self,
         x: &[f64],
@@ -432,11 +565,111 @@ impl MadeLayer {
 
         let mut h_act = vec![0.0; n * h_dim];
         let mut h_dact = vec![0.0; n * h_dim];
-        let mut mu = vec![0.0; n * d];
-        let mut s_raw = vec![0.0; n * d];
-        let mut alpha = vec![0.0; n * d];
+        let mut half_alpha = vec![0.0; n * d];
+        let mut exp_neg_alpha = vec![0.0; n * d];
+        let mut u_raw_all = vec![0.0; n * d];
         let mut u_perm = vec![0.0; n * d];
         let mut logdet = vec![0.0; n];
+
+        if n == 0 || d == 0 {
+            let cache = MadeCache {
+                x_in: x.to_vec(),
+                h_act,
+                h_dact,
+                half_alpha,
+                exp_neg_alpha,
+                u_raw: u_raw_all,
+                w1_eff: Vec::new(),
+                w2_both: Vec::new(),
+            };
+            return (u_perm, logdet, cache);
+        }
+
+        // Use batched GEMM (ndarray -> matrixmultiply::dgemm) for finite batches.
+        // Non-finite inputs fall back to the exact mask-skipping scalar path so
+        // masked-out entries never multiply 0.0 * Inf into NaN.
+        let use_gemm = n >= 4
+            && h_dim > 0
+            && x.iter().all(|v| v.is_finite())
+            && ctx.is_none_or(|c| c.iter().all(|v| v.is_finite()));
+
+        if use_gemm {
+            // Layer 1: pre = X @ (W1 * M1)^T + C @ V1^T + b1
+            let mut pre = vec![0.0; n * h_dim];
+            for row in pre.chunks_exact_mut(h_dim) {
+                row.copy_from_slice(&self.b1);
+            }
+            let w1_eff = self.masked_w1();
+            {
+                let x_mat = ArrayView2::from_shape((n, d), x).unwrap();
+                let w1_mat = ArrayView2::from_shape((h_dim, d), &w1_eff).unwrap();
+                let mut pre_mat = ArrayViewMut2::from_shape((n, h_dim), &mut pre).unwrap();
+                general_mat_mul(1.0, &x_mat, &w1_mat.t(), 1.0, &mut pre_mat);
+                if let Some(c_all) = ctx
+                    && dc > 0
+                {
+                    let c_mat = ArrayView2::from_shape((n, dc), c_all).unwrap();
+                    let v1_mat = ArrayView2::from_shape((h_dim, dc), &self.v1).unwrap();
+                    general_mat_mul(1.0, &c_mat, &v1_mat.t(), 1.0, &mut pre_mat);
+                }
+            }
+            for ((&p, a), da) in pre.iter().zip(&mut h_act).zip(&mut h_dact) {
+                let (act, dact) = silu(p);
+                *a = act;
+                *da = dact;
+            }
+
+            // Output layer: [mu | s_raw] = H_act @ [W2_mu * M2; W2_s * M2]^T + [b2_mu | b2_s]
+            let d2 = 2 * d;
+            let mut out_both = vec![0.0; n * d2];
+            for row in out_both.chunks_exact_mut(d2) {
+                row[..d].copy_from_slice(&self.b2_mu);
+                row[d..].copy_from_slice(&self.b2_s);
+            }
+            let w2_both = self.masked_w2_both();
+            {
+                let h_mat = ArrayView2::from_shape((n, h_dim), &h_act).unwrap();
+                let w2_mat = ArrayView2::from_shape((d2, h_dim), &w2_both).unwrap();
+                let mut out_mat = ArrayViewMut2::from_shape((n, d2), &mut out_both).unwrap();
+                general_mat_mul(1.0, &h_mat, &w2_mat.t(), 1.0, &mut out_mat);
+            }
+
+            for i in 0..n {
+                let x_row = &x[i * d..(i + 1) * d];
+                let m_row = &out_both[i * d2..i * d2 + d];
+                let s_row = &out_both[i * d2 + d..(i + 1) * d2];
+                let ur_row = &mut u_raw_all[i * d..(i + 1) * d];
+                let ha_out = &mut half_alpha[i * d..(i + 1) * d];
+                let ena_out = &mut exp_neg_alpha[i * d..(i + 1) * d];
+                let mut ld = 0.0;
+                for j in 0..d {
+                    let th = (0.5 * s_row[j]).tanh();
+                    let al = 2.0 * th;
+                    let ena = (-al).exp();
+                    ha_out[j] = th;
+                    ena_out[j] = ena;
+                    ur_row[j] = (x_row[j] - m_row[j]) * ena;
+                    ld -= al;
+                }
+                let u_dst = &mut u_perm[i * d..(i + 1) * d];
+                for j in 0..d {
+                    u_dst[j] = ur_row[self.perm[j]];
+                }
+                logdet[i] = ld;
+            }
+
+            let cache = MadeCache {
+                x_in: x.to_vec(),
+                h_act,
+                h_dact,
+                half_alpha,
+                exp_neg_alpha,
+                u_raw: u_raw_all,
+                w1_eff,
+                w2_both,
+            };
+            return (u_perm, logdet, cache);
+        }
 
         for i in 0..n {
             let x_row = &x[i * d..(i + 1) * d];
@@ -463,8 +696,10 @@ impl MadeLayer {
             }
             // Output layer
             let ha_row = &h_act[i * h_dim..(i + 1) * h_dim];
+            let ur_row = &mut u_raw_all[i * d..(i + 1) * d];
+            let ha_out = &mut half_alpha[i * d..(i + 1) * d];
+            let ena_out = &mut exp_neg_alpha[i * d..(i + 1) * d];
             let mut ld = 0.0;
-            let mut u_raw = vec![0.0; d];
             for j in 0..d {
                 let mut m_val = self.b2_mu[j];
                 let mut s_val = self.b2_s[j];
@@ -477,16 +712,18 @@ impl MadeLayer {
                         s_val += ws_row[h] * ha_row[h];
                     }
                 }
-                let al = 2.0 * (0.5 * s_val).tanh();
-                mu[i * d + j] = m_val;
-                s_raw[i * d + j] = s_val;
-                alpha[i * d + j] = al;
-                u_raw[j] = (x_row[j] - m_val) * (-al).exp();
+                let th = (0.5 * s_val).tanh();
+                let al = 2.0 * th;
+                let ena = (-al).exp();
+                ha_out[j] = th;
+                ena_out[j] = ena;
+                ur_row[j] = (x_row[j] - m_val) * ena;
                 ld -= al;
             }
             // Apply permutation
+            let u_dst = &mut u_perm[i * d..(i + 1) * d];
             for j in 0..d {
-                u_perm[i * d + j] = u_raw[self.perm[j]];
+                u_dst[j] = ur_row[self.perm[j]];
             }
             logdet[i] = ld;
         }
@@ -495,9 +732,11 @@ impl MadeLayer {
             x_in: x.to_vec(),
             h_act,
             h_dact,
-            mu,
-            s_raw,
-            alpha,
+            half_alpha,
+            exp_neg_alpha,
+            u_raw: u_raw_all,
+            w1_eff: Vec::new(),
+            w2_both: Vec::new(),
         };
         (u_perm, logdet, cache)
     }
@@ -508,31 +747,38 @@ impl MadeLayer {
         let dc = self.dim_context;
         let h_dim = self.hidden;
         let mut x_out = vec![0.0; n * d];
+        let mut u_raw = vec![0.0; d];
+        let mut x_row = vec![0.0; d];
+        let mut ha = vec![0.0; h_dim];
+        let mut base_h = vec![0.0; h_dim];
 
         for i in 0..n {
             // Undo permutation: u_raw[perm[j]] = u_perm[j]
-            let mut u_raw = vec![0.0; d];
             for j in 0..d {
                 u_raw[self.perm[j]] = u_perm[i * d + j];
             }
-            let mut x_row = vec![0.0; d];
+            // Precompute b1 + V1 * c once per sample (reused across all target_d steps).
+            base_h.copy_from_slice(&self.b1);
+            if let Some(c_all) = ctx {
+                let c_row = &c_all[i * dc..(i + 1) * dc];
+                for h in 0..h_dim {
+                    let v1_row = &self.v1[h * dc..(h + 1) * dc];
+                    let mut acc = base_h[h];
+                    for k in 0..dc {
+                        acc += v1_row[k] * c_row[k];
+                    }
+                    base_h[h] = acc;
+                }
+            }
             // Sequentially recover x_row[0], x_row[1], ..., x_row[d-1]
             for target_d in 0..d {
-                let mut ha = vec![0.0; h_dim];
                 for h in 0..h_dim {
-                    let mut acc = self.b1[h];
+                    let mut acc = base_h[h];
                     let w1_row = &self.w1[h * d..(h + 1) * d];
                     let m1_row = &self.m1[h * d..(h + 1) * d];
                     for j in 0..target_d {
                         if m1_row[j] != 0.0 {
                             acc += w1_row[j] * x_row[j];
-                        }
-                    }
-                    if let Some(c_all) = ctx {
-                        let c_row = &c_all[i * dc..(i + 1) * dc];
-                        let v1_row = &self.v1[h * dc..(h + 1) * dc];
-                        for k in 0..dc {
-                            acc += v1_row[k] * c_row[k];
                         }
                     }
                     ha[h] = silu(acc).0;
@@ -569,11 +815,139 @@ impl MadeLayer {
         let dc = self.dim_context;
         let h_dim = self.hidden;
         let mut grad_x = vec![0.0; n * d];
+        if n == 0 || d == 0 {
+            return grad_x;
+        }
+
+        let use_gemm = n >= 4
+            && h_dim > 0
+            && cache.x_in.iter().all(|v| v.is_finite())
+            && grad_u_perm.iter().all(|v| v.is_finite())
+            && grad_logdet.iter().all(|v| v.is_finite())
+            && ctx.is_none_or(|c| c.iter().all(|v| v.is_finite()));
+
+        if use_gemm {
+            let d2 = 2 * d;
+            // Pack [g_mu | g_s] into [n x 2*d] so both output-layer GEMMs run fused.
+            // Reuses cached exp(-alpha), tanh(0.5*s), and u_raw (zero exp/tanh calls).
+            let mut g_mu_s = vec![0.0; n * d2];
+            for i in 0..n {
+                let gld = grad_logdet[i];
+                let th_row = &cache.half_alpha[i * d..(i + 1) * d];
+                let ena_row = &cache.exp_neg_alpha[i * d..(i + 1) * d];
+                let ur_row = &cache.u_raw[i * d..(i + 1) * d];
+                let gup_row = &grad_u_perm[i * d..(i + 1) * d];
+                let gx_row = &mut grad_x[i * d..(i + 1) * d];
+                let g_out = &mut g_mu_s[i * d2..(i + 1) * d2];
+                for p_idx in 0..d {
+                    let j = self.perm[p_idx];
+                    let gu = gup_row[p_idx];
+                    let exp_neg_al = ena_row[j];
+                    let u_j = ur_row[j];
+                    let th = th_row[j];
+                    gx_row[j] = gu * exp_neg_al;
+                    let g_mu = -gu * exp_neg_al;
+                    let g_al = -gu * u_j - gld;
+                    let g_s = g_al * (1.0 - th * th);
+                    g_out[j] = g_mu;
+                    g_out[d + j] = g_s;
+                    grad.b2_mu[j] += g_mu;
+                    grad.b2_s[j] += g_s;
+                }
+            }
+
+            // GEMM 1: [dW2_mu; dW2_s] = [g_mu | g_s]^T @ H_act
+            let mut dw2_both = vec![0.0; d2 * h_dim];
+            {
+                let gms_mat = ArrayView2::from_shape((n, d2), &g_mu_s).unwrap();
+                let h_mat = ArrayView2::from_shape((n, h_dim), &cache.h_act).unwrap();
+                let mut dw2_mat = ArrayViewMut2::from_shape((d2, h_dim), &mut dw2_both).unwrap();
+                general_mat_mul(1.0, &gms_mat.t(), &h_mat, 0.0, &mut dw2_mat);
+            }
+            let n_w2 = d * h_dim;
+            let (dw2_mu, dw2_s) = dw2_both.split_at(n_w2);
+            for idx in 0..n_w2 {
+                if self.m2[idx] != 0.0 {
+                    grad.w2_mu[idx] += dw2_mu[idx];
+                    grad.w2_s[idx] += dw2_s[idx];
+                }
+            }
+
+            // GEMM 2: g_h_act = [g_mu | g_s] @ [W2_mu * M2; W2_s * M2]
+            let w2_both_owned;
+            let w2_both: &[f64] = if cache.w2_both.is_empty() {
+                w2_both_owned = self.masked_w2_both();
+                &w2_both_owned
+            } else {
+                &cache.w2_both
+            };
+            let mut g_pre = vec![0.0; n * h_dim];
+            {
+                let gms_mat = ArrayView2::from_shape((n, d2), &g_mu_s).unwrap();
+                let w2_mat = ArrayView2::from_shape((d2, h_dim), w2_both).unwrap();
+                let mut gp_mat = ArrayViewMut2::from_shape((n, h_dim), &mut g_pre).unwrap();
+                general_mat_mul(1.0, &gms_mat, &w2_mat, 0.0, &mut gp_mat);
+            }
+
+            // Elementwise SiLU derivative + b1 gradient accumulation
+            for i in 0..n {
+                let gp_row = &mut g_pre[i * h_dim..(i + 1) * h_dim];
+                let hda_row = &cache.h_dact[i * h_dim..(i + 1) * h_dim];
+                for h in 0..h_dim {
+                    let gp = gp_row[h] * hda_row[h];
+                    gp_row[h] = gp;
+                    grad.b1[h] += gp;
+                }
+            }
+
+            // GEMM 3: dW1 = g_pre^T @ X_in (masked)
+            let mut dw1 = vec![0.0; h_dim * d];
+            {
+                let gp_mat = ArrayView2::from_shape((n, h_dim), &g_pre).unwrap();
+                let x_mat = ArrayView2::from_shape((n, d), &cache.x_in).unwrap();
+                let mut dw1_mat = ArrayViewMut2::from_shape((h_dim, d), &mut dw1).unwrap();
+                general_mat_mul(1.0, &gp_mat.t(), &x_mat, 0.0, &mut dw1_mat);
+            }
+            for idx in 0..h_dim * d {
+                if self.m1[idx] != 0.0 {
+                    grad.w1[idx] += dw1[idx];
+                }
+            }
+
+            // GEMM 4: dV1 += g_pre^T @ C
+            if let Some(c_all) = ctx
+                && dc > 0
+            {
+                let gp_mat = ArrayView2::from_shape((n, h_dim), &g_pre).unwrap();
+                let c_mat = ArrayView2::from_shape((n, dc), c_all).unwrap();
+                let mut dv1_mat =
+                    ArrayViewMut2::from_shape((h_dim, dc), &mut grad.v1).unwrap();
+                general_mat_mul(1.0, &gp_mat.t(), &c_mat, 1.0, &mut dv1_mat);
+            }
+
+            // GEMM 5: grad_x += g_pre @ (W1 * M1)
+            let w1_eff_owned;
+            let w1_eff: &[f64] = if cache.w1_eff.is_empty() {
+                w1_eff_owned = self.masked_w1();
+                &w1_eff_owned
+            } else {
+                &cache.w1_eff
+            };
+            {
+                let gp_mat = ArrayView2::from_shape((n, h_dim), &g_pre).unwrap();
+                let w1_mat = ArrayView2::from_shape((h_dim, d), w1_eff).unwrap();
+                let mut gx_mat = ArrayViewMut2::from_shape((n, d), &mut grad_x).unwrap();
+                general_mat_mul(1.0, &gp_mat, &w1_mat, 1.0, &mut gx_mat);
+            }
+
+            return grad_x;
+        }
+
         let mut g_h_act = vec![0.0; h_dim];
+        let mut g_u = vec![0.0; d];
 
         for i in 0..n {
             // Undo permutation on gradient
-            let mut g_u = vec![0.0; d];
             for j in 0..d {
                 g_u[self.perm[j]] = grad_u_perm[i * d + j];
             }
@@ -587,17 +961,14 @@ impl MadeLayer {
             }
 
             for j in 0..d {
-                let mu_j = cache.mu[i * d + j];
-                let s_j = cache.s_raw[i * d + j];
-                let al_j = cache.alpha[i * d + j];
-                let exp_neg_al = (-al_j).exp();
-                let u_j = (x_row[j] - mu_j) * exp_neg_al;
+                let th = cache.half_alpha[i * d + j];
+                let exp_neg_al = cache.exp_neg_alpha[i * d + j];
+                let u_j = cache.u_raw[i * d + j];
 
                 // u_j = (x_j - mu_j) * exp(-al_j), logdet -= al_j
                 grad_x[i * d + j] += g_u[j] * exp_neg_al;
                 let g_mu = -g_u[j] * exp_neg_al;
                 let g_al = -g_u[j] * u_j - gld;
-                let th = (0.5 * s_j).tanh();
                 let g_s = g_al * (1.0 - th * th);
 
                 grad.b2_mu[j] += g_mu;
@@ -876,7 +1247,7 @@ impl NormalizingFlow {
     ) -> (f64, Vec<MonotonicWarpGrad>, Vec<MadeGrad>) {
         let d = self.dim;
         let n_layers = self.warps.len();
-        let mut warp_inputs: Vec<Vec<f64>> = Vec::with_capacity(n_layers);
+        let mut warp_caches: Vec<WarpCache> = Vec::with_capacity(n_layers);
         let mut made_caches: Vec<MadeCache> = Vec::with_capacity(n_layers);
         let mut total_logdet = vec![0.0; n];
 
@@ -885,8 +1256,8 @@ impl NormalizingFlow {
         // stopping criterion does not depend on physical units.
         let mut cur = x_norm.to_vec();
         for l in 0..n_layers {
-            warp_inputs.push(cur.clone());
-            let (after_warp, ld_w) = self.warps[l].forward(&cur, n);
+            let (after_warp, ld_w, w_cache) = self.warps[l].forward_with_cache(cur, n);
+            warp_caches.push(w_cache);
             for i in 0..n {
                 total_logdet[i] += ld_w[i];
             }
@@ -937,7 +1308,7 @@ impl NormalizingFlow {
                 &mut made_grads[l],
             );
             grad_cur = self.warps[l].backward(
-                &warp_inputs[l],
+                &warp_caches[l],
                 n,
                 &g_after_warp,
                 &grad_ld,
@@ -1019,6 +1390,12 @@ impl NormalizingFlow {
         let mut running_mean = 0.0_f64;
         let mut running_var = 0.0_f64;
 
+        let mut bx = Vec::with_capacity(bs * self.dim);
+        let mut bc = Vec::with_capacity(bs * self.dim_context);
+        let mut next_m = Vec::with_capacity(n_params);
+        let mut next_v = Vec::with_capacity(n_params);
+        let mut next_p = Vec::with_capacity(n_params);
+
         for epoch in 0..cfg.num_epochs {
             order.shuffle(&mut rng);
             let mut epoch_nll_sum = 0.0;
@@ -1028,20 +1405,20 @@ impl NormalizingFlow {
                 let end = (start + bs).min(n);
                 let cur_bs = end - start;
 
-                let mut bx = Vec::with_capacity(cur_bs * self.dim);
+                bx.clear();
                 for &idx in &order[start..end] {
                     bx.extend_from_slice(&x_all[idx * self.dim..(idx + 1) * self.dim]);
                 }
-                let bc: Option<Vec<f64>> = c_all.as_ref().map(|ca| {
-                    let mut v = Vec::with_capacity(cur_bs * self.dim_context);
+                let bc_slice: Option<&[f64]> = c_all.as_ref().map(|ca| {
+                    bc.clear();
                     for &idx in &order[start..end] {
-                        v.extend_from_slice(&ca[idx * self.dim_context..(idx + 1) * self.dim_context]);
+                        bc.extend_from_slice(&ca[idx * self.dim_context..(idx + 1) * self.dim_context]);
                     }
-                    v
+                    bc.as_slice()
                 });
 
                 let (batch_nll, w_grads, m_grads) =
-                    self.forward_nll_and_grad(&bx, bc.as_deref(), cur_bs);
+                    self.forward_nll_and_grad(&bx, bc_slice, cur_bs);
                 epoch_nll_sum += batch_nll * (cur_bs as f64);
 
                 let mut grads = Self::flatten_grads(&w_grads, &m_grads);
@@ -1073,9 +1450,9 @@ impl NormalizingFlow {
                 let bc1 = 1.0 - beta1.powi(step as i32);
                 let bc2 = 1.0 - beta2.powi(step as i32);
 
-                let mut next_m = Vec::with_capacity(grads.len());
-                let mut next_v = Vec::with_capacity(grads.len());
-                let mut next_p = Vec::with_capacity(grads.len());
+                next_m.clear();
+                next_v.clear();
+                next_p.clear();
                 let mut step_ok = true;
                 {
                     let params = self.flatten_params_mut();

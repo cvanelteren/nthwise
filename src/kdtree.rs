@@ -210,9 +210,145 @@ pub(crate) trait Norm: Copy + Sync {
         None
     }
 
+    /// Vectorized Structure-of-Arrays leaf counter (`len` points, `dim`
+    /// contiguous axis slices of length `len`).
+    #[inline]
+    fn count_leaf_soa<const STRICT: bool>(
+        self,
+        _soa: &[f64],
+        _aos: &[f64],
+        _len: usize,
+        _q: &[f64],
+        _r: f64,
+        _all_finite: bool,
+    ) -> Option<usize> {
+        None
+    }
+
+    /// Vectorized Structure-of-Arrays leaf scan for k-NN search.
+    /// Returns `true` if handled, `false` to fall back to the scalar AoS loop.
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn knn_leaf_soa(
+        self,
+        _soa: &[f64],
+        _aos: &[f64],
+        _orig_indices: &[usize],
+        _len: usize,
+        _q: &[f64],
+        _k: usize,
+        _all_finite: bool,
+        _best: &mut Vec<(f64, usize)>,
+    ) -> bool {
+        false
+    }
+
     #[inline]
     fn distance(self, a: &[f64], b: &[f64]) -> f64 {
         self.norm(a.len(), |i| self.gap(a[i], b[i]).abs())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Euclidean;
+
+impl Norm for Euclidean {
+    #[inline(always)]
+    fn bound(self, d: f64, _dim: usize, upper: bool) -> f64 {
+        widen_lp_bound(d, upper)
+    }
+
+    #[inline(always)]
+    fn count_leaf_soa<const STRICT: bool>(
+        self,
+        soa: &[f64],
+        aos: &[f64],
+        len: usize,
+        q: &[f64],
+        r: f64,
+        all_finite: bool,
+    ) -> Option<usize> {
+        if !all_finite {
+            return None;
+        }
+        match q.len() {
+            2 => count_euclidean_soa_fixed::<2, STRICT>(soa, aos, len, q, r),
+            3 => count_euclidean_soa_fixed::<3, STRICT>(soa, aos, len, q, r),
+            4 => count_euclidean_soa_fixed::<4, STRICT>(soa, aos, len, q, r),
+            d if d >= 2 => count_euclidean_soa_general::<STRICT>(soa, aos, len, q, r),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn knn_leaf_soa(
+        self,
+        soa: &[f64],
+        aos: &[f64],
+        orig_indices: &[usize],
+        len: usize,
+        q: &[f64],
+        k: usize,
+        all_finite: bool,
+        best: &mut Vec<(f64, usize)>,
+    ) -> bool {
+        if !all_finite || best.len() < k {
+            return false;
+        }
+        match q.len() {
+            2 => knn_euclidean_soa_fixed::<2>(soa, aos, orig_indices, len, q, k, best),
+            3 => knn_euclidean_soa_fixed::<3>(soa, aos, orig_indices, len, q, k, best),
+            4 => knn_euclidean_soa_fixed::<4>(soa, aos, orig_indices, len, q, k, best),
+            d if d >= 2 => knn_euclidean_soa_general(soa, aos, orig_indices, len, q, k, best),
+            _ => false,
+        }
+    }
+
+    #[inline(always)]
+    fn norm(self, dim: usize, diff: impl Fn(usize) -> f64) -> f64 {
+        match dim {
+            0 => 0.0,
+            1 => diff(0),
+            2 => {
+                let x = diff(0);
+                let y = diff(1);
+                let sq = x * x + y * y;
+                if (sq >= 2.0e-285 && sq.is_finite()) || (x == 0.0 && y == 0.0) {
+                    sq.sqrt()
+                } else {
+                    scaled_norm((0..2).map(&diff), 2.0)
+                }
+            }
+            3 => {
+                let a = diff(0);
+                let b = diff(1);
+                let c = diff(2);
+                if a == 0.0 && b == 0.0 && c == 0.0 {
+                    return 0.0;
+                }
+                let a2 = a * a;
+                let b2 = b * b;
+                let c2 = c * c;
+                let fast = a2 + b2 + c2;
+                if fast >= 3.0e-285 && fast.is_finite() {
+                    // Preserve exact order-independent sum_powers semantics.
+                    let s = if a2 == 0.0 || b2 == 0.0 || c2 == 0.0 {
+                        fast
+                    } else {
+                        let (lo, hi) = (a2.min(b2), a2.max(b2));
+                        crate::core_math::compensated_sum([
+                            lo.min(c2),
+                            hi.min(c2).max(lo),
+                            hi.max(c2),
+                        ])
+                    };
+                    s.sqrt()
+                } else {
+                    scaled_norm((0..3).map(&diff), 2.0)
+                }
+            }
+            _ => lp_norm((0..dim).map(&diff), 2.0),
+        }
     }
 }
 
@@ -229,15 +365,49 @@ impl Norm for Lp {
         }
     }
 
-    #[inline]
-    fn count_leaf<const STRICT: bool>(self, points: &[f64], q: &[f64], r: f64) -> Option<usize> {
-        if self.0 != 2.0 {
+    #[inline(always)]
+    fn count_leaf_soa<const STRICT: bool>(
+        self,
+        soa: &[f64],
+        aos: &[f64],
+        len: usize,
+        q: &[f64],
+        r: f64,
+        all_finite: bool,
+    ) -> Option<usize> {
+        if self.0 != 2.0 || !all_finite {
             return None;
         }
         match q.len() {
-            2 => count_euclidean::<2, STRICT>(points, q, r),
-            3 => count_euclidean::<3, STRICT>(points, q, r),
+            2 => count_euclidean_soa_fixed::<2, STRICT>(soa, aos, len, q, r),
+            3 => count_euclidean_soa_fixed::<3, STRICT>(soa, aos, len, q, r),
+            4 => count_euclidean_soa_fixed::<4, STRICT>(soa, aos, len, q, r),
+            d if d >= 2 => count_euclidean_soa_general::<STRICT>(soa, aos, len, q, r),
             _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn knn_leaf_soa(
+        self,
+        soa: &[f64],
+        aos: &[f64],
+        orig_indices: &[usize],
+        len: usize,
+        q: &[f64],
+        k: usize,
+        all_finite: bool,
+        best: &mut Vec<(f64, usize)>,
+    ) -> bool {
+        if self.0 != 2.0 || !all_finite || best.len() < k {
+            return false;
+        }
+        match q.len() {
+            2 => knn_euclidean_soa_fixed::<2>(soa, aos, orig_indices, len, q, k, best),
+            3 => knn_euclidean_soa_fixed::<3>(soa, aos, orig_indices, len, q, k, best),
+            4 => knn_euclidean_soa_fixed::<4>(soa, aos, orig_indices, len, q, k, best),
+            d if d >= 2 => knn_euclidean_soa_general(soa, aos, orig_indices, len, q, k, best),
+            _ => false,
         }
     }
 
@@ -266,6 +436,24 @@ impl Norm for Product {
         }
     }
 
+    #[inline(always)]
+    fn knn_leaf_soa(
+        self,
+        soa: &[f64],
+        aos: &[f64],
+        orig_indices: &[usize],
+        len: usize,
+        q: &[f64],
+        k: usize,
+        all_finite: bool,
+        best: &mut Vec<(f64, usize)>,
+    ) -> bool {
+        if self.p != 2.0 || !all_finite || best.len() < k {
+            return false;
+        }
+        knn_product_l2_soa(self, soa, aos, orig_indices, len, q, k, best)
+    }
+
     #[inline]
     fn norm(self, dim: usize, diff: impl Fn(usize) -> f64) -> f64 {
         let dist = |i, j| lp_norm((i..j).map(&diff), self.p);
@@ -282,13 +470,51 @@ impl Norm for Product {
 struct Chebyshev;
 
 impl Norm for Chebyshev {
-    #[inline]
-    fn count_leaf<const STRICT: bool>(self, points: &[f64], q: &[f64], r: f64) -> Option<usize> {
-        match q.len() {
-            2 => Some(count_max_norm::<2, STRICT>(points, q, r)),
-            3 => Some(count_max_norm::<3, STRICT>(points, q, r)),
-            _ => None,
+    #[inline(always)]
+    fn count_leaf_soa<const STRICT: bool>(
+        self,
+        soa: &[f64],
+        _aos: &[f64],
+        len: usize,
+        q: &[f64],
+        r: f64,
+        all_finite: bool,
+    ) -> Option<usize> {
+        if !all_finite {
+            return None;
         }
+        match q.len() {
+            1 => Some(count_max_norm_soa_fixed::<1, STRICT>(soa, len, q, r)),
+            2 => Some(count_max_norm_soa_fixed::<2, STRICT>(soa, len, q, r)),
+            3 => Some(count_max_norm_soa_fixed::<3, STRICT>(soa, len, q, r)),
+            4 => Some(count_max_norm_soa_fixed::<4, STRICT>(soa, len, q, r)),
+            _ => Some(count_max_norm_soa_general::<STRICT>(soa, len, q, r)),
+        }
+    }
+
+    #[inline(always)]
+    fn knn_leaf_soa(
+        self,
+        soa: &[f64],
+        _aos: &[f64],
+        orig_indices: &[usize],
+        len: usize,
+        q: &[f64],
+        k: usize,
+        all_finite: bool,
+        best: &mut Vec<(f64, usize)>,
+    ) -> bool {
+        if !all_finite {
+            return false;
+        }
+        match q.len() {
+            1 => knn_chebyshev_soa_fixed::<1>(soa, orig_indices, len, q, k, best),
+            2 => knn_chebyshev_soa_fixed::<2>(soa, orig_indices, len, q, k, best),
+            3 => knn_chebyshev_soa_fixed::<3>(soa, orig_indices, len, q, k, best),
+            4 => knn_chebyshev_soa_fixed::<4>(soa, orig_indices, len, q, k, best),
+            _ => knn_chebyshev_soa_general(soa, orig_indices, len, q, k, best),
+        }
+        true
     }
 
     #[inline]
@@ -307,67 +533,628 @@ impl Norm for Chebyshev {
     }
 }
 
-/// On a max-norm ball every coordinate has to pass the same test. Use
-/// a fixed stride and combine comparisons without branching so LLVM can
-/// check several points at once. The last partial vector stays scalar.
 #[inline]
-fn count_max_norm<const D: usize, const STRICT: bool>(
-    points: &[f64],
+fn insert_knn_candidate(best: &mut Vec<(f64, usize)>, k: usize, rd: f64, orig: usize) {
+    if best.len() == k {
+        let worst = best[k - 1];
+        if rd > worst.0 || (rd == worst.0 && orig >= worst.1) {
+            return;
+        }
+        best.pop();
+    }
+    let insert_at = best.partition_point(|&(d, idx)| {
+        d.total_cmp(&rd).then_with(|| idx.cmp(&orig)).is_lt()
+    });
+    best.insert(insert_at, (rd, orig));
+}
+
+#[inline]
+fn has_avx2_fma() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+/// Vectorized SoA max-norm (Chebyshev) ball count for fixed small dimensions.
+/// Axis-major layout allows contiguous 4-wide (`f64x4` AVX2 / `2 x f64x2` SSE2)
+/// loads and branchless mask accumulation with zero register spills.
+#[inline(always)]
+fn count_max_norm_soa_fixed<const D: usize, const STRICT: bool>(
+    soa: &[f64],
+    len: usize,
     q: &[f64],
     radius: f64,
 ) -> usize {
+    const W: usize = 4;
     let q: &[f64; D] = q.try_into().unwrap();
-    let mut total = 0;
-    for pt in points.chunks_exact(D) {
+    let mut total = 0usize;
+    let mut i = 0;
+    while i + W <= len {
+        let mut inside = [true; W];
+        for d in 0..D {
+            let qd = q[d];
+            let ax = &soa[d * len + i..d * len + i + W];
+            for lane in 0..W {
+                let diff = (qd - ax[lane]).abs();
+                inside[lane] &= if STRICT { diff < radius } else { diff <= radius };
+            }
+        }
+        total += usize::from(inside[0])
+            + usize::from(inside[1])
+            + usize::from(inside[2])
+            + usize::from(inside[3]);
+        i += W;
+    }
+    while i < len {
         let mut inside = true;
-        for axis in 0..D {
-            let d = (q[axis] - pt[axis]).abs();
-            inside &= if STRICT { d < radius } else { d <= radius };
+        for d in 0..D {
+            let diff = (q[d] - soa[d * len + i]).abs();
+            inside &= if STRICT { diff < radius } else { diff <= radius };
         }
         total += usize::from(inside);
+        i += 1;
     }
     total
 }
 
-/// Use the same norm as lp_norm at the boundary. In two or three
-/// dimensions an underflowing sum implies every coordinate is
-/// smaller than sqrt(MIN_POSITIVE) in magnitude. An overflowing sum
-/// requires at least one coordinate larger than sqrt(MAX) / 2. Between
-/// the bounds below both outcomes lie safely away from the boundary.
-/// Outside this range use the general norm with its scaled fallback.
-#[inline]
-fn count_euclidean<const D: usize, const STRICT: bool>(
-    points: &[f64],
+/// Vectorized SoA max-norm (Chebyshev) ball count for arbitrary dimension.
+#[inline(always)]
+fn count_max_norm_soa_general<const STRICT: bool>(
+    soa: &[f64],
+    len: usize,
+    q: &[f64],
+    radius: f64,
+) -> usize {
+    const W: usize = 4;
+    let dim = q.len();
+    let mut total = 0usize;
+    let mut i = 0;
+    while i + W <= len {
+        let mut inside = [true; W];
+        for (d, &qd) in q.iter().enumerate() {
+            let ax = &soa[d * len + i..d * len + i + W];
+            for lane in 0..W {
+                let diff = (qd - ax[lane]).abs();
+                inside[lane] &= if STRICT { diff < radius } else { diff <= radius };
+            }
+        }
+        total += usize::from(inside[0])
+            + usize::from(inside[1])
+            + usize::from(inside[2])
+            + usize::from(inside[3]);
+        i += W;
+    }
+    while i < len {
+        let mut inside = true;
+        for d in 0..dim {
+            let diff = (q[d] - soa[d * len + i]).abs();
+            inside &= if STRICT { diff < radius } else { diff <= radius };
+        }
+        total += usize::from(inside);
+        i += 1;
+    }
+    total
+}
+
+/// Vectorized SoA Euclidean (`L_2`) ball count for fixed small dimensions.
+/// Uses a tight squared-distance safety band around `radius^2` so almost all
+/// points resolve in pure SIMD without `sqrt` or sorting; points inside the
+/// boundary band fall back to exact order-independent `Lp(2.0).distance`.
+#[inline(always)]
+fn count_euclidean_soa_fixed<const D: usize, const STRICT: bool>(
+    soa: &[f64],
+    aos: &[f64],
+    len: usize,
     q: &[f64],
     radius: f64,
 ) -> Option<usize> {
-    debug_assert!(matches!(D, 2 | 3));
-    let q: &[f64; D] = q.try_into().unwrap();
-    let mut total = 0;
-    if !(radius > 1.0e-140 && radius < 0.5 * f64::MAX.sqrt()) {
+    let max_safe_r = 0.5 * (f64::MAX / (D as f64)).sqrt();
+    if !(radius > 1.0e-140 && radius < max_safe_r) {
         return None;
     }
+    const W: usize = 4;
+    let q_arr: &[f64; D] = q.try_into().unwrap();
     let limit = radius * radius;
-    for pt in points.chunks_exact(D) {
-        let squares = (0..D).map(|axis| {
-            let d = q[axis] - pt[axis];
-            d * d
-        });
-        if D == 3 {
-            // Both sums start from identical nonnegative rounded
-            // squares. Two additions, the rounded root and squaring
-            // the radius cost only a few ulps. Away from this band
-            // all orders agree, so skip sorting and compensation.
-            let fast = squares.clone().sum::<f64>();
-            if (fast - limit).abs() > 8.0 * f64::EPSILON * limit {
-                total += usize::from(fast < limit);
+    let band = ((8.0 + 4.0 * D as f64) * f64::EPSILON) * limit;
+
+    let mut total = 0usize;
+    let mut i = 0;
+    while i + W <= len {
+        let mut sq = [0.0f64; W];
+        for d in 0..D {
+            let qd = q_arr[d];
+            let ax = &soa[d * len + i..d * len + i + W];
+            for lane in 0..W {
+                let diff = qd - ax[lane];
+                sq[lane] += diff * diff;
+            }
+        }
+        let mut any_boundary = false;
+        let mut block_cnt = 0usize;
+        for lane in 0..W {
+            let s = sq[lane];
+            any_boundary |= (s - limit).abs() <= band;
+            block_cnt += usize::from(s < limit);
+        }
+        if !any_boundary {
+            total += block_cnt;
+        } else {
+            for lane in 0..W {
+                let s = sq[lane];
+                if (s - limit).abs() > band {
+                    total += usize::from(s < limit);
+                } else {
+                    let pt = &aos[(i + lane) * D..(i + lane + 1) * D];
+                    let d = Lp(2.0).distance(q, pt);
+                    total += usize::from(if STRICT { d < radius } else { d <= radius });
+                }
+            }
+        }
+        i += W;
+    }
+    while i < len {
+        let mut sq = 0.0f64;
+        for d in 0..D {
+            let diff = q_arr[d] - soa[d * len + i];
+            sq += diff * diff;
+        }
+        if (sq - limit).abs() > band {
+            total += usize::from(sq < limit);
+        } else {
+            let pt = &aos[i * D..(i + 1) * D];
+            let d = Lp(2.0).distance(q, pt);
+            total += usize::from(if STRICT { d < radius } else { d <= radius });
+        }
+        i += 1;
+    }
+    Some(total)
+}
+
+/// Vectorized SoA Euclidean (`L_2`) ball count for arbitrary dimension `>= 2`.
+#[inline(always)]
+fn count_euclidean_soa_general<const STRICT: bool>(
+    soa: &[f64],
+    aos: &[f64],
+    len: usize,
+    q: &[f64],
+    radius: f64,
+) -> Option<usize> {
+    let dim = q.len();
+    let max_safe_r = 0.5 * (f64::MAX / (dim as f64)).sqrt();
+    if !(radius > 1.0e-140 && radius < max_safe_r) {
+        return None;
+    }
+    const W: usize = 4;
+    let limit = radius * radius;
+    let band = ((8.0 + 4.0 * dim as f64) * f64::EPSILON) * limit;
+
+    let mut total = 0usize;
+    let mut i = 0;
+    while i + W <= len {
+        let mut sq = [0.0f64; W];
+        for (d, &qd) in q.iter().enumerate() {
+            let ax = &soa[d * len + i..d * len + i + W];
+            for lane in 0..W {
+                let diff = qd - ax[lane];
+                sq[lane] += diff * diff;
+            }
+        }
+        let mut any_boundary = false;
+        let mut block_cnt = 0usize;
+        for lane in 0..W {
+            let s = sq[lane];
+            any_boundary |= (s - limit).abs() <= band;
+            block_cnt += usize::from(s < limit);
+        }
+        if !any_boundary {
+            total += block_cnt;
+        } else {
+            for lane in 0..W {
+                let s = sq[lane];
+                if (s - limit).abs() > band {
+                    total += usize::from(s < limit);
+                } else {
+                    let pt = &aos[(i + lane) * dim..(i + lane + 1) * dim];
+                    let d = Lp(2.0).distance(q, pt);
+                    total += usize::from(if STRICT { d < radius } else { d <= radius });
+                }
+            }
+        }
+        i += W;
+    }
+    while i < len {
+        let mut sq = 0.0f64;
+        for d in 0..dim {
+            let diff = q[d] - soa[d * len + i];
+            sq += diff * diff;
+        }
+        if (sq - limit).abs() > band {
+            total += usize::from(sq < limit);
+        } else {
+            let pt = &aos[i * dim..(i + 1) * dim];
+            let d = Lp(2.0).distance(q, pt);
+            total += usize::from(if STRICT { d < radius } else { d <= radius });
+        }
+        i += 1;
+    }
+    Some(total)
+}
+
+/// Vectorized SoA k-NN leaf scan for Chebyshev (`L_inf`) with fixed small dimension.
+#[inline(always)]
+fn knn_chebyshev_soa_fixed<const D: usize>(
+    soa: &[f64],
+    orig_indices: &[usize],
+    len: usize,
+    q: &[f64],
+    k: usize,
+    best: &mut Vec<(f64, usize)>,
+) {
+    const W: usize = 4;
+    let q_arr: &[f64; D] = q.try_into().unwrap();
+    let mut i = 0;
+    while i + W <= len {
+        let mut dist = [0.0f64; W];
+        for d in 0..D {
+            let qd = q_arr[d];
+            let ax = &soa[d * len + i..d * len + i + W];
+            for lane in 0..W {
+                let diff = (qd - ax[lane]).abs();
+                dist[lane] = dist[lane].max(diff);
+            }
+        }
+        if best.len() == k {
+            let worst_d = best[k - 1].0;
+            let any_cand = (dist[0] <= worst_d)
+                | (dist[1] <= worst_d)
+                | (dist[2] <= worst_d)
+                | (dist[3] <= worst_d);
+            if !any_cand {
+                i += W;
                 continue;
             }
         }
-        let d = sum_powers(squares).sqrt();
-        total += usize::from(if STRICT { d < radius } else { d <= radius });
+        for lane in 0..W {
+            insert_knn_candidate(best, k, dist[lane], orig_indices[i + lane]);
+        }
+        i += W;
     }
-    Some(total)
+    while i < len {
+        let mut dist = 0.0f64;
+        for d in 0..D {
+            dist = dist.max((q_arr[d] - soa[d * len + i]).abs());
+        }
+        insert_knn_candidate(best, k, dist, orig_indices[i]);
+        i += 1;
+    }
+}
+
+/// Vectorized SoA k-NN leaf scan for Chebyshev (`L_inf`) with arbitrary dimension.
+#[inline(always)]
+fn knn_chebyshev_soa_general(
+    soa: &[f64],
+    orig_indices: &[usize],
+    len: usize,
+    q: &[f64],
+    k: usize,
+    best: &mut Vec<(f64, usize)>,
+) {
+    const W: usize = 4;
+    let dim = q.len();
+    let mut i = 0;
+    while i + W <= len {
+        let mut dist = [0.0f64; W];
+        for (d, &qd) in q.iter().enumerate() {
+            let ax = &soa[d * len + i..d * len + i + W];
+            for lane in 0..W {
+                let diff = (qd - ax[lane]).abs();
+                dist[lane] = dist[lane].max(diff);
+            }
+        }
+        if best.len() == k {
+            let worst_d = best[k - 1].0;
+            let any_cand = (dist[0] <= worst_d)
+                | (dist[1] <= worst_d)
+                | (dist[2] <= worst_d)
+                | (dist[3] <= worst_d);
+            if !any_cand {
+                i += W;
+                continue;
+            }
+        }
+        for lane in 0..W {
+            insert_knn_candidate(best, k, dist[lane], orig_indices[i + lane]);
+        }
+        i += W;
+    }
+    while i < len {
+        let mut dist = 0.0f64;
+        for d in 0..dim {
+            dist = dist.max((q[d] - soa[d * len + i]).abs());
+        }
+        insert_knn_candidate(best, k, dist, orig_indices[i]);
+        i += 1;
+    }
+}
+
+/// Vectorized SoA k-NN leaf scan for Euclidean (`L_2`) using a conservative
+/// squared-distance SIMD pruning filter; surviving candidates use exact `Lp(2.0).distance`.
+#[inline(always)]
+fn knn_euclidean_soa_fixed<const D: usize>(
+    soa: &[f64],
+    aos: &[f64],
+    orig_indices: &[usize],
+    len: usize,
+    q: &[f64],
+    k: usize,
+    best: &mut Vec<(f64, usize)>,
+) -> bool {
+    let max_safe_r = 0.5 * (f64::MAX / (D as f64)).sqrt();
+    let mut worst_d = best[k - 1].0;
+    if !(worst_d > 1.0e-140 && worst_d < max_safe_r) {
+        return false;
+    }
+    const W: usize = 4;
+    let q_arr: &[f64; D] = q.try_into().unwrap();
+    let slack = 1.0 + (8.0 + 4.0 * D as f64) * f64::EPSILON;
+    let mut hi = (worst_d * worst_d) * slack;
+
+    let mut i = 0;
+    while i + W <= len {
+        let mut sq = [0.0f64; W];
+        for d in 0..D {
+            let qd = q_arr[d];
+            let ax = &soa[d * len + i..d * len + i + W];
+            for lane in 0..W {
+                let diff = qd - ax[lane];
+                sq[lane] += diff * diff;
+            }
+        }
+        let any_cand = (sq[0] <= hi) | (sq[1] <= hi) | (sq[2] <= hi) | (sq[3] <= hi);
+        if any_cand {
+            for lane in 0..W {
+                if sq[lane] <= hi {
+                    let pt = &aos[(i + lane) * D..(i + lane + 1) * D];
+                    let rd = Lp(2.0).distance(q, pt);
+                    insert_knn_candidate(best, k, rd, orig_indices[i + lane]);
+                    let new_worst = best[k - 1].0;
+                    if new_worst != worst_d {
+                        worst_d = new_worst;
+                        hi = if worst_d > 1.0e-140 {
+                            (worst_d * worst_d) * slack
+                        } else {
+                            1.0e-278
+                        };
+                    }
+                }
+            }
+        }
+        i += W;
+    }
+    while i < len {
+        let mut sq = 0.0f64;
+        for d in 0..D {
+            let diff = q_arr[d] - soa[d * len + i];
+            sq += diff * diff;
+        }
+        if sq <= hi {
+            let pt = &aos[i * D..(i + 1) * D];
+            let rd = Lp(2.0).distance(q, pt);
+            insert_knn_candidate(best, k, rd, orig_indices[i]);
+            let new_worst = best[k - 1].0;
+            if new_worst != worst_d {
+                worst_d = new_worst;
+                hi = if worst_d > 1.0e-140 {
+                    (worst_d * worst_d) * slack
+                } else {
+                    1.0e-278
+                };
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+#[inline(always)]
+fn knn_euclidean_soa_general(
+    soa: &[f64],
+    aos: &[f64],
+    orig_indices: &[usize],
+    len: usize,
+    q: &[f64],
+    k: usize,
+    best: &mut Vec<(f64, usize)>,
+) -> bool {
+    let dim = q.len();
+    let max_safe_r = 0.5 * (f64::MAX / (dim as f64)).sqrt();
+    let mut worst_d = best[k - 1].0;
+    if !(worst_d > 1.0e-140 && worst_d < max_safe_r) {
+        return false;
+    }
+    const W: usize = 4;
+    let slack = 1.0 + (8.0 + 4.0 * dim as f64) * f64::EPSILON;
+    let mut hi = (worst_d * worst_d) * slack;
+
+    let mut i = 0;
+    while i + W <= len {
+        let mut sq = [0.0f64; W];
+        for (d, &qd) in q.iter().enumerate() {
+            let ax = &soa[d * len + i..d * len + i + W];
+            for lane in 0..W {
+                let diff = qd - ax[lane];
+                sq[lane] += diff * diff;
+            }
+        }
+        let any_cand = (sq[0] <= hi) | (sq[1] <= hi) | (sq[2] <= hi) | (sq[3] <= hi);
+        if any_cand {
+            for lane in 0..W {
+                if sq[lane] <= hi {
+                    let pt = &aos[(i + lane) * dim..(i + lane + 1) * dim];
+                    let rd = Lp(2.0).distance(q, pt);
+                    insert_knn_candidate(best, k, rd, orig_indices[i + lane]);
+                    let new_worst = best[k - 1].0;
+                    if new_worst != worst_d {
+                        worst_d = new_worst;
+                        hi = if worst_d > 1.0e-140 {
+                            (worst_d * worst_d) * slack
+                        } else {
+                            1.0e-278
+                        };
+                    }
+                }
+            }
+        }
+        i += W;
+    }
+    while i < len {
+        let mut sq = 0.0f64;
+        for d in 0..dim {
+            let diff = q[d] - soa[d * len + i];
+            sq += diff * diff;
+        }
+        if sq <= hi {
+            let pt = &aos[i * dim..(i + 1) * dim];
+            let rd = Lp(2.0).distance(q, pt);
+            insert_knn_candidate(best, k, rd, orig_indices[i]);
+            let new_worst = best[k - 1].0;
+            if new_worst != worst_d {
+                worst_d = new_worst;
+                hi = if worst_d > 1.0e-140 {
+                    (worst_d * worst_d) * slack
+                } else {
+                    1.0e-278
+                };
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn knn_product_l2_soa(
+    metric: Product,
+    soa: &[f64],
+    aos: &[f64],
+    orig_indices: &[usize],
+    len: usize,
+    q: &[f64],
+    k: usize,
+    best: &mut Vec<(f64, usize)>,
+) -> bool {
+    let dim = q.len();
+    let max_safe_r = 0.5 * (f64::MAX / (dim as f64)).sqrt();
+    let mut worst_d = best[k - 1].0;
+    if !(worst_d > 1.0e-140 && worst_d < max_safe_r) {
+        return false;
+    }
+    const W: usize = 4;
+    let slack = 1.0 + (8.0 + 4.0 * dim as f64) * f64::EPSILON;
+    let mut hi = (worst_d * worst_d) * slack;
+
+    let mut i = 0;
+    while i + W <= len {
+        let mut sq1 = [0.0f64; W];
+        for (d, &qd) in q[..metric.first].iter().enumerate() {
+            let ax = &soa[d * len + i..d * len + i + W];
+            for lane in 0..W {
+                let diff = qd - ax[lane];
+                sq1[lane] += diff * diff;
+            }
+        }
+        let mut sq2 = [0.0f64; W];
+        for d in metric.first..metric.second {
+            let qd = q[d];
+            let ax = &soa[d * len + i..d * len + i + W];
+            for lane in 0..W {
+                let diff = qd - ax[lane];
+                sq2[lane] += diff * diff;
+            }
+        }
+        let mut sq_max = [0.0f64; W];
+        for lane in 0..W {
+            sq_max[lane] = sq1[lane].max(sq2[lane]);
+        }
+        if metric.second < dim {
+            let mut sq3 = [0.0f64; W];
+            for d in metric.second..dim {
+                let qd = q[d];
+                let ax = &soa[d * len + i..d * len + i + W];
+                for lane in 0..W {
+                    let diff = qd - ax[lane];
+                    sq3[lane] += diff * diff;
+                }
+            }
+            for lane in 0..W {
+                sq_max[lane] = sq_max[lane].max(sq3[lane]);
+            }
+        }
+        let any_cand =
+            (sq_max[0] <= hi) | (sq_max[1] <= hi) | (sq_max[2] <= hi) | (sq_max[3] <= hi);
+        if any_cand {
+            for lane in 0..W {
+                if sq_max[lane] <= hi {
+                    let pt = &aos[(i + lane) * dim..(i + lane + 1) * dim];
+                    let rd = metric.distance(q, pt);
+                    insert_knn_candidate(best, k, rd, orig_indices[i + lane]);
+                    let new_worst = best[k - 1].0;
+                    if new_worst != worst_d {
+                        worst_d = new_worst;
+                        hi = if worst_d > 1.0e-140 {
+                            (worst_d * worst_d) * slack
+                        } else {
+                            1.0e-278
+                        };
+                    }
+                }
+            }
+        }
+        i += W;
+    }
+    while i < len {
+        let mut s1 = 0.0f64;
+        for d in 0..metric.first {
+            let diff = q[d] - soa[d * len + i];
+            s1 += diff * diff;
+        }
+        let mut s2 = 0.0f64;
+        for d in metric.first..metric.second {
+            let diff = q[d] - soa[d * len + i];
+            s2 += diff * diff;
+        }
+        let mut s_max = s1.max(s2);
+        if metric.second < dim {
+            let mut s3 = 0.0f64;
+            for d in metric.second..dim {
+                let diff = q[d] - soa[d * len + i];
+                s3 += diff * diff;
+            }
+            s_max = s_max.max(s3);
+        }
+        if s_max <= hi {
+            let pt = &aos[i * dim..(i + 1) * dim];
+            let rd = metric.distance(q, pt);
+            insert_knn_candidate(best, k, rd, orig_indices[i]);
+            let new_worst = best[k - 1].0;
+            if new_worst != worst_d {
+                worst_d = new_worst;
+                hi = if worst_d > 1.0e-140 {
+                    (worst_d * worst_d) * slack
+                } else {
+                    1.0e-278
+                };
+            }
+        }
+        i += 1;
+    }
+    true
 }
 
 enum Node {
@@ -382,8 +1169,9 @@ enum Node {
         left: usize,
         right: usize,
         count: usize,
-        bbox_min: Box<[f64]>,
-        bbox_max: Box<[f64]>,
+        /// Offset into `KdTree::bboxes`: `[bbox_offset .. bbox_offset + dim]` is
+        /// `bbox_min` and `[bbox_offset + dim .. bbox_offset + 2 * dim]` is `bbox_max`.
+        bbox_offset: usize,
     },
 }
 
@@ -391,8 +1179,17 @@ enum Node {
 pub struct KdTree {
     dim: usize,
     n_points: usize,
-    /// Reordered point coordinates in tree order: length = n_points * dim.
+    /// Reordered point coordinates in tree order (AoS): length = n_points * dim.
     coords: Vec<f64>,
+    /// Per-leaf Structure-of-Arrays coordinates: for each leaf `[start..end)`
+    /// of length `len = end - start`, axis `d` sits at
+    /// `leaf_soa[start * dim + d * len .. start * dim + (d + 1) * len]`.
+    leaf_soa: Vec<f64>,
+    /// Flat contiguous bounding boxes for all internal nodes (`[min..., max...]`),
+    /// eliminating per-node heap allocations and keeping min/max in one cache line.
+    bboxes: Vec<f64>,
+    /// True iff all indexed coordinates are finite (enables branchless SIMD scans).
+    all_finite: bool,
     /// Original index of each point in tree order.
     orig_indices: Vec<usize>,
     nodes: Vec<Node>,
@@ -423,7 +1220,7 @@ impl KdTree {
     }
 
     pub(crate) fn for_counts(pts: Vec<f64>, n_points: usize, dim: usize, p: f64) -> Self {
-        let leaf_size = if (p.is_infinite() || p == 2.0) && matches!(dim, 2 | 3) {
+        let leaf_size = if (p.is_infinite() || p == 2.0) && dim >= 2 {
             COUNT_LEAF_SIZE
         } else {
             LEAF_SIZE
@@ -433,28 +1230,63 @@ impl KdTree {
 
     fn build(pts: Vec<f64>, n_points: usize, dim: usize, leaf_size: usize) -> Self {
         let mut idx: Vec<usize> = (0..n_points).collect();
-        let mut nodes = Vec::with_capacity((n_points / leaf_size) * 2 + 1);
+        let est_leaves = (n_points / leaf_size).max(1);
+        let mut nodes = Vec::with_capacity(est_leaves * 2 + 1);
+        let mut bboxes = Vec::with_capacity(est_leaves * 2 * dim);
 
-        let root = Self::build_recursive(&pts, dim, &mut idx, 0, n_points, leaf_size, &mut nodes);
+        let root = Self::build_recursive(
+            &pts,
+            dim,
+            &mut idx,
+            0,
+            n_points,
+            leaf_size,
+            &mut nodes,
+            &mut bboxes,
+        );
 
-        // Reorder coordinates into tree order for cache-friendly leaf scans
+        // Reorder coordinates into tree order and build per-leaf SoA blocks
+        // so all axes of a leaf stay hot in L1 cache for SIMD scans.
         let mut coords = vec![0.0; n_points * dim];
+        let mut all_finite = true;
         for (new_pos, &orig) in idx.iter().enumerate() {
             let src = orig * dim;
             let dst = new_pos * dim;
-            coords[dst..dst + dim].copy_from_slice(&pts[src..src + dim]);
+            let row = &pts[src..src + dim];
+            if all_finite && row.iter().any(|v| !v.is_finite()) {
+                all_finite = false;
+            }
+            coords[dst..dst + dim].copy_from_slice(row);
+        }
+
+        let mut leaf_soa = vec![0.0; n_points * dim];
+        for node in &nodes {
+            if let Node::Leaf { start, end, .. } = *node {
+                let len = end - start;
+                let base = start * dim;
+                for d in 0..dim {
+                    let dst = &mut leaf_soa[base + d * len..base + (d + 1) * len];
+                    for i in 0..len {
+                        dst[i] = coords[(start + i) * dim + d];
+                    }
+                }
+            }
         }
 
         Self {
             dim,
             n_points,
             coords,
+            leaf_soa,
+            bboxes,
+            all_finite,
             orig_indices: idx,
             nodes,
             root,
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_recursive(
         pts: &[f64],
         dim: usize,
@@ -463,6 +1295,7 @@ impl KdTree {
         end: usize,
         leaf_size: usize,
         nodes: &mut Vec<Node>,
+        bboxes: &mut Vec<f64>,
     ) -> usize {
         let count = end - start;
         if count <= leaf_size {
@@ -477,8 +1310,8 @@ impl KdTree {
 
         // Only internal nodes need bounds. Scan one axis at a time so
         // both extrema can stay in registers throughout the inner loop.
-        let mut bbox_min = Vec::with_capacity(dim);
-        let mut bbox_max = Vec::with_capacity(dim);
+        let bbox_offset = bboxes.len();
+        bboxes.resize(bbox_offset + 2 * dim, 0.0);
         let mut split_dim = 0;
         let mut max_spread = -1.0_f64;
         for d in 0..dim {
@@ -493,8 +1326,8 @@ impl KdTree {
                     max = v;
                 }
             }
-            bbox_min.push(min);
-            bbox_max.push(max);
+            bboxes[bbox_offset + d] = min;
+            bboxes[bbox_offset + dim + d] = max;
             let spread = max - min;
             if spread > max_spread {
                 max_spread = spread;
@@ -502,6 +1335,7 @@ impl KdTree {
             }
         }
         if max_spread <= 0.0 {
+            bboxes.truncate(bbox_offset);
             // All points are identical. Only the first k indices in the
             // tie order can ever contribute to a k-neighbor search.
             idx[start..end].sort_unstable();
@@ -517,8 +1351,8 @@ impl KdTree {
         // With tight bounds and distinct endpoints both children will
         // be nonempty unless the midpoint rounds to the minimum. Slide
         // to the maximum then, keeping all copies of the minimum together.
-        let lo = bbox_min[split_dim];
-        let hi = bbox_max[split_dim];
+        let lo = bboxes[bbox_offset + split_dim];
+        let hi = bboxes[bbox_offset + dim + split_dim];
         let mid = lo.midpoint(hi);
         let split_val = if mid > lo { mid } else { hi };
         let mut left_i = start;
@@ -542,8 +1376,8 @@ impl KdTree {
             repeated: false,
         }); // placeholder
 
-        let left = Self::build_recursive(pts, dim, idx, start, left_i, leaf_size, nodes);
-        let right = Self::build_recursive(pts, dim, idx, left_i, end, leaf_size, nodes);
+        let left = Self::build_recursive(pts, dim, idx, start, left_i, leaf_size, nodes, bboxes);
+        let right = Self::build_recursive(pts, dim, idx, left_i, end, leaf_size, nodes, bboxes);
 
         nodes[node_id] = Node::Internal {
             split_dim,
@@ -551,8 +1385,7 @@ impl KdTree {
             left,
             right,
             count,
-            bbox_min: bbox_min.into_boxed_slice(),
-            bbox_max: bbox_max.into_boxed_slice(),
+            bbox_offset,
         };
         node_id
     }
@@ -602,10 +1435,14 @@ impl KdTree {
         // Keep a small sorted buffer of (distance, orig_idx), size <= k_eff.
         // For typical k (1..32), a tiny sorted Vec beats BinaryHeap due to zero indirection.
         let mut best: Vec<(f64, usize)> = Vec::with_capacity(k_eff);
+        let finite = self.all_finite && q.iter().all(|v| v.is_finite());
+        let use_avx2 = has_avx2_fma();
         if p.is_infinite() {
-            self.knn_search(self.root, q, k_eff, Chebyshev, &mut best);
+            self.knn_search_dispatch(self.root, q, k_eff, Chebyshev, finite, use_avx2, &mut best);
+        } else if p == 2.0 {
+            self.knn_search_dispatch(self.root, q, k_eff, Euclidean, finite, use_avx2, &mut best);
         } else {
-            self.knn_search(self.root, q, k_eff, Lp(p), &mut best);
+            self.knn_search_dispatch(self.root, q, k_eff, Lp(p), finite, use_avx2, &mut best);
         }
 
         let dists: Vec<f64> = best.iter().map(|&(rd, _)| rd).collect();
@@ -613,12 +1450,38 @@ impl KdTree {
         (dists, idxs)
     }
 
-    fn knn_search(
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn knn_search_dispatch(
         &self,
         node_idx: usize,
         q: &[f64],
         k: usize,
         metric: impl Norm,
+        all_finite: bool,
+        use_avx2: bool,
+        best: &mut Vec<(f64, usize)>,
+    ) {
+        #[cfg(target_arch = "x86_64")]
+        if use_avx2 {
+            // SAFETY: caller checked `has_avx2_fma()` once per batch/query so the
+            // entire tree traversal and all SoA leaf scans inline under AVX2+FMA.
+            unsafe { self.knn_search_avx2(node_idx, q, k, metric, all_finite, best) };
+            return;
+        }
+        let _ = use_avx2;
+        self.knn_search(node_idx, q, k, metric, all_finite, best);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    unsafe fn knn_search_avx2(
+        &self,
+        node_idx: usize,
+        q: &[f64],
+        k: usize,
+        metric: impl Norm,
+        all_finite: bool,
         best: &mut Vec<(f64, usize)>,
     ) {
         match &self.nodes[node_idx] {
@@ -633,21 +1496,20 @@ impl KdTree {
                 } else {
                     *end
                 };
+                if !*repeated {
+                    let len = *end - *start;
+                    let soa = &self.leaf_soa[*start * dim..*end * dim];
+                    let aos = &self.coords[*start * dim..*end * dim];
+                    let origs = &self.orig_indices[*start..*end];
+                    if metric.knn_leaf_soa(soa, aos, origs, len, q, k, all_finite, best) {
+                        return;
+                    }
+                }
                 for pos in *start..stop {
                     let pt = &self.coords[pos * dim..(pos + 1) * dim];
                     let rd = metric.distance(q, pt);
                     let orig = self.orig_indices[pos];
-                    if best.len() == k {
-                        let worst = best[k - 1];
-                        if rd > worst.0 || (rd == worst.0 && orig >= worst.1) {
-                            continue;
-                        }
-                        best.pop();
-                    }
-                    let insert_at = best.partition_point(|&(d, idx)| {
-                        d.total_cmp(&rd).then_with(|| idx.cmp(&orig)).is_lt()
-                    });
-                    best.insert(insert_at, (rd, orig));
+                    insert_knn_candidate(best, k, rd, orig);
                 }
             }
             Node::Internal {
@@ -655,11 +1517,13 @@ impl KdTree {
                 split_val,
                 left,
                 right,
-                bbox_min,
-                bbox_max,
+                bbox_offset,
                 ..
             } => {
                 if best.len() == k {
+                    let dim = self.dim;
+                    let bbox_min = &self.bboxes[*bbox_offset..*bbox_offset + dim];
+                    let bbox_max = &self.bboxes[*bbox_offset + dim..*bbox_offset + 2 * dim];
                     let min_d = Self::bbox_min_dist(q, bbox_min, bbox_max, metric);
                     if metric.bound(min_d, q.len(), false) > best[k - 1].0 {
                         return;
@@ -670,10 +1534,78 @@ impl KdTree {
                 } else {
                     (*right, *left)
                 };
-                self.knn_search(near, q, k, metric, best);
+                unsafe { self.knn_search_avx2(near, q, k, metric, all_finite, best) };
                 let plane_dist = (q[*split_dim] - *split_val).abs();
                 if best.len() < k || !(plane_dist > best[k - 1].0) {
-                    self.knn_search(far, q, k, metric, best);
+                    unsafe { self.knn_search_avx2(far, q, k, metric, all_finite, best) };
+                }
+            }
+        }
+    }
+
+    fn knn_search(
+        &self,
+        node_idx: usize,
+        q: &[f64],
+        k: usize,
+        metric: impl Norm,
+        all_finite: bool,
+        best: &mut Vec<(f64, usize)>,
+    ) {
+        match &self.nodes[node_idx] {
+            Node::Leaf {
+                start,
+                end,
+                repeated,
+            } => {
+                let dim = self.dim;
+                let stop = if *repeated {
+                    (*end).min(*start + k)
+                } else {
+                    *end
+                };
+                if !*repeated {
+                    let len = *end - *start;
+                    let soa = &self.leaf_soa[*start * dim..*end * dim];
+                    let aos = &self.coords[*start * dim..*end * dim];
+                    let origs = &self.orig_indices[*start..*end];
+                    if metric.knn_leaf_soa(soa, aos, origs, len, q, k, all_finite, best) {
+                        return;
+                    }
+                }
+                for pos in *start..stop {
+                    let pt = &self.coords[pos * dim..(pos + 1) * dim];
+                    let rd = metric.distance(q, pt);
+                    let orig = self.orig_indices[pos];
+                    insert_knn_candidate(best, k, rd, orig);
+                }
+            }
+            Node::Internal {
+                split_dim,
+                split_val,
+                left,
+                right,
+                bbox_offset,
+                ..
+            } => {
+                if best.len() == k {
+                    let dim = self.dim;
+                    let bbox_min = &self.bboxes[*bbox_offset..*bbox_offset + dim];
+                    let bbox_max = &self.bboxes[*bbox_offset + dim..*bbox_offset + 2 * dim];
+                    let min_d = Self::bbox_min_dist(q, bbox_min, bbox_max, metric);
+                    if metric.bound(min_d, q.len(), false) > best[k - 1].0 {
+                        return;
+                    }
+                }
+                let (near, far) = if q[*split_dim] < *split_val {
+                    (*left, *right)
+                } else {
+                    (*right, *left)
+                };
+                self.knn_search(near, q, k, metric, all_finite, best);
+                let plane_dist = (q[*split_dim] - *split_val).abs();
+                if best.len() < k || !(plane_dist > best[k - 1].0) {
+                    self.knn_search(far, q, k, metric, all_finite, best);
                 }
             }
         }
@@ -688,6 +1620,8 @@ impl KdTree {
     ) -> (Array2<f64>, Array2<usize>) {
         if p.is_infinite() {
             self.query_batch(queries, k, Chebyshev)
+        } else if p == 2.0 {
+            self.query_batch(queries, k, Euclidean)
         } else {
             self.query_batch(queries, k, Lp(p))
         }
@@ -724,6 +1658,7 @@ impl KdTree {
 
         // Reuse scratch space across a worker's queries and write each
         // sorted result straight to its destination, including for strided inputs.
+        let use_avx2 = has_avx2_fma();
         dists
             .as_slice_mut()
             .unwrap()
@@ -737,7 +1672,8 @@ impl KdTree {
                         q[d] = queries[[d, i]];
                     }
                     best.clear();
-                    self.knn_search(self.root, q, k_eff, metric, best);
+                    let finite = self.all_finite && q.iter().all(|v| v.is_finite());
+                    self.knn_search_dispatch(self.root, q, k_eff, metric, finite, use_avx2, best);
                     for (j, &(distance, index)) in best.iter().enumerate() {
                         ds[j] = distance;
                         ids[j] = index;
@@ -752,6 +1688,8 @@ impl KdTree {
     pub(crate) fn kth_distances(&self, queries: &Self, k: usize, p: f64) -> Vec<f64> {
         if p.is_infinite() {
             self.kth_by(queries, k, Chebyshev)
+        } else if p == 2.0 {
+            self.kth_by(queries, k, Euclidean)
         } else {
             self.kth_by(queries, k, Lp(p))
         }
@@ -779,6 +1717,8 @@ impl KdTree {
 
         // Query nearby points together. The estimators only consume the
         // final distance, so avoid allocating two n-by-k result matrices.
+        let both_finite = self.all_finite && queries.all_finite;
+        let use_avx2 = has_avx2_fma();
         let radii: Vec<f64> = (0..queries.n_points)
             .into_par_iter()
             .map_init(
@@ -786,7 +1726,8 @@ impl KdTree {
                 |best, pos| {
                     let q = &queries.coords[pos * self.dim..(pos + 1) * self.dim];
                     best.clear();
-                    self.knn_search(self.root, q, k, metric, best);
+                    let finite = both_finite || (self.all_finite && q.iter().all(|v| v.is_finite()));
+                    self.knn_search_dispatch(self.root, q, k, metric, finite, use_avx2, best);
                     best[k - 1].0
                 },
             )
@@ -802,15 +1743,37 @@ impl KdTree {
         ordered
     }
 
-    /// Compare the distance itself on open KSG-1 balls and closed
-    /// KSG-2 and sample-entropy balls. Re-exponentiating the radius
-    /// can move boundary points to the wrong side of the test.
-    fn count_ball_node<const STRICT: bool>(
+    #[inline]
+    fn count_ball_dispatch<const STRICT: bool>(
         &self,
         node_idx: usize,
         q: &[f64],
         radius: f64,
         metric: impl Norm,
+        all_finite: bool,
+        use_avx2: bool,
+    ) -> usize {
+        #[cfg(target_arch = "x86_64")]
+        if use_avx2 {
+            // SAFETY: caller checked `has_avx2_fma()` once per batch/query so the
+            // entire tree traversal and all SoA leaf scans inline under AVX2+FMA.
+            return unsafe {
+                self.count_ball_node_avx2::<STRICT>(node_idx, q, radius, metric, all_finite)
+            };
+        }
+        let _ = use_avx2;
+        self.count_ball_node::<STRICT>(node_idx, q, radius, metric, all_finite)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    unsafe fn count_ball_node_avx2<const STRICT: bool>(
+        &self,
+        node_idx: usize,
+        q: &[f64],
+        radius: f64,
+        metric: impl Norm,
+        all_finite: bool,
     ) -> usize {
         let inside = |d: f64| if STRICT { d < radius } else { d <= radius };
         match &self.nodes[node_idx] {
@@ -828,8 +1791,15 @@ impl KdTree {
                         0
                     };
                 }
-                let points = &self.coords[start * dim..end * dim];
-                if let Some(count) = metric.count_leaf::<STRICT>(points, q, radius) {
+                let len = *end - *start;
+                let soa = &self.leaf_soa[*start * dim..*end * dim];
+                let aos = &self.coords[*start * dim..*end * dim];
+                if let Some(count) =
+                    metric.count_leaf_soa::<STRICT>(soa, aos, len, q, radius, all_finite)
+                {
+                    return count;
+                }
+                if let Some(count) = metric.count_leaf::<STRICT>(aos, q, radius) {
                     return count;
                 }
                 let mut cnt = 0;
@@ -845,10 +1815,12 @@ impl KdTree {
                 left,
                 right,
                 count,
-                bbox_min,
-                bbox_max,
+                bbox_offset,
                 ..
             } => {
+                let dim = self.dim;
+                let bbox_min = &self.bboxes[*bbox_offset..*bbox_offset + dim];
+                let bbox_max = &self.bboxes[*bbox_offset + dim..*bbox_offset + 2 * dim];
                 let min_d = Self::bbox_min_dist(q, bbox_min, bbox_max, metric);
                 if !min_d.is_nan() && !inside(metric.bound(min_d, q.len(), false)) {
                     return 0;
@@ -857,8 +1829,81 @@ impl KdTree {
                 if !max_d.is_nan() && inside(metric.bound(max_d, q.len(), true)) {
                     return *count;
                 }
-                self.count_ball_node::<STRICT>(*left, q, radius, metric)
-                    + self.count_ball_node::<STRICT>(*right, q, radius, metric)
+                unsafe {
+                    self.count_ball_node_avx2::<STRICT>(*left, q, radius, metric, all_finite)
+                        + self.count_ball_node_avx2::<STRICT>(*right, q, radius, metric, all_finite)
+                }
+            }
+        }
+    }
+
+    /// Compare the distance itself on open KSG-1 balls and closed
+    /// KSG-2 and sample-entropy balls. Re-exponentiating the radius
+    /// can move boundary points to the wrong side of the test.
+    fn count_ball_node<const STRICT: bool>(
+        &self,
+        node_idx: usize,
+        q: &[f64],
+        radius: f64,
+        metric: impl Norm,
+        all_finite: bool,
+    ) -> usize {
+        let inside = |d: f64| if STRICT { d < radius } else { d <= radius };
+        match &self.nodes[node_idx] {
+            Node::Leaf {
+                start,
+                end,
+                repeated,
+            } => {
+                let dim = self.dim;
+                if *repeated {
+                    let pt = &self.coords[start * dim..(start + 1) * dim];
+                    return if inside(metric.distance(q, pt)) {
+                        end - start
+                    } else {
+                        0
+                    };
+                }
+                let len = *end - *start;
+                let soa = &self.leaf_soa[*start * dim..*end * dim];
+                let aos = &self.coords[*start * dim..*end * dim];
+                if let Some(count) =
+                    metric.count_leaf_soa::<STRICT>(soa, aos, len, q, radius, all_finite)
+                {
+                    return count;
+                }
+                if let Some(count) = metric.count_leaf::<STRICT>(aos, q, radius) {
+                    return count;
+                }
+                let mut cnt = 0;
+                for pos in *start..*end {
+                    let pt = &self.coords[pos * dim..(pos + 1) * dim];
+                    if inside(metric.distance(q, pt)) {
+                        cnt += 1;
+                    }
+                }
+                cnt
+            }
+            Node::Internal {
+                left,
+                right,
+                count,
+                bbox_offset,
+                ..
+            } => {
+                let dim = self.dim;
+                let bbox_min = &self.bboxes[*bbox_offset..*bbox_offset + dim];
+                let bbox_max = &self.bboxes[*bbox_offset + dim..*bbox_offset + 2 * dim];
+                let min_d = Self::bbox_min_dist(q, bbox_min, bbox_max, metric);
+                if !min_d.is_nan() && !inside(metric.bound(min_d, q.len(), false)) {
+                    return 0;
+                }
+                let max_d = Self::bbox_max_dist(q, bbox_min, bbox_max, metric);
+                if !max_d.is_nan() && inside(metric.bound(max_d, q.len(), true)) {
+                    return *count;
+                }
+                self.count_ball_node::<STRICT>(*left, q, radius, metric, all_finite)
+                    + self.count_ball_node::<STRICT>(*right, q, radius, metric, all_finite)
             }
         }
     }
@@ -875,6 +1920,8 @@ impl KdTree {
     ) -> Vec<usize> {
         if p.is_infinite() {
             self.count_radii(queries, eps, strict, exclude_self, Chebyshev)
+        } else if p == 2.0 {
+            self.count_radii(queries, eps, strict, exclude_self, Euclidean)
         } else {
             self.count_radii(queries, eps, strict, exclude_self, Lp(p))
         }
@@ -901,6 +1948,7 @@ impl KdTree {
         } else {
             None
         };
+        let use_avx2 = has_avx2_fma();
         (0..n_q)
             .into_par_iter()
             .map_init(
@@ -916,14 +1964,16 @@ impl KdTree {
                     if q.iter().any(|x| x.is_nan()) {
                         return 0;
                     }
-                    let cnt = if r.is_infinite() && r > 0.0 && q.iter().all(|x| x.is_finite()) {
+                    let q_finite = q.iter().all(|x| x.is_finite());
+                    let all_finite = self.all_finite && q_finite;
+                    let cnt = if r.is_infinite() && r > 0.0 && q_finite {
                         // Any two finite points have finite Minkowski distance < +inf
                         // even if a raw coordinate difference overflows f64::MAX.
                         finite_points.unwrap_or(0)
                     } else if strict {
-                        self.count_ball_node::<true>(self.root, q, r, metric)
+                        self.count_ball_dispatch::<true>(self.root, q, r, metric, all_finite, use_avx2)
                     } else {
-                        self.count_ball_node::<false>(self.root, q, r, metric)
+                        self.count_ball_dispatch::<false>(self.root, q, r, metric, all_finite, use_avx2)
                     };
                     if exclude_self {
                         cnt.saturating_sub(1)
@@ -976,6 +2026,8 @@ impl KdTree {
         let tree = Self::for_counts(Self::copy_points(points), points.ncols(), points.nrows(), p);
         if p.is_infinite() {
             tree.marginal_by(eps, strict, Chebyshev)
+        } else if p == 2.0 {
+            tree.marginal_by(eps, strict, Euclidean)
         } else {
             tree.marginal_by(eps, strict, Lp(p))
         }
@@ -997,15 +2049,17 @@ impl KdTree {
     }
 
     fn marginal_by(&self, eps: &[f64], strict: bool, metric: impl Norm) -> Vec<usize> {
+        let use_avx2 = has_avx2_fma();
         let counts: Vec<usize> = (0..self.n_points)
             .into_par_iter()
             .map(|pos| {
                 let q = &self.coords[pos * self.dim..(pos + 1) * self.dim];
                 let r = eps[self.orig_indices[pos]];
+                let finite = self.all_finite;
                 let count = if strict {
-                    self.count_ball_node::<true>(self.root, q, r, metric)
+                    self.count_ball_dispatch::<true>(self.root, q, r, metric, finite, use_avx2)
                 } else {
-                    self.count_ball_node::<false>(self.root, q, r, metric)
+                    self.count_ball_dispatch::<false>(self.root, q, r, metric, finite, use_avx2)
                 };
                 count.saturating_sub(1)
             })
@@ -1027,6 +2081,8 @@ impl KdTree {
     ) -> u64 {
         if p.is_infinite() {
             self.count_rows(query_rows, n_queries, r, Chebyshev)
+        } else if p == 2.0 {
+            self.count_rows(query_rows, n_queries, r, Euclidean)
         } else {
             self.count_rows(query_rows, n_queries, r, Lp(p))
         }
@@ -1043,6 +2099,7 @@ impl KdTree {
             return 0;
         }
         let dim = self.dim;
+        let use_avx2 = has_avx2_fma();
         (0..n_queries)
             .into_par_iter()
             .map(|i| {
@@ -1050,7 +2107,8 @@ impl KdTree {
                 if q.iter().any(|x| x.is_nan()) {
                     return 0;
                 }
-                self.count_ball_node::<false>(self.root, q, r, metric) as u64
+                let finite = self.all_finite && q.iter().all(|x| x.is_finite());
+                self.count_ball_dispatch::<false>(self.root, q, r, metric, finite, use_avx2) as u64
             })
             .sum()
     }
@@ -1131,8 +2189,8 @@ mod tests {
                         .fold(0.0, f64::max)
                 });
                 let r = 0.875;
-                let open = tree.count_ball_node::<true>(tree.root, &q[..dim], r, Chebyshev);
-                let closed = tree.count_ball_node::<false>(tree.root, &q[..dim], r, Chebyshev);
+                let open = tree.count_ball_node::<true>(tree.root, &q[..dim], r, Chebyshev, true);
+                let closed = tree.count_ball_node::<false>(tree.root, &q[..dim], r, Chebyshev, true);
                 assert_eq!(open, distances.clone().filter(|&d| d < r).count());
                 assert_eq!(closed, distances.filter(|&d| d <= r).count());
             }
@@ -1151,8 +2209,8 @@ mod tests {
                 .collect();
             let tree = KdTree::for_counts(pts, scales.len(), dim, 2.0);
             for &r in &ds {
-                let open = tree.count_ball_node::<true>(tree.root, &q, r, Lp(2.0));
-                let closed = tree.count_ball_node::<false>(tree.root, &q, r, Lp(2.0));
+                let open = tree.count_ball_node::<true>(tree.root, &q, r, Lp(2.0), true);
+                let closed = tree.count_ball_node::<false>(tree.root, &q, r, Lp(2.0), true);
                 assert_eq!(open, ds.iter().filter(|&&d| d < r).count());
                 assert_eq!(closed, ds.iter().filter(|&&d| d <= r).count());
             }
@@ -1211,11 +2269,11 @@ mod tests {
                 for bits in d.to_bits() - 3..=d.to_bits() + 3 {
                     let r = f64::from_bits(bits);
                     assert_eq!(
-                        tree.count_ball_node::<true>(tree.root, &query, r, Lp(2.0)),
+                        tree.count_ball_node::<true>(tree.root, &query, r, Lp(2.0), true),
                         distances.iter().filter(|&&v| v < r).count()
                     );
                     assert_eq!(
-                        tree.count_ball_node::<false>(tree.root, &query, r, Lp(2.0)),
+                        tree.count_ball_node::<false>(tree.root, &query, r, Lp(2.0), true),
                         distances.iter().filter(|&&v| v <= r).count()
                     );
                 }

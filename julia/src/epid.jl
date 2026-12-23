@@ -1,6 +1,15 @@
 module EPID
 
-using ..Nthwise: _sym, _check, _to_rm2_i64, _from_rm2, _idx0_opt, CAcibSummary, CEpidPairSummary
+using ..Nthwise:
+    _sym,
+    _check,
+    _to_rm2_i64,
+    _from_rm2,
+    _idx0_opt,
+    _format_atom_label,
+    CAcibSummary,
+    CAmalgamatedPid,
+    CEpidPairSummary
 
 function acib_embedding(
     source::AbstractVector{<:Integer},
@@ -179,6 +188,36 @@ function epid_network(
     end
 end
 
-export acib_embedding, cap_cardinality, epid_pair, epid_network
+function amalgamate_multivariate_pid(pid_atoms::AbstractDict, focal_idx::Integer)
+    focal_idx >= 1 || throw(ArgumentError("Julia focal_idx must be >= 1, got $focal_idx"))
+    labels = String[]
+    vals = Float64[]
+    for (atom, v) in pid_atoms
+        push!(labels, _format_atom_label(atom))
+        push!(vals, Float64(v))
+    end
+    out = Ref{CAmalgamatedPid}()
+    _check(
+        ccall(
+            _sym(:nthwise_epid_amalgamate_pid_from_labels),
+            Int32,
+            (Ptr{Cstring}, Ptr{Float64}, Csize_t, Csize_t, Ref{CAmalgamatedPid}),
+            labels,
+            vals,
+            Csize_t(length(vals)),
+            Csize_t(focal_idx - 1),
+            out,
+        ),
+    )
+    r = out[]
+    return (
+        unique_source = r.unique_source,
+        unique_remainder = r.unique_remainder,
+        redundant = r.redundant,
+        synergistic = r.synergistic,
+    )
+end
+
+export acib_embedding, cap_cardinality, epid_pair, epid_network, amalgamate_multivariate_pid
 
 end # module EPID

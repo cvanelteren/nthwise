@@ -7,9 +7,11 @@ using ..Nthwise:
     _to_rm2_i64,
     _to_rm3_f64,
     _from_rm2,
+    _from_rm3,
     _idx0_opt,
     _extract_impact_result,
     _extract_partitioned_impact_result,
+    _pack_conditionals_4d,
     FlowConfig,
     TrainConfig
 
@@ -60,7 +62,10 @@ function node_roles_partitioned(imp::AbstractMatrix{<:Real}, asym::AbstractMatri
     return out
 end
 
-function exact_markov_information_decay(transition_matrix::AbstractMatrix{<:Real}, state_table::AbstractMatrix{<:Integer}, lags::AbstractVector{<:Integer}; initial_dist = nothing, mode::AbstractString = "outgoing")::Matrix{Float64}
+node_roles(imp::AbstractMatrix{<:Real}, asym::AbstractMatrix{<:Real})::Vector{Float64} =
+    node_roles_partitioned(imp, asym)
+
+function exact_markov_information_decay(transition_matrix::AbstractMatrix{<:Real}, state_table::AbstractMatrix{<:Integer}, lags::AbstractVector{<:Integer} = 0:29; initial_dist = nothing, mode::AbstractString = "node_to_system")::Matrix{Float64}
     tm, ns, _ = _to_rm2_f64(transition_matrix)
     st, _, nn = _to_rm2_i64(state_table)
     init = initial_dist === nothing ? Float64[] : Float64.(collect(initial_dist))
@@ -70,7 +75,10 @@ function exact_markov_information_decay(transition_matrix::AbstractMatrix{<:Real
     return _from_rm2(out, nn, length(lg))
 end
 
-function exact_markov_information_impact(transition_matrix::AbstractMatrix{<:Real}, state_table::AbstractMatrix{<:Integer}, lags::AbstractVector{<:Integer}; initial_dist = nothing, mode::AbstractString = "outgoing", model::AbstractString = "double_exp", horizon::AbstractString = "infinite")
+function exact_markov_information_impact(transition_matrix::AbstractMatrix{<:Real}, state_table::AbstractMatrix{<:Integer}, lags::AbstractVector{<:Integer} = 0:29; initial_dist = nothing, mode::AbstractString = "node_to_system", model::AbstractString = "double_exp", horizon::AbstractString = "infinite", partition = nothing)
+    if partition !== nothing
+        return exact_markov_partitioned_information_impact(transition_matrix, state_table, partition, lags; initial_dist = initial_dist, mode = mode, model = model, horizon = horizon)
+    end
     tm, ns, _ = _to_rm2_f64(transition_matrix)
     st, _, nn = _to_rm2_i64(state_table)
     init = initial_dist === nothing ? Float64[] : Float64.(collect(initial_dist))
@@ -80,7 +88,7 @@ function exact_markov_information_impact(transition_matrix::AbstractMatrix{<:Rea
     return _extract_impact_result(ref[])
 end
 
-function exact_markov_partitioned_information_impact(transition_matrix::AbstractMatrix{<:Real}, state_table::AbstractMatrix{<:Integer}, partition::AbstractVector{<:Integer}, lags::AbstractVector{<:Integer}; initial_dist = nothing, mode::AbstractString = "outgoing", model::AbstractString = "double_exp", horizon::AbstractString = "infinite")
+function exact_markov_partitioned_information_impact(transition_matrix::AbstractMatrix{<:Real}, state_table::AbstractMatrix{<:Integer}, partition::AbstractVector{<:Integer}, lags::AbstractVector{<:Integer} = 0:29; initial_dist = nothing, mode::AbstractString = "node_to_system", model::AbstractString = "double_exp", horizon::AbstractString = "infinite")
     tm, ns, _ = _to_rm2_f64(transition_matrix)
     st, _, nn = _to_rm2_i64(state_table)
     part = Int64.(collect(partition))
@@ -91,7 +99,7 @@ function exact_markov_partitioned_information_impact(transition_matrix::Abstract
     return _extract_partitioned_impact_result(ref[])
 end
 
-function discrete_information_decay(data::AbstractMatrix{<:Integer}, lags::AbstractVector{<:Integer}; target_idxs = nothing, source_idxs = nothing, mode::AbstractString = "outgoing", bias_correction::Bool = false)::Matrix{Float64}
+function discrete_information_decay(data::AbstractMatrix{<:Integer}, lags::AbstractVector{<:Integer} = 0:15; target_idxs = nothing, source_idxs = nothing, mode::AbstractString = "node_to_system", bias_correction::Bool = false)::Matrix{Float64}
     db, nv, ns = _to_rm2_i64(data)
     lg = Csize_t.(collect(lags))
     tv, tp, tl = _idx0_opt(target_idxs)
@@ -104,7 +112,7 @@ function discrete_information_decay(data::AbstractMatrix{<:Integer}, lags::Abstr
     return _from_rm2(out, n_out, length(lg))
 end
 
-function discrete_information_impact(data::AbstractMatrix{<:Integer}, lags::AbstractVector{<:Integer}; target_idxs = nothing, source_idxs = nothing, mode::AbstractString = "outgoing", model::AbstractString = "double_exp", horizon::AbstractString = "infinite", bias_correction::Bool = false)
+function discrete_information_impact(data::AbstractMatrix{<:Integer}, lags::AbstractVector{<:Integer} = 0:15; target_idxs = nothing, source_idxs = nothing, mode::AbstractString = "node_to_system", model::AbstractString = "double_exp", horizon::AbstractString = "infinite", bias_correction::Bool = false)
     db, nv, ns = _to_rm2_i64(data)
     lg = Csize_t.(collect(lags))
     tv, tp, tl = _idx0_opt(target_idxs)
@@ -116,7 +124,31 @@ function discrete_information_impact(data::AbstractMatrix{<:Integer}, lags::Abst
     return _extract_impact_result(ref[])
 end
 
-function gaussian_information_decay(data::AbstractMatrix{<:Real}, lags::AbstractVector{<:Integer}; target_idxs = nothing, source_idxs = nothing, mode::AbstractString = "outgoing")::Matrix{Float64}
+function partitioned_information_impact(
+    data::AbstractMatrix{<:Integer},
+    partition::AbstractVector{<:Integer};
+    lags = 0:15,
+    target_idxs = nothing,
+    source_idxs = nothing,
+    mode::AbstractString = "node_to_system",
+    model::AbstractString = "double_exp",
+    horizon::AbstractString = "infinite",
+    bias_correction::Bool = false,
+    min_samples::Integer = 20,
+)
+    db, nv, ns = _to_rm2_i64(data)
+    part = Int64.(collect(partition))
+    lg = Csize_t.(collect(lags))
+    tv, tp, tl = _idx0_opt(target_idxs)
+    sv, sp, sl = _idx0_opt(source_idxs)
+    ref = Ref{Ptr{Cvoid}}(C_NULL)
+    GC.@preserve tv sv begin
+        _check(ccall(_sym(:nthwise_impact_discrete_partitioned), Int32, (Ptr{Int64}, Csize_t, Csize_t, Ptr{Int64}, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Cstring, Cstring, Cstring, Bool, Csize_t, Ref{Ptr{Cvoid}}), db, nv, ns, part, lg, Csize_t(length(lg)), tp, tl, sp, sl, String(mode), String(model), String(horizon), bias_correction, Csize_t(min_samples), ref))
+    end
+    return _extract_partitioned_impact_result(ref[])
+end
+
+function gaussian_information_decay(data::AbstractMatrix{<:Real}, lags::AbstractVector{<:Integer} = 1:16; target_idxs = nothing, source_idxs = nothing, mode::AbstractString = "node_to_system")::Matrix{Float64}
     db, nv, ns = _to_rm2_f64(data)
     lg = Csize_t.(collect(lags))
     tv, tp, tl = _idx0_opt(target_idxs)
@@ -129,7 +161,7 @@ function gaussian_information_decay(data::AbstractMatrix{<:Real}, lags::Abstract
     return _from_rm2(out, n_out, length(lg))
 end
 
-function gaussian_information_impact(data::AbstractMatrix{<:Real}, lags::AbstractVector{<:Integer}; target_idxs = nothing, source_idxs = nothing, mode::AbstractString = "outgoing", model::AbstractString = "double_exp", horizon::AbstractString = "infinite")
+function gaussian_information_impact(data::AbstractMatrix{<:Real}, lags::AbstractVector{<:Integer} = 1:16; target_idxs = nothing, source_idxs = nothing, mode::AbstractString = "node_to_system", model::AbstractString = "double_exp", horizon::AbstractString = "infinite")
     db, nv, ns = _to_rm2_f64(data)
     lg = Csize_t.(collect(lags))
     tv, tp, tl = _idx0_opt(target_idxs)
@@ -141,7 +173,20 @@ function gaussian_information_impact(data::AbstractMatrix{<:Real}, lags::Abstrac
     return _extract_impact_result(ref[])
 end
 
-function knn_information_impact(data::AbstractMatrix{<:Real}, lags::AbstractVector{<:Integer}; k::Integer = 3, target_idxs = nothing, source_idxs = nothing, mode::AbstractString = "outgoing", model::AbstractString = "double_exp", horizon::AbstractString = "infinite", algorithm::Integer = 1, p::Real = Inf)
+function knn_information_decay(data::AbstractMatrix{<:Real}, lags::AbstractVector{<:Integer} = 1:16; k::Integer = 3, target_idxs = nothing, source_idxs = nothing, mode::AbstractString = "node_to_system", algorithm::Integer = 1, p::Real = Inf)::Matrix{Float64}
+    db, nv, ns = _to_rm2_f64(data)
+    lg = Csize_t.(collect(lags))
+    tv, tp, tl = _idx0_opt(target_idxs)
+    sv, sp, sl = _idx0_opt(source_idxs)
+    n_out = target_idxs === nothing ? Int(nv) : length(tv)
+    out = Vector{Float64}(undef, n_out * length(lg))
+    GC.@preserve tv sv begin
+        _check(ccall(_sym(:nthwise_impact_knn_decay), Int32, (Ptr{Float64}, Csize_t, Csize_t, Ptr{Csize_t}, Csize_t, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Cstring, Csize_t, Float64, Ptr{Float64}), db, nv, ns, lg, Csize_t(length(lg)), Csize_t(k), tp, tl, sp, sl, String(mode), Csize_t(algorithm), Float64(p), out))
+    end
+    return _from_rm2(out, n_out, length(lg))
+end
+
+function knn_information_impact(data::AbstractMatrix{<:Real}, lags::AbstractVector{<:Integer} = 1:16; k::Integer = 3, target_idxs = nothing, source_idxs = nothing, mode::AbstractString = "node_to_system", model::AbstractString = "double_exp", horizon::AbstractString = "infinite", algorithm::Integer = 1, p::Real = Inf)
     db, nv, ns = _to_rm2_f64(data)
     lg = Csize_t.(collect(lags))
     tv, tp, tl = _idx0_opt(target_idxs)
@@ -153,6 +198,63 @@ function knn_information_impact(data::AbstractMatrix{<:Real}, lags::AbstractVect
     return _extract_impact_result(ref[])
 end
 
+function _normalize_conditional_snapshots(conditional::AbstractDict, snapshots::AbstractDict)
+    Set(keys(conditional)) == Set(keys(snapshots)) || throw(ArgumentError("Conditional and snapshot keys must match"))
+    ks = collect(keys(conditional))
+    tensors = [conditional[k] for k in ks]
+    probs = Float64[Float64(snapshots[k]) for k in ks]
+    return tensors, probs
+end
+
+function _normalize_conditional_snapshots(conditional::AbstractVector{<:AbstractArray{<:Real, 3}}, snapshots::AbstractVector{<:Real})
+    length(conditional) == length(snapshots) || throw(ArgumentError("Conditional tensors and snapshot probabilities must have equal length"))
+    return conditional, Float64.(collect(snapshots))
+end
+
+function mutual_information_decay(conditional, snapshots)
+    tensors, probs = _normalize_conditional_snapshots(conditional, snapshots)
+    c4d, nsnaps, nl, nn, nst = _pack_conditionals_4d(tensors)
+    px_buf = Vector{Float64}(undef, Int(nl * nn * nst))
+    mi_buf = Vector{Float64}(undef, Int(nl * nn))
+    _check(ccall(_sym(:nthwise_impact_mi_decay_from_conditional), Int32, (Ptr{Float64}, Csize_t, Csize_t, Csize_t, Csize_t, Ptr{Float64}, Ptr{Float64}, Ptr{Float64}), c4d, nsnaps, nl, nn, nst, probs, px_buf, mi_buf))
+    return (px = _from_rm3(px_buf, nl, nn, nst), mi = _from_rm2(mi_buf, nl, nn))
+end
+
+function pt_bayescount(probs::AbstractVector{<:Real}, nt::Integer)::Float64
+    p = Float64.(collect(probs))
+    out = Ref{Float64}(0.0)
+    _check(ccall(_sym(:nthwise_impact_pt_bayescount), Int32, (Ptr{Float64}, Csize_t, Csize_t, Ref{Float64}), p, Csize_t(length(p)), Csize_t(nt), out))
+    return out[]
+end
+
+function panzeri_treves_decay_bias(px::AbstractArray{<:Real, 3}, conditional, repeats::Integer)::Matrix{Float64}
+    tensors = conditional isa AbstractDict ? collect(values(conditional)) : conditional
+    px_buf, nl, nn, nst = _to_rm3_f64(px)
+    c4d, nsnaps, nl2, nn2, nst2 = _pack_conditionals_4d(tensors)
+    (nl == nl2 && nn == nn2 && nst == nst2) || throw(ArgumentError("px shape must match conditional tensor shape"))
+    out = Vector{Float64}(undef, Int(nl * nn))
+    _check(ccall(_sym(:nthwise_impact_panzeri_treves_decay_bias), Int32, (Ptr{Float64}, Ptr{Float64}, Csize_t, Csize_t, Csize_t, Csize_t, Csize_t, Ptr{Float64}), px_buf, c4d, nsnaps, nl, nn, nst, Csize_t(repeats), out))
+    return _from_rm2(out, nl, nn)
+end
+
+function information_impact_from_conditional(
+    conditional,
+    snapshots;
+    repeats::Union{Nothing, Integer} = nothing,
+    lags = nothing,
+    model::AbstractString = "double_exp",
+    horizon::AbstractString = "infinite",
+)
+    tensors, probs = _normalize_conditional_snapshots(conditional, snapshots)
+    c4d, nsnaps, nl, nn, nst = _pack_conditionals_4d(tensors)
+    lg = lags === nothing ? Float64[] : Float64.(collect(lags))
+    px_buf = Vector{Float64}(undef, Int(nl * nn * nst))
+    ref = Ref{Ptr{Cvoid}}(C_NULL)
+    _check(ccall(_sym(:nthwise_impact_from_conditional), Int32, (Ptr{Float64}, Ptr{Float64}, Csize_t, Csize_t, Csize_t, Csize_t, Bool, Csize_t, Ptr{Float64}, Cstring, Cstring, Ref{Ptr{Cvoid}}, Ptr{Float64}), c4d, probs, nsnaps, nl, nn, nst, repeats !== nothing, repeats === nothing ? Csize_t(0) : Csize_t(repeats), isempty(lg) ? C_NULL : lg, String(model), String(horizon), ref, px_buf))
+    res = _extract_impact_result(ref[])
+    return merge(res, (px = _from_rm3(px_buf, nl, nn, nst),))
+end
+
 function hellinger_distance_curve(p1::AbstractArray{<:Real, 3}, p2::AbstractArray{<:Real, 3})::Matrix{Float64}
     size(p1) == size(p2) || throw(ArgumentError("p1 and p2 shapes must match"))
     b1, nl, nn, ns = _to_rm3_f64(p1)
@@ -161,6 +263,8 @@ function hellinger_distance_curve(p1::AbstractArray{<:Real, 3}, p2::AbstractArra
     _check(ccall(_sym(:nthwise_impact_hellinger_distance_curve), Int32, (Ptr{Float64}, Ptr{Float64}, Csize_t, Csize_t, Csize_t, Ptr{Float64}), b1, b2, nl, nn, ns, out))
     return _from_rm2(out, nl, nn)
 end
+
+const hellinger_distance = hellinger_distance_curve
 
 function causal_impact(p_nudge::AbstractArray{<:Real, 3}, p_ctrl::AbstractArray{<:Real, 3}; lags = nothing, model::AbstractString = "double_exp", horizon::AbstractString = "infinite", bits::Bool = true)
     size(p_nudge) == size(p_ctrl) || throw(ArgumentError("p_nudge and p_ctrl shapes must match"))
@@ -200,12 +304,19 @@ export fit_decay_curve,
     exact_markov_information_decay,
     exact_markov_information_impact,
     exact_markov_partitioned_information_impact,
+    partitioned_information_impact,
     discrete_information_decay,
     discrete_information_impact,
     gaussian_information_decay,
     gaussian_information_impact,
+    knn_information_decay,
     knn_information_impact,
+    mutual_information_decay,
+    pt_bayescount,
+    panzeri_treves_decay_bias,
+    hellinger_distance,
     hellinger_distance_curve,
-    causal_impact
+    causal_impact,
+    information_impact_from_conditional
 
 end # module Impact

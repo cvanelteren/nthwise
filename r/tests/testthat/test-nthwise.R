@@ -108,4 +108,65 @@ test_that("impact decay fitting and ePID match analytical expectations", {
   net <- epid_network(data, redundancy = "mmi", max_cardinality = NULL)
   expect_equal(dim(net$synergistic), c(3L, 3L))
   expect_equal(net$synergistic[1L, 3L], 1.0, tolerance = 1e-6)
+
+  states <- matrix(
+    c(0L, 0L, 0L, 0L, 1L, 1L, 1L, 0L, 1L, 1L, 1L, 0L),
+    nrow = 4L, byrow = TRUE
+  )
+  xor_dist <- discrete_dist(states, rep(0.25, 4L))
+  pid <- discrete_pid(c(1L, 2L), 3L, xor_dist, redundancy_function = "imin")
+  expect_equal(discrete_representational_complexity(pid), 2.0, tolerance = 1e-12)
+  amalg <- epid_amalgamate_multivariate_pid(pid, 1L)
+  expect_equal(amalg$synergistic, 1.0, tolerance = 1e-12)
+  expect_equal(amalg$redundant, 0.0, tolerance = 1e-12)
+})
+
+test_that("newly added parity measures work across all domains", {
+  set.seed(42)
+  n <- 120L
+  a <- as.integer((seq_len(n) - 1L) %% 2L)
+  b <- as.integer(((seq_len(n) - 1L) %/% 2L) %% 2L)
+  dmat <- rbind(a, b, bitwXor(a, b))
+
+  expect_true(is.finite(discrete_lz_dual_total_correlation(dmat)))
+  expect_true(is.finite(discrete_lz_s_information(dmat)))
+  expect_true(is.finite(discrete_lz_o_information(dmat)))
+  expect_equal(dim(discrete_information_decay(dmat, lags = 0:3)), c(3L, 4L))
+  expect_equal(length(discrete_asymptotic_information(dmat, lags = 0:3, model = "single_exp")), 3L)
+
+  cov4 <- matrix(0.5, nrow = 4L, ncol = 4L)
+  diag(cov4) <- 1.0
+  expect_equal(gaussian_neg_o_information(cov4), -gaussian_o_information(cov4), tolerance = 1e-12)
+  expect_equal(length(gaussian_fftfreqs_hz(16L, 1.0)), 16L)
+
+  gdata <- rbind(rnorm(n), rnorm(n))
+  gdata[2L, ] <- 0.7 * gdata[1L, ] + 0.5 * gdata[2L, ]
+  expect_equal(length(gaussian_local_mutual_information(1L, 2L, gdata)), n)
+  expect_equal(length(gaussian_partial_entropy_spectra(gdata)$avg), 2L)
+  expect_equal(dim(gaussian_information_decay(gdata, lags = 1:3)), c(2L, 3L))
+
+  expect_equal(knn_mutual_information_1(1L, 2L, gdata, k = 5L)$avg, knn_mutual_information(1L, 2L, gdata, k = 5L, algorithm = 1L)$avg, tolerance = 1e-12)
+  expect_equal(knn_mutual_information_2(1L, 2L, gdata, k = 5L)$avg, knn_mutual_information(1L, 2L, gdata, k = 5L, algorithm = 2L)$avg, tolerance = 1e-12)
+  expect_equal(length(knn_local_precompute_sources(gdata, k = 5L)), 3L)
+  expect_equal(dim(knn_information_decay(gdata, lags = 1:3, k = 5L)), c(2L, 3L))
+
+  disc_m <- matrix(a, nrow = 1L)
+  cont_m <- gdata
+  expect_equal(length(mixed_partial_entropy_spectra(disc_m, cont_m)$avg), 3L)
+  expect_true(is.finite(mixed_mutual_information_rate(1L, 2L, disc_m, cont_m, lag = 1L)$avg))
+  expect_equal(dim(mixed_information_decay(disc_m, cont_m, lags = 1:3)), c(3L, 3L))
+
+  c1 <- array(0.5, dim = c(4L, 2L, 2L))
+  c2 <- array(0.5, dim = c(4L, 2L, 2L))
+  for (l in 1:4) {
+    p0 <- 0.9 - 0.1 * (l - 1)
+    c1[l, , 1L] <- p0; c1[l, , 2L] <- 1.0 - p0
+    c2[l, , 1L] <- 1.0 - p0; c2[l, , 2L] <- p0
+  }
+  md <- impact_mutual_information_decay(list(c1, c2), c(0.5, 0.5))
+  expect_equal(dim(md$mi), c(4L, 2L))
+  expect_true(is.finite(impact_pt_bayescount(c(0.5, 0.5), 20L)))
+  expect_equal(dim(impact_hellinger_distance(c1, c2)), c(4L, 2L))
+  ifc <- impact_from_conditional(list(c1, c2), c(0.5, 0.5), repeats = 20L, model = "single_exp")
+  expect_equal(length(ifc$impact), 2L)
 })

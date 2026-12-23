@@ -769,3 +769,245 @@ pub unsafe extern "C" fn nthwise_impact_mixed(
         Ok(())
     })
 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_impact_from_conditional(
+    conditionals_4d: *const f64,
+    snapshot_probs: *const f64,
+    n_snapshots: usize,
+    n_lags: usize,
+    n_nodes: usize,
+    n_states: usize,
+    has_repeats: bool,
+    repeats: usize,
+    lags: *const f64,
+    model: *const c_char,
+    horizon: *const c_char,
+    out_res: *mut *mut nthwise_impact_result_t,
+    out_px: *mut f64,
+) -> nthwise_status_t {
+    ffi_try(|| {
+        if out_res.is_null() {
+            return Err(err_null("out_res"));
+        }
+        let block = n_lags
+            .checked_mul(n_nodes)
+            .and_then(|v| v.checked_mul(n_states))
+            .ok_or_else(|| err_arg("Shape overflow for conditionals"))?;
+        let total = n_snapshots
+            .checked_mul(block)
+            .ok_or_else(|| err_arg("Shape overflow for conditionals"))?;
+        let flat = unsafe { slice_from_ptr(conditionals_4d, total, "conditionals_4d")? };
+        let probs = unsafe { slice_from_ptr(snapshot_probs, n_snapshots, "snapshot_probs")? };
+        let mdl = unsafe { cstr_to_str(model, "model")? };
+        let hor = unsafe { cstr_to_str(horizon, "horizon")? };
+
+        let mut views: Vec<ArrayView3<f64>> = Vec::with_capacity(n_snapshots);
+        for s in 0..n_snapshots {
+            let v = ArrayView3::from_shape(
+                (n_lags, n_nodes, n_states),
+                &flat[s * block..(s + 1) * block],
+            )
+            .map_err(|e| err_arg(format!("Invalid conditional shape: {e}")))?;
+            views.push(v);
+        }
+
+        let (px, mut mi) =
+            impact::mutual_information_decay_from_conditional(&views, probs).map_err(err_comp)?;
+        if has_repeats {
+            let observed: Vec<ArrayView3<f64>> = views
+                .iter()
+                .zip(probs.iter())
+                .filter(|(_, p)| **p > 0.0)
+                .map(|(v, _)| *v)
+                .collect();
+            let bias =
+                impact::panzeri_treves_decay_bias(&px.view(), &observed, repeats).map_err(err_comp)?;
+            for (m, &b) in mi.iter_mut().zip(bias.iter()) {
+                *m = (*m - b).max(0.0);
+            }
+        }
+        let mi_t = mi.t().to_owned();
+        let default_lags: Vec<f64> = (0..n_lags).map(|i| i as f64).collect();
+        let lag_slice = if lags.is_null() {
+            &default_lags[..]
+        } else {
+            unsafe { slice_from_ptr(lags, n_lags, "lags")? }
+        };
+        let res = impact::fit_information_decay_matrix(&mi_t.view(), lag_slice, mdl, hor)
+            .map_err(err_comp)?;
+        if !out_px.is_null() {
+            unsafe { copy_array3_rowmajor(out_px, &px, "out_px")? };
+        }
+        unsafe { *out_res = Box::into_raw(Box::new(nthwise_impact_result_t { inner: res })) };
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_impact_discrete_asymptotic(
+    data: *const i64,
+    n_vars: usize,
+    n_samples: usize,
+    lags: *const usize,
+    n_lags: usize,
+    target_idxs: *const usize,
+    n_targets: usize,
+    source_idxs: *const usize,
+    n_sources: usize,
+    mode: *const c_char,
+    model: *const c_char,
+    bias_correction: bool,
+    out_asymptotic: *mut f64,
+) -> nthwise_status_t {
+    ffi_try(|| {
+        let d = unsafe { array2_from_ptr(data, n_vars, n_samples, "data")? };
+        let lg = unsafe { slice_from_ptr(lags, n_lags, "lags")? };
+        let tgts = unsafe { opt_slice_from_ptr(target_idxs, n_targets) };
+        let srcs = unsafe { opt_slice_from_ptr(source_idxs, n_sources) };
+        let md = unsafe { cstr_to_str(mode, "mode")? };
+        let mdl = unsafe { cstr_to_str(model, "model")? };
+        let res = impact::discrete_information_impact(
+            &d,
+            lg,
+            tgts,
+            srcs,
+            md,
+            mdl,
+            "infinite",
+            bias_correction,
+        )
+        .map_err(err_comp)?;
+        unsafe { copy_to_out(out_asymptotic, &res.asymptotic, "out_asymptotic") }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_impact_gaussian_asymptotic(
+    data: *const f64,
+    n_vars: usize,
+    n_samples: usize,
+    lags: *const usize,
+    n_lags: usize,
+    target_idxs: *const usize,
+    n_targets: usize,
+    source_idxs: *const usize,
+    n_sources: usize,
+    mode: *const c_char,
+    model: *const c_char,
+    out_asymptotic: *mut f64,
+) -> nthwise_status_t {
+    ffi_try(|| {
+        let d = unsafe { array2_from_ptr(data, n_vars, n_samples, "data")? };
+        let lg = unsafe { slice_from_ptr(lags, n_lags, "lags")? };
+        let tgts = unsafe { opt_slice_from_ptr(target_idxs, n_targets) };
+        let srcs = unsafe { opt_slice_from_ptr(source_idxs, n_sources) };
+        let md = unsafe { cstr_to_str(mode, "mode")? };
+        let mdl = unsafe { cstr_to_str(model, "model")? };
+        let res = impact::gaussian_information_impact(&d, lg, tgts, srcs, md, mdl, "infinite")
+            .map_err(err_comp)?;
+        unsafe { copy_to_out(out_asymptotic, &res.asymptotic, "out_asymptotic") }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_impact_knn_asymptotic(
+    data: *const f64,
+    n_vars: usize,
+    n_samples: usize,
+    lags: *const usize,
+    n_lags: usize,
+    k: usize,
+    target_idxs: *const usize,
+    n_targets: usize,
+    source_idxs: *const usize,
+    n_sources: usize,
+    mode: *const c_char,
+    model: *const c_char,
+    algorithm: usize,
+    p: f64,
+    out_asymptotic: *mut f64,
+) -> nthwise_status_t {
+    ffi_try(|| {
+        let d = unsafe { array2_from_ptr(data, n_vars, n_samples, "data")? };
+        let lg = unsafe { slice_from_ptr(lags, n_lags, "lags")? };
+        let tgts = unsafe { opt_slice_from_ptr(target_idxs, n_targets) };
+        let srcs = unsafe { opt_slice_from_ptr(source_idxs, n_sources) };
+        let md = unsafe { cstr_to_str(mode, "mode")? };
+        let mdl = unsafe { cstr_to_str(model, "model")? };
+        let res = impact::knn_information_impact(
+            &d, lg, k, tgts, srcs, md, mdl, "infinite", algorithm, p,
+        )
+        .map_err(err_comp)?;
+        unsafe { copy_to_out(out_asymptotic, &res.asymptotic, "out_asymptotic") }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_impact_neural_asymptotic(
+    data: *const f64,
+    n_samples: usize,
+    n_vars: usize,
+    lags: *const usize,
+    n_lags: usize,
+    target_idxs: *const usize,
+    n_targets: usize,
+    source_idxs: *const usize,
+    n_sources: usize,
+    mode: *const c_char,
+    model: *const c_char,
+    flow_cfg: *const nthwise_flow_config_t,
+    train_cfg: *const nthwise_train_config_t,
+    out_asymptotic: *mut f64,
+) -> nthwise_status_t {
+    ffi_try(|| {
+        let d = unsafe { array2_from_ptr(data, n_samples, n_vars, "data")? };
+        let lg = unsafe { slice_from_ptr(lags, n_lags, "lags")? };
+        let tgts = unsafe { opt_slice_from_ptr(target_idxs, n_targets) };
+        let srcs = unsafe { opt_slice_from_ptr(source_idxs, n_sources) };
+        let md = unsafe { cstr_to_str(mode, "mode")? };
+        let mdl = unsafe { cstr_to_str(model, "model")? };
+        let fc = resolve_flow_cfg(flow_cfg)?;
+        let tc = resolve_train_cfg(train_cfg)?;
+        let res =
+            impact::neural_information_impact(&d, lg, tgts, srcs, md, mdl, "infinite", &fc, &tc)
+                .map_err(err_comp)?;
+        unsafe { copy_to_out(out_asymptotic, &res.asymptotic, "out_asymptotic") }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_impact_mixed_asymptotic(
+    discrete_vars: *const i64,
+    n_disc: usize,
+    continuous_vars: *const f64,
+    n_cont: usize,
+    n_samples: usize,
+    lags: *const usize,
+    n_lags: usize,
+    target_idxs: *const usize,
+    n_targets: usize,
+    source_idxs: *const usize,
+    n_sources: usize,
+    mode: *const c_char,
+    model: *const c_char,
+    continuous_estimator: *const c_char,
+    k: usize,
+    out_asymptotic: *mut f64,
+) -> nthwise_status_t {
+    ffi_try(|| {
+        let dv = unsafe { array2_from_ptr(discrete_vars, n_disc, n_samples, "discrete_vars")? };
+        let cv = unsafe { array2_from_ptr(continuous_vars, n_cont, n_samples, "continuous_vars")? };
+        let lg = unsafe { slice_from_ptr(lags, n_lags, "lags")? };
+        let tgts = unsafe { opt_slice_from_ptr(target_idxs, n_targets) };
+        let srcs = unsafe { opt_slice_from_ptr(source_idxs, n_sources) };
+        let md = unsafe { cstr_to_str(mode, "mode")? };
+        let mdl = unsafe { cstr_to_str(model, "model")? };
+        let est = unsafe { cstr_to_str(continuous_estimator, "continuous_estimator")? };
+        let res = impact::mixed_information_impact(
+            &dv, &cv, lg, tgts, srcs, md, mdl, "infinite", est, k,
+        )
+        .map_err(err_comp)?;
+        unsafe { copy_to_out(out_asymptotic, &res.asymptotic, "out_asymptotic") }
+    })
+}

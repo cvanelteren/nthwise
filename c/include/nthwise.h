@@ -186,6 +186,13 @@ nthwise_status_t nthwise_decomp_representational_complexity(
     bool use_max,
     double *out_val
 );
+nthwise_status_t nthwise_representational_complexity_from_labels(
+    const char *const *atom_labels,
+    const double *values,
+    size_t n_atoms,
+    bool use_max,
+    double *out_val
+);
 
 /* =========================================================================
  * Lattices
@@ -505,6 +512,24 @@ nthwise_status_t nthwise_discrete_lz_delta_k(
     size_t n_samples,
     double *out_val
 );
+nthwise_status_t nthwise_discrete_lz_dual_total_correlation(
+    const int64_t *data,
+    size_t n_vars,
+    size_t n_samples,
+    double *out_val
+);
+nthwise_status_t nthwise_discrete_lz_s_information(
+    const int64_t *data,
+    size_t n_vars,
+    size_t n_samples,
+    double *out_val
+);
+nthwise_status_t nthwise_discrete_lz_o_information(
+    const int64_t *data,
+    size_t n_vars,
+    size_t n_samples,
+    double *out_val
+);
 nthwise_status_t nthwise_discrete_cross_lz_complexity(
     const uint64_t *x,
     size_t x_len,
@@ -750,6 +775,13 @@ nthwise_status_t nthwise_gaussian_local_dual_total_correlation(
     double *out_local
 );
 nthwise_status_t nthwise_gaussian_o_information(
+    const double *cov,
+    size_t n_vars,
+    const size_t *idxs,
+    size_t n_idxs,
+    double *out_val
+);
+nthwise_status_t nthwise_gaussian_neg_o_information(
     const double *cov,
     size_t n_vars,
     const size_t *idxs,
@@ -1161,6 +1193,32 @@ nthwise_status_t nthwise_knn_mutual_information(
     double *out_avg,
     double *out_local
 );
+nthwise_status_t nthwise_knn_mutual_information_1(
+    const size_t *idxs_x,
+    size_t n_x,
+    const size_t *idxs_y,
+    size_t n_y,
+    size_t k,
+    const double *data,
+    size_t n_vars,
+    size_t n_samples,
+    double p,
+    double *out_avg,
+    double *out_local
+);
+nthwise_status_t nthwise_knn_mutual_information_2(
+    const size_t *idxs_x,
+    size_t n_x,
+    const size_t *idxs_y,
+    size_t n_y,
+    size_t k,
+    const double *data,
+    size_t n_vars,
+    size_t n_samples,
+    double p,
+    double *out_avg,
+    double *out_local
+);
 nthwise_status_t nthwise_knn_conditional_mutual_information(
     const size_t *idxs_x,
     size_t n_x,
@@ -1197,6 +1255,34 @@ nthwise_status_t nthwise_knn_total_correlation(
     size_t algorithm,
     double *out_avg,
     double *out_local
+);
+nthwise_status_t nthwise_knn_total_correlation_1(
+    const double *data,
+    size_t n_vars,
+    size_t n_samples,
+    size_t k,
+    const size_t *idxs,
+    size_t n_idxs,
+    double *out_avg,
+    double *out_local
+);
+nthwise_status_t nthwise_knn_total_correlation_2(
+    const double *data,
+    size_t n_vars,
+    size_t n_samples,
+    size_t k,
+    const size_t *idxs,
+    size_t n_idxs,
+    double *out_avg,
+    double *out_local
+);
+nthwise_status_t nthwise_knn_local_precompute_sources(
+    const double *data,
+    size_t n_vars,
+    size_t n_samples,
+    size_t k,
+    double p,
+    double *out_values
 );
 nthwise_status_t nthwise_knn_dual_total_correlation(
     const double *data,
@@ -2822,6 +2908,101 @@ nthwise_status_t nthwise_impact_mixed(
     size_t k,
     nthwise_impact_result_t **out_res
 );
+nthwise_status_t nthwise_impact_from_conditional(
+    const double *conditionals_4d,
+    const double *snapshot_probs,
+    size_t n_snapshots,
+    size_t n_lags,
+    size_t n_nodes,
+    size_t n_states,
+    bool has_repeats,
+    size_t repeats,
+    const double *lags,
+    const char *model,
+    const char *horizon,
+    nthwise_impact_result_t **out_res,
+    double *out_px
+);
+nthwise_status_t nthwise_impact_discrete_asymptotic(
+    const int64_t *data,
+    size_t n_vars,
+    size_t n_samples,
+    const size_t *lags,
+    size_t n_lags,
+    const size_t *target_idxs,
+    size_t n_targets,
+    const size_t *source_idxs,
+    size_t n_sources,
+    const char *mode,
+    const char *model,
+    bool bias_correction,
+    double *out_asymptotic
+);
+nthwise_status_t nthwise_impact_gaussian_asymptotic(
+    const double *data,
+    size_t n_vars,
+    size_t n_samples,
+    const size_t *lags,
+    size_t n_lags,
+    const size_t *target_idxs,
+    size_t n_targets,
+    const size_t *source_idxs,
+    size_t n_sources,
+    const char *mode,
+    const char *model,
+    double *out_asymptotic
+);
+nthwise_status_t nthwise_impact_knn_asymptotic(
+    const double *data,
+    size_t n_vars,
+    size_t n_samples,
+    const size_t *lags,
+    size_t n_lags,
+    size_t k,
+    const size_t *target_idxs,
+    size_t n_targets,
+    const size_t *source_idxs,
+    size_t n_sources,
+    const char *mode,
+    const char *model,
+    size_t algorithm,
+    double p,
+    double *out_asymptotic
+);
+nthwise_status_t nthwise_impact_neural_asymptotic(
+    const double *data,
+    size_t n_samples,
+    size_t n_vars,
+    const size_t *lags,
+    size_t n_lags,
+    const size_t *target_idxs,
+    size_t n_targets,
+    const size_t *source_idxs,
+    size_t n_sources,
+    const char *mode,
+    const char *model,
+    const nthwise_flow_config_t *flow_cfg,
+    const nthwise_train_config_t *train_cfg,
+    double *out_asymptotic
+);
+nthwise_status_t nthwise_impact_mixed_asymptotic(
+    const int64_t *discrete_vars,
+    size_t n_disc,
+    const double *continuous_vars,
+    size_t n_cont,
+    size_t n_samples,
+    const size_t *lags,
+    size_t n_lags,
+    const size_t *target_idxs,
+    size_t n_targets,
+    const size_t *source_idxs,
+    size_t n_sources,
+    const char *mode,
+    const char *model,
+    const char *continuous_estimator,
+    size_t k,
+    double *out_asymptotic
+);
 
 /* =========================================================================
  * Embedding-based Partial Information Decomposition (ePID)
@@ -2922,6 +3103,13 @@ nthwise_status_t nthwise_epid_network(
 );
 nthwise_status_t nthwise_epid_amalgamate_pid(
     const nthwise_decomp_result_t *decomp,
+    size_t focal_idx,
+    nthwise_amalgamated_pid_t *out_res
+);
+nthwise_status_t nthwise_epid_amalgamate_pid_from_labels(
+    const char *const *atom_labels,
+    const double *values,
+    size_t n_atoms,
     size_t focal_idx,
     nthwise_amalgamated_pid_t *out_res
 );

@@ -1,6 +1,16 @@
 module KNN
 
-using ..Nthwise: _sym, _check, _to_rm2_f64, _from_rm2, _idx0, _idx0_opt, _extract_decomp, CIDepResult
+using ..Nthwise:
+    _sym,
+    _check,
+    _to_rm2_f64,
+    _from_rm2,
+    _idx0,
+    _idx0_opt,
+    _extract_decomp,
+    _extract_impact_result,
+    _representational_complexity,
+    CIDepResult
 
 function differential_entropy(
     data::AbstractMatrix{<:Real};
@@ -194,7 +204,7 @@ function idep_partial_information_decomposition(input_0, input_1, target, data::
     return (unq0 = r.unq0, unq1 = r.unq1, red = r.red, syn = r.syn)
 end
 
-function alpha_synergistic_entropy(data::AbstractMatrix{<:Real}, alpha::Integer; k::Integer = 3, idxs = nothing, num_samples::Union{Nothing, Integer} = nothing, definition::AbstractString = "hmin", p::Real = Inf, seed::Integer = 0)
+function alpha_synergistic_entropy(data::AbstractMatrix{<:Real}, alpha::Integer; k::Integer = 3, idxs = nothing, num_samples::Union{Nothing, Integer} = nothing, definition::AbstractString = "min", p::Real = Inf, seed::Integer = 0)
     db, nv, ns = _to_rm2_f64(data)
     iv, ip, il = _idx0_opt(idxs)
     avg = Ref{Float64}(0.0)
@@ -205,7 +215,7 @@ function alpha_synergistic_entropy(data::AbstractMatrix{<:Real}, alpha::Integer;
     return (local_values = loc, avg = avg[])
 end
 
-function partial_entropy_spectra(data::AbstractMatrix{<:Real}; k::Integer = 3, idxs = nothing, num_samples::Union{Nothing, Integer} = nothing, definition::AbstractString = "hmin", p::Real = Inf, seed::Integer = 0)
+function partial_entropy_spectra(data::AbstractMatrix{<:Real}; k::Integer = 3, idxs = nothing, num_samples::Union{Nothing, Integer} = nothing, definition::AbstractString = "min", p::Real = Inf, seed::Integer = 0)
     db, nv, ns = _to_rm2_f64(data)
     iv, ip, il = _idx0_opt(idxs)
     d = idxs === nothing ? Int(nv) : length(iv)
@@ -217,7 +227,7 @@ function partial_entropy_spectra(data::AbstractMatrix{<:Real}; k::Integer = 3, i
     return (local_values = _from_rm2(loc, d, ns), avg = avg)
 end
 
-function partial_kullback_leibler_spectra(posterior_data::AbstractMatrix{<:Real}, prior_data::AbstractMatrix{<:Real}; k::Integer = 3, idxs = nothing, num_samples::Union{Nothing, Integer} = nothing, definition::AbstractString = "hmin", p::Real = Inf, seed::Integer = 0)
+function partial_kullback_leibler_spectra(posterior_data::AbstractMatrix{<:Real}, prior_data::AbstractMatrix{<:Real}; k::Integer = 3, idxs = nothing, num_samples::Union{Nothing, Integer} = nothing, definition::AbstractString = "min", p::Real = Inf, seed::Integer = 0)
     pb, nv, npost = _to_rm2_f64(posterior_data)
     qb, nv2, nprior = _to_rm2_f64(prior_data)
     nv == nv2 || throw(ArgumentError("posterior and prior must have identical rows"))
@@ -231,7 +241,7 @@ function partial_kullback_leibler_spectra(posterior_data::AbstractMatrix{<:Real}
     return (local_values = _from_rm2(loc, d, npost), avg = avg)
 end
 
-function partial_total_correlation_spectra(data::AbstractMatrix{<:Real}; k::Integer = 3, idxs = nothing, num_samples::Union{Nothing, Integer} = nothing, definition::AbstractString = "hmin", p::Real = Inf, seed::Integer = 0)
+function partial_total_correlation_spectra(data::AbstractMatrix{<:Real}; k::Integer = 3, idxs = nothing, num_samples::Union{Nothing, Integer} = nothing, definition::AbstractString = "min", p::Real = Inf, seed::Integer = 0)
     db, nv, ns = _to_rm2_f64(data)
     iv, ip, il = _idx0_opt(idxs)
     d = idxs === nothing ? Int(nv) : length(iv)
@@ -243,7 +253,7 @@ function partial_total_correlation_spectra(data::AbstractMatrix{<:Real}; k::Inte
     return (local_values = _from_rm2(loc, d, ns), avg = avg)
 end
 
-function partial_information_spectra(inputs, target, data::AbstractMatrix{<:Real}; k::Integer = 3, num_samples::Union{Nothing, Integer} = nothing, definition::AbstractString = "hmin", p::Real = Inf, seed::Integer = 0)
+function partial_information_spectra(inputs, target, data::AbstractMatrix{<:Real}; k::Integer = 3, num_samples::Union{Nothing, Integer} = nothing, definition::AbstractString = "min", p::Real = Inf, seed::Integer = 0)
     inp, tgt = _idx0(inputs), _idx0(target)
     db, nv, ns = _to_rm2_f64(data)
     d = length(inp)
@@ -293,12 +303,119 @@ function mutual_information_rate(idxs_x, idxs_y, data::AbstractMatrix{<:Real}; k
     return (local_values = loc, avg = avg[])
 end
 
+mutual_information_1(idxs_x, idxs_y, data::AbstractMatrix{<:Real}; k::Integer = 3, p::Real = Inf) =
+    mutual_information(idxs_x, idxs_y, data; k = k, algorithm = 1, p = p)
+
+mutual_information_2(idxs_x, idxs_y, data::AbstractMatrix{<:Real}; k::Integer = 3, p::Real = Inf) =
+    mutual_information(idxs_x, idxs_y, data; k = k, algorithm = 2, p = p)
+
+total_correlation_1(data::AbstractMatrix{<:Real}; k::Integer = 3, idxs = nothing) =
+    total_correlation(data; k = k, idxs = idxs, algorithm = 1)
+
+total_correlation_2(data::AbstractMatrix{<:Real}; k::Integer = 3, idxs = nothing) =
+    total_correlation(data; k = k, idxs = idxs, algorithm = 2)
+
+function local_precompute_sources(
+    data::AbstractMatrix{<:Real};
+    k::Integer = 5,
+    p::Real = Inf,
+)::Dict{Tuple{Vararg{Int}}, Vector{Float64}}
+    db, nv, ns = _to_rm2_f64(data)
+    d = Int(nv)
+    n_subsets = (1 << d) - 1
+    buf = Vector{Float64}(undef, n_subsets * Int(ns))
+    _check(ccall(_sym(:nthwise_knn_local_precompute_sources), Int32, (Ptr{Float64}, Csize_t, Csize_t, Csize_t, Float64, Ptr{Float64}), db, nv, ns, Csize_t(k), Float64(p), buf))
+    out = Dict{Tuple{Vararg{Int}}, Vector{Float64}}()
+    n_s = Int(ns)
+    for mask in 1:n_subsets
+        key = Tuple(i for i in 1:d if ((mask >> (i - 1)) & 1) != 0)
+        offset = (mask - 1) * n_s
+        out[key] = buf[offset + 1:offset + n_s]
+    end
+    return out
+end
+
+representational_complexity(avg::AbstractDict; comparator = min)::Float64 =
+    _representational_complexity(avg; comparator = comparator)
+
+function information_decay(
+    data::AbstractMatrix{<:Real};
+    lags = 1:16,
+    k::Integer = 5,
+    target_idxs = nothing,
+    source_idxs = nothing,
+    mode::AbstractString = "node_to_system",
+    algorithm::Integer = 1,
+    p::Real = Inf,
+)::Matrix{Float64}
+    db, nv, ns = _to_rm2_f64(data)
+    lg = Csize_t.(collect(lags))
+    tv, tp, tl = _idx0_opt(target_idxs)
+    sv, sp, sl = _idx0_opt(source_idxs)
+    n_out = target_idxs === nothing ? Int(nv) : length(tv)
+    out = Vector{Float64}(undef, n_out * length(lg))
+    GC.@preserve tv sv begin
+        _check(ccall(_sym(:nthwise_impact_knn_decay), Int32, (Ptr{Float64}, Csize_t, Csize_t, Ptr{Csize_t}, Csize_t, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Cstring, Csize_t, Float64, Ptr{Float64}), db, nv, ns, lg, Csize_t(length(lg)), Csize_t(k), tp, tl, sp, sl, String(mode), Csize_t(algorithm), Float64(p), out))
+    end
+    return _from_rm2(out, n_out, length(lg))
+end
+
+function information_impact(
+    data::AbstractMatrix{<:Real};
+    lags = 1:16,
+    k::Integer = 5,
+    target_idxs = nothing,
+    source_idxs = nothing,
+    mode::AbstractString = "node_to_system",
+    model::AbstractString = "double_exp",
+    horizon::AbstractString = "infinite",
+    algorithm::Integer = 1,
+    p::Real = Inf,
+)
+    db, nv, ns = _to_rm2_f64(data)
+    lg = Csize_t.(collect(lags))
+    tv, tp, tl = _idx0_opt(target_idxs)
+    sv, sp, sl = _idx0_opt(source_idxs)
+    ref = Ref{Ptr{Cvoid}}(C_NULL)
+    GC.@preserve tv sv begin
+        _check(ccall(_sym(:nthwise_impact_knn), Int32, (Ptr{Float64}, Csize_t, Csize_t, Ptr{Csize_t}, Csize_t, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Cstring, Cstring, Cstring, Csize_t, Float64, Ref{Ptr{Cvoid}}), db, nv, ns, lg, Csize_t(length(lg)), Csize_t(k), tp, tl, sp, sl, String(mode), String(model), String(horizon), Csize_t(algorithm), Float64(p), ref))
+    end
+    return _extract_impact_result(ref[])
+end
+
+function asymptotic_information(
+    data::AbstractMatrix{<:Real};
+    lags = 1:16,
+    k::Integer = 5,
+    target_idxs = nothing,
+    source_idxs = nothing,
+    mode::AbstractString = "node_to_system",
+    model::AbstractString = "double_exp",
+    algorithm::Integer = 1,
+    p::Real = Inf,
+)::Vector{Float64}
+    db, nv, ns = _to_rm2_f64(data)
+    lg = Csize_t.(collect(lags))
+    tv, tp, tl = _idx0_opt(target_idxs)
+    sv, sp, sl = _idx0_opt(source_idxs)
+    n_out = target_idxs === nothing ? Int(nv) : length(tv)
+    out = Vector{Float64}(undef, n_out)
+    GC.@preserve tv sv begin
+        _check(ccall(_sym(:nthwise_impact_knn_asymptotic), Int32, (Ptr{Float64}, Csize_t, Csize_t, Ptr{Csize_t}, Csize_t, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Cstring, Cstring, Csize_t, Float64, Ptr{Float64}), db, nv, ns, lg, Csize_t(length(lg)), Csize_t(k), tp, tl, sp, sl, String(mode), String(model), Csize_t(algorithm), Float64(p), out))
+    end
+    return out
+end
+
 export differential_entropy,
     conditional_entropy,
     mutual_information,
+    mutual_information_1,
+    mutual_information_2,
     conditional_mutual_information,
     kullback_leibler_divergence,
     total_correlation,
+    total_correlation_1,
+    total_correlation_2,
     dual_total_correlation,
     s_information,
     o_information,
@@ -306,10 +423,12 @@ export differential_entropy,
     co_information,
     tse_complexity,
     connected_information,
+    local_precompute_sources,
     partial_entropy_decomposition,
     partial_information_decomposition,
     integrated_information_decomposition,
     generalized_information_decomposition,
+    representational_complexity,
     idep_partial_information_decomposition,
     alpha_synergistic_entropy,
     partial_entropy_spectra,
@@ -323,6 +442,9 @@ export differential_entropy,
     total_correlation_rate,
     dual_total_correlation_rate,
     s_information_rate,
-    o_information_rate
+    o_information_rate,
+    information_decay,
+    information_impact,
+    asymptotic_information
 
 end # module KNN

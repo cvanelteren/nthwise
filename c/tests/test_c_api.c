@@ -364,6 +364,87 @@ static void test_impact_and_epid(void) {
     CHECK_NEAR(syn_mat[0 * 3 + 2], 1.0, 1e-6);
     nthwise_epid_network_result_free(net);
 
+    /* Label-based representational complexity & PID amalgamation */
+    const char *atom_labels[4] = {"((0,), (1,))", "((0,),)", "((1,),)", "((0, 1),)"};
+    const double atom_vals[4] = {0.0, 0.0, 0.0, 1.0};
+    double rc_min = 0.0;
+    CHECK_OK(nthwise_representational_complexity_from_labels(atom_labels, atom_vals, 4, false, &rc_min));
+    CHECK_NEAR(rc_min, 2.0, 1e-12);
+    nthwise_amalgamated_pid_t amalg;
+    CHECK_OK(nthwise_epid_amalgamate_pid_from_labels(atom_labels, atom_vals, 4, 0, &amalg));
+    CHECK_NEAR(amalg.synergistic, 1.0, 1e-12);
+    CHECK_NEAR(amalg.redundant, 0.0, 1e-12);
+
+    /* Discrete LZ higher-order wrappers */
+    double lz_dtc = 0.0, lz_si = 0.0, lz_oi = 0.0;
+    CHECK_OK(nthwise_discrete_lz_dual_total_correlation(data, 3, n, &lz_dtc));
+    CHECK_OK(nthwise_discrete_lz_s_information(data, 3, n, &lz_si));
+    CHECK_OK(nthwise_discrete_lz_o_information(data, 3, n, &lz_oi));
+    CHECK(isfinite(lz_dtc) && isfinite(lz_si) && isfinite(lz_oi));
+
+    /* Gaussian neg_o_information */
+    double cov4[16];
+    for (size_t i = 0; i < 4; ++i) {
+        for (size_t j = 0; j < 4; ++j) {
+            cov4[i * 4 + j] = (i == j) ? 1.0 : 0.5;
+        }
+    }
+    double oi = 0.0, neg_oi = 0.0;
+    CHECK_OK(nthwise_gaussian_o_information(cov4, 4, NULL, 0, &oi));
+    CHECK_OK(nthwise_gaussian_neg_o_information(cov4, 4, NULL, 0, &neg_oi));
+    CHECK_NEAR(neg_oi, -oi, 1e-12);
+
+    /* KNN MI 1/2, TC 1/2, local_precompute_sources */
+    const size_t n_knn = 80;
+    double *kdata = (double *)malloc(2 * n_knn * sizeof(double));
+    CHECK(kdata != NULL);
+    for (size_t t = 0; t < n_knn; ++t) {
+        double x = sin((double)t * 0.37) + 0.2 * cos((double)t * 1.13);
+        double y = 0.7 * x + 0.3 * sin((double)t * 2.17);
+        kdata[0 * n_knn + t] = x;
+        kdata[1 * n_knn + t] = y;
+    }
+    size_t ix0 = 0, iy1 = 1;
+    double mi1 = 0.0, mi2 = 0.0, tc1 = 0.0, tc2 = 0.0;
+    CHECK_OK(nthwise_knn_mutual_information_1(&ix0, 1, &iy1, 1, 5, kdata, 2, n_knn, INFINITY, &mi1, NULL));
+    CHECK_OK(nthwise_knn_mutual_information_2(&ix0, 1, &iy1, 1, 5, kdata, 2, n_knn, INFINITY, &mi2, NULL));
+    CHECK_OK(nthwise_knn_total_correlation_1(kdata, 2, n_knn, 5, NULL, 0, &tc1, NULL));
+    CHECK_OK(nthwise_knn_total_correlation_2(kdata, 2, n_knn, 5, NULL, 0, &tc2, NULL));
+    CHECK(isfinite(mi1) && isfinite(mi2) && isfinite(tc1) && isfinite(tc2));
+    double *pre = (double *)malloc(3 * n_knn * sizeof(double));
+    CHECK(pre != NULL);
+    CHECK_OK(nthwise_knn_local_precompute_sources(kdata, 2, n_knn, 5, INFINITY, pre));
+    CHECK(isfinite(pre[0]) && isfinite(pre[2 * n_knn]));
+    free(pre);
+    free(kdata);
+
+    /* Impact from conditional & discrete asymptotic */
+    const size_t n_snaps = 2, n_lg = 4, n_nd = 2, n_st = 2;
+    double conds[2 * 4 * 2 * 2];
+    for (size_t s = 0; s < n_snaps; ++s) {
+        for (size_t l = 0; l < n_lg; ++l) {
+            double p0 = (s == 0) ? (0.9 - 0.1 * (double)l) : (0.1 + 0.1 * (double)l);
+            for (size_t nd = 0; nd < n_nd; ++nd) {
+                size_t base = ((s * n_lg + l) * n_nd + nd) * n_st;
+                conds[base + 0] = p0;
+                conds[base + 1] = 1.0 - p0;
+            }
+        }
+    }
+    double snap_p[2] = {0.5, 0.5};
+    double px_out[4 * 2 * 2];
+    nthwise_impact_result_t *cond_res = NULL;
+    CHECK_OK(nthwise_impact_from_conditional(
+        conds, snap_p, n_snaps, n_lg, n_nd, n_st, false, 0, NULL, "single_exp", "infinite", &cond_res, px_out));
+    CHECK(nthwise_impact_result_n_nodes(cond_res) == 2);
+    nthwise_impact_result_free(cond_res);
+
+    size_t d_lags[4] = {0, 1, 2, 3};
+    double d_asym[3];
+    CHECK_OK(nthwise_impact_discrete_asymptotic(
+        data, 3, n, d_lags, 4, NULL, 0, NULL, 0, "node_to_system", "single_exp", false, d_asym));
+    CHECK(isfinite(d_asym[0]) && isfinite(d_asym[1]) && isfinite(d_asym[2]));
+
     free(data);
 }
 

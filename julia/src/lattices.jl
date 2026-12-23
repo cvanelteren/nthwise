@@ -108,9 +108,14 @@ function mobius_inversion(l::Lattice, total_info::AbstractMatrix{<:Real})::Matri
     return _from_rm2(out, nn, ns)
 end
 
+const load_lattice = build_single_lattice
+const construct_product_lattice = build_product_lattice
+
 export Lattice,
     build_single_lattice,
     build_product_lattice,
+    load_lattice,
+    construct_product_lattice,
     is_product,
     top_idx,
     bottom_idx,

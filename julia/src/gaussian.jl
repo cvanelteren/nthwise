@@ -1,6 +1,17 @@
 module Gaussian
 
-using ..Nthwise: _sym, _check, _to_rm2_f64, _from_rm2, _from_rm3, _idx0, _idx0_opt, _extract_decomp, CIDepResult
+using ..Nthwise:
+    _sym,
+    _check,
+    _to_rm2_f64,
+    _from_rm2,
+    _from_rm3,
+    _idx0,
+    _idx0_opt,
+    _extract_decomp,
+    _extract_impact_result,
+    _representational_complexity,
+    CIDepResult
 
 function estimate_covariance(data::AbstractMatrix{<:Real})::Matrix{Float64}
     buf, nv, ns = _to_rm2_f64(data)
@@ -391,7 +402,7 @@ function alpha_synergistic_entropy(
     cov = nothing,
     idxs = nothing,
     num_samples::Union{Nothing, Integer} = nothing,
-    definition::AbstractString = "hmin",
+    definition::AbstractString = "min",
     seed::Integer = 0,
 )
     db, nv, ns = _to_rm2_f64(data)
@@ -418,7 +429,7 @@ function partial_entropy_spectra(
     cov = nothing,
     idxs = nothing,
     num_samples::Union{Nothing, Integer} = nothing,
-    definition::AbstractString = "hmin",
+    definition::AbstractString = "min",
     seed::Integer = 0,
 )
     db, nv, ns = _to_rm2_f64(data)
@@ -447,7 +458,7 @@ function partial_kullback_leibler_spectra(
     cov_prior::AbstractMatrix{<:Real};
     idxs = nothing,
     num_samples::Union{Nothing, Integer} = nothing,
-    definition::AbstractString = "hmin",
+    definition::AbstractString = "min",
     seed::Integer = 0,
 )
     db, nv, ns = _to_rm2_f64(data)
@@ -476,7 +487,7 @@ function partial_total_correlation_spectra(
     cov = nothing,
     idxs = nothing,
     num_samples::Union{Nothing, Integer} = nothing,
-    definition::AbstractString = "hmin",
+    definition::AbstractString = "min",
     seed::Integer = 0,
 )
     db, nv, ns = _to_rm2_f64(data)
@@ -505,7 +516,7 @@ function partial_information_spectra(
     data::AbstractMatrix{<:Real};
     cov = nothing,
     num_samples::Union{Nothing, Integer} = nothing,
-    definition::AbstractString = "hmin",
+    definition::AbstractString = "min",
     seed::Integer = 0,
 )
     inp, tgt = _idx0(inputs), _idx0(target)
@@ -670,6 +681,78 @@ function simulated_annealing(
     end
 end
 
+function neg_o_information(cov::AbstractMatrix{<:Real}; idxs = nothing)::Float64
+    cb, nv, _ = _to_rm2_f64(cov)
+    iv, ip, il = _idx0_opt(idxs)
+    out = Ref{Float64}(0.0)
+    GC.@preserve iv begin
+        _check(ccall(_sym(:nthwise_gaussian_neg_o_information), Int32, (Ptr{Float64}, Csize_t, Ptr{Csize_t}, Csize_t, Ref{Float64}), cb, nv, ip, il, out))
+    end
+    return out[]
+end
+
+representational_complexity(avg::AbstractDict; comparator = min)::Float64 =
+    _representational_complexity(avg; comparator = comparator)
+
+function information_decay(
+    data::AbstractMatrix{<:Real};
+    lags = 1:16,
+    target_idxs = nothing,
+    source_idxs = nothing,
+    mode::AbstractString = "node_to_system",
+)::Matrix{Float64}
+    db, nv, ns = _to_rm2_f64(data)
+    lg = Csize_t.(collect(lags))
+    tv, tp, tl = _idx0_opt(target_idxs)
+    sv, sp, sl = _idx0_opt(source_idxs)
+    n_out = target_idxs === nothing ? Int(nv) : length(tv)
+    out = Vector{Float64}(undef, n_out * length(lg))
+    GC.@preserve tv sv begin
+        _check(ccall(_sym(:nthwise_impact_gaussian_decay), Int32, (Ptr{Float64}, Csize_t, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Cstring, Ptr{Float64}), db, nv, ns, lg, Csize_t(length(lg)), tp, tl, sp, sl, String(mode), out))
+    end
+    return _from_rm2(out, n_out, length(lg))
+end
+
+function information_impact(
+    data::AbstractMatrix{<:Real};
+    lags = 1:16,
+    target_idxs = nothing,
+    source_idxs = nothing,
+    mode::AbstractString = "node_to_system",
+    model::AbstractString = "double_exp",
+    horizon::AbstractString = "infinite",
+)
+    db, nv, ns = _to_rm2_f64(data)
+    lg = Csize_t.(collect(lags))
+    tv, tp, tl = _idx0_opt(target_idxs)
+    sv, sp, sl = _idx0_opt(source_idxs)
+    ref = Ref{Ptr{Cvoid}}(C_NULL)
+    GC.@preserve tv sv begin
+        _check(ccall(_sym(:nthwise_impact_gaussian), Int32, (Ptr{Float64}, Csize_t, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Cstring, Cstring, Cstring, Ref{Ptr{Cvoid}}), db, nv, ns, lg, Csize_t(length(lg)), tp, tl, sp, sl, String(mode), String(model), String(horizon), ref))
+    end
+    return _extract_impact_result(ref[])
+end
+
+function asymptotic_information(
+    data::AbstractMatrix{<:Real};
+    lags = 1:16,
+    target_idxs = nothing,
+    source_idxs = nothing,
+    mode::AbstractString = "node_to_system",
+    model::AbstractString = "double_exp",
+)::Vector{Float64}
+    db, nv, ns = _to_rm2_f64(data)
+    lg = Csize_t.(collect(lags))
+    tv, tp, tl = _idx0_opt(target_idxs)
+    sv, sp, sl = _idx0_opt(source_idxs)
+    n_out = target_idxs === nothing ? Int(nv) : length(tv)
+    out = Vector{Float64}(undef, n_out)
+    GC.@preserve tv sv begin
+        _check(ccall(_sym(:nthwise_impact_gaussian_asymptotic), Int32, (Ptr{Float64}, Csize_t, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Cstring, Cstring, Ptr{Float64}), db, nv, ns, lg, Csize_t(length(lg)), tp, tl, sp, sl, String(mode), String(model), out))
+    end
+    return out
+end
+
 export estimate_covariance,
     covariance_to_correlation,
     correlation_to_mutual_information,
@@ -694,6 +777,7 @@ export estimate_covariance,
     local_dual_total_correlation,
     o_information,
     local_o_information,
+    neg_o_information,
     description_complexity,
     local_description_complexity,
     co_information,
@@ -704,6 +788,7 @@ export estimate_covariance,
     partial_information_decomposition,
     integrated_information_decomposition,
     generalized_information_decomposition,
+    representational_complexity,
     idep_partial_information_decomposition,
     alpha_synergistic_entropy,
     partial_entropy_spectra,
@@ -719,6 +804,9 @@ export estimate_covariance,
     s_information_rate,
     dual_total_correlation_rate,
     o_information_rate,
+    information_decay,
+    information_impact,
+    asymptotic_information,
     constrained_maximum_entropy_covariance,
     irreducible_synergy,
     simulated_annealing

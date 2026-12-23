@@ -436,6 +436,25 @@ gauss_cov_measure!(nthwise_gaussian_dual_total_correlation, gaussian::dual_total
 gauss_local_measure!(nthwise_gaussian_local_dual_total_correlation, gaussian::local_dual_total_correlation);
 gauss_cov_measure!(nthwise_gaussian_o_information, gaussian::o_information);
 gauss_local_measure!(nthwise_gaussian_local_o_information, gaussian::local_o_information);
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_gaussian_neg_o_information(
+    cov: *const f64,
+    n_vars: usize,
+    idxs: *const usize,
+    n_idxs: usize,
+    out_val: *mut f64,
+) -> nthwise_status_t {
+    ffi_try(|| {
+        if out_val.is_null() {
+            return Err(err_null("out_val"));
+        }
+        let c = unsafe { array2_from_ptr(cov, n_vars, n_vars, "cov")? };
+        let id = unsafe { opt_slice_from_ptr(idxs, n_idxs) };
+        unsafe { *out_val = -gaussian::o_information(&c, id) };
+        Ok(())
+    })
+}
 gauss_cov_measure!(nthwise_gaussian_description_complexity, gaussian::description_complexity);
 gauss_local_measure!(nthwise_gaussian_local_description_complexity, gaussian::local_description_complexity);
 gauss_local_measure!(nthwise_gaussian_local_co_information, gaussian::local_co_information);

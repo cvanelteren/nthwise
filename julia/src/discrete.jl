@@ -1,6 +1,16 @@
 module Discrete
 
-using ..Nthwise: _sym, _check, _to_rm2_i64, _from_rm2, _idx0, _extract_decomp, CIDepResult
+using ..Nthwise:
+    _sym,
+    _check,
+    _to_rm2_i64,
+    _from_rm2,
+    _idx0,
+    _idx0_opt,
+    _extract_decomp,
+    _extract_impact_result,
+    _representational_complexity,
+    CIDepResult
 
 mutable struct DiscreteDist
     ptr::Ptr{Cvoid}
@@ -513,7 +523,7 @@ function alpha_synergistic_entropy(
     dist,
     alpha::Integer;
     num_samples::Union{Nothing, Integer} = nothing,
-    definition::AbstractString = "hmin",
+    definition::AbstractString = "min",
     seed::Integer = 0,
 )
     d = _as_dist(dist)
@@ -540,7 +550,7 @@ end
 function partial_entropy_spectra(
     dist;
     num_samples::Union{Nothing, Integer} = nothing,
-    definition::AbstractString = "hmin",
+    definition::AbstractString = "min",
     seed::Integer = 0,
 )
     d = _as_dist(dist)
@@ -568,7 +578,7 @@ function partial_kullback_leibler_spectra(
     post,
     prior;
     num_samples::Union{Nothing, Integer} = nothing,
-    definition::AbstractString = "hmin",
+    definition::AbstractString = "min",
     seed::Integer = 0,
 )
     p = _as_dist(post)
@@ -597,7 +607,7 @@ end
 function partial_total_correlation_spectra(
     dist;
     num_samples::Union{Nothing, Integer} = nothing,
-    definition::AbstractString = "hmin",
+    definition::AbstractString = "min",
     seed::Integer = 0,
 )
     d = _as_dist(dist)
@@ -821,6 +831,92 @@ function panzeri_treves_mutual_information(idxs_x, idxs_y, data::AbstractMatrix{
     return out[]
 end
 
+representational_complexity(avg::AbstractDict; comparator = min)::Float64 =
+    _representational_complexity(avg; comparator = comparator)
+
+function information_decay(
+    data::AbstractMatrix{<:Integer};
+    lags = 0:15,
+    target_idxs = nothing,
+    source_idxs = nothing,
+    mode::AbstractString = "node_to_system",
+    bias_correction::Bool = false,
+)::Matrix{Float64}
+    db, nv, ns = _to_rm2_i64(data)
+    lg = Csize_t.(collect(lags))
+    tv, tp, tl = _idx0_opt(target_idxs)
+    sv, sp, sl = _idx0_opt(source_idxs)
+    n_out = target_idxs === nothing ? Int(nv) : length(tv)
+    out = Vector{Float64}(undef, n_out * length(lg))
+    GC.@preserve tv sv begin
+        _check(
+            ccall(
+                _sym(:nthwise_impact_discrete_decay),
+                Int32,
+                (Ptr{Int64}, Csize_t, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Cstring, Bool, Ptr{Float64}),
+                db, nv, ns, lg, Csize_t(length(lg)), tp, tl, sp, sl, String(mode), bias_correction, out,
+            ),
+        )
+    end
+    return _from_rm2(out, n_out, length(lg))
+end
+
+function information_impact(
+    data::AbstractMatrix{<:Integer};
+    lags = 0:15,
+    target_idxs = nothing,
+    source_idxs = nothing,
+    mode::AbstractString = "node_to_system",
+    model::AbstractString = "double_exp",
+    horizon::AbstractString = "infinite",
+    bias_correction::Bool = false,
+)
+    db, nv, ns = _to_rm2_i64(data)
+    lg = Csize_t.(collect(lags))
+    tv, tp, tl = _idx0_opt(target_idxs)
+    sv, sp, sl = _idx0_opt(source_idxs)
+    ref = Ref{Ptr{Cvoid}}(C_NULL)
+    GC.@preserve tv sv begin
+        _check(
+            ccall(
+                _sym(:nthwise_impact_discrete),
+                Int32,
+                (Ptr{Int64}, Csize_t, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Cstring, Cstring, Cstring, Bool, Ref{Ptr{Cvoid}}),
+                db, nv, ns, lg, Csize_t(length(lg)), tp, tl, sp, sl, String(mode), String(model), String(horizon), bias_correction, ref,
+            ),
+        )
+    end
+    return _extract_impact_result(ref[])
+end
+
+function asymptotic_information(
+    data::AbstractMatrix{<:Integer};
+    lags = 0:15,
+    target_idxs = nothing,
+    source_idxs = nothing,
+    mode::AbstractString = "node_to_system",
+    model::AbstractString = "double_exp",
+    bias_correction::Bool = false,
+)::Vector{Float64}
+    db, nv, ns = _to_rm2_i64(data)
+    lg = Csize_t.(collect(lags))
+    tv, tp, tl = _idx0_opt(target_idxs)
+    sv, sp, sl = _idx0_opt(source_idxs)
+    n_out = target_idxs === nothing ? Int(nv) : length(tv)
+    out = Vector{Float64}(undef, n_out)
+    GC.@preserve tv sv begin
+        _check(
+            ccall(
+                _sym(:nthwise_impact_discrete_asymptotic),
+                Int32,
+                (Ptr{Int64}, Csize_t, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Ptr{Csize_t}, Csize_t, Cstring, Cstring, Bool, Ptr{Float64}),
+                db, nv, ns, lg, Csize_t(length(lg)), tp, tl, sp, sl, String(mode), String(model), bias_correction, out,
+            ),
+        )
+    end
+    return out
+end
+
 export DiscreteDist,
     n_states,
     n_vars,
@@ -848,6 +944,7 @@ export DiscreteDist,
     partial_information_decomposition,
     integrated_information_decomposition,
     generalized_information_decomposition,
+    representational_complexity,
     idep_partial_information_decomposition,
     alpha_synergistic_entropy,
     partial_entropy_spectra,
@@ -863,6 +960,9 @@ export DiscreteDist,
     lempel_ziv_s_information,
     lempel_ziv_o_information,
     cross_lempel_ziv_complexity,
+    information_decay,
+    information_impact,
+    asymptotic_information,
     miller_madow_entropy,
     grassberger_entropy,
     chao_shen_entropy,

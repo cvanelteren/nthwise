@@ -153,5 +153,93 @@ using Nthwise.EPID
         net = EPID.epid_network(data; redundancy = "mmi", max_cardinality = nothing)
         @test size(net.synergistic) == (3, 3)
         @test isapprox(net.synergistic[1, 3], 1.0; atol = 1e-6)
+
+        xor_dict = Dict(
+            (0, 0, 0) => 0.25,
+            (0, 1, 1) => 0.25,
+            (1, 0, 1) => 0.25,
+            (1, 1, 0) => 0.25,
+        )
+        pid = Discrete.partial_information_decomposition([1, 2], [3], xor_dict; redundancy_function = "imin")
+        @test isapprox(Discrete.representational_complexity(pid.avg), 2.0; atol = 1e-12)
+        amalg = EPID.amalgamate_multivariate_pid(pid.avg, 1)
+        @test isapprox(amalg.synergistic, 1.0; atol = 1e-12)
+        @test isapprox(amalg.redundant, 0.0; atol = 1e-12)
+
+        # Lattices Python-parity aliases
+        @test length(Lattices.load_lattice(2)) == 4
+        @test length(Lattices.construct_product_lattice(2, 2)) == 16
+
+        # Discrete temporal impact + asymptotic
+        d_dec = Discrete.information_decay(data; lags = 0:3)
+        @test size(d_dec) == (3, 4)
+        d_imp = Discrete.information_impact(data; lags = 0:3, model = "single_exp")
+        @test length(d_imp.asymptotic) == 3
+        d_asym = Discrete.asymptotic_information(data; lags = 0:3, model = "single_exp")
+        @test isapprox(d_asym, d_imp.asymptotic; atol = 1e-12)
+
+        # Gaussian neg_o_information & temporal impact
+        cov4 = [i == j ? 1.0 : 0.5 for i in 1:4, j in 1:4]
+        @test isapprox(Gaussian.neg_o_information(cov4), -Gaussian.o_information(cov4); atol = 1e-12)
+        g_ts = [sin(0.2 * t + i) + 0.1 * cos(0.7 * t * i) for i in 1:2, t in 1:80]
+        g_dec = Gaussian.information_decay(g_ts; lags = 1:4)
+        @test size(g_dec) == (2, 4)
+        g_asym = Gaussian.asymptotic_information(g_ts; lags = 1:4, model = "single_exp")
+        @test length(g_asym) == 2
+
+        # KNN aliases, local_precompute_sources, and temporal impact
+        @test isapprox(KNN.mutual_information_1([1], [2], g_ts; k = 5).avg, KNN.mutual_information([1], [2], g_ts; k = 5, algorithm = 1).avg; atol = 1e-12)
+        @test isapprox(KNN.mutual_information_2([1], [2], g_ts; k = 5).avg, KNN.mutual_information([1], [2], g_ts; k = 5, algorithm = 2).avg; atol = 1e-12)
+        @test isapprox(KNN.total_correlation_1(g_ts; k = 5).avg, KNN.total_correlation(g_ts; k = 5, algorithm = 1).avg; atol = 1e-12)
+        @test isapprox(KNN.total_correlation_2(g_ts; k = 5).avg, KNN.total_correlation(g_ts; k = 5, algorithm = 2).avg; atol = 1e-12)
+        pre = KNN.local_precompute_sources(g_ts; k = 5)
+        @test length(pre) == 3 && haskey(pre, (1, 2))
+        k_dec = KNN.information_decay(g_ts; lags = 1:3, k = 5)
+        @test size(k_dec) == (2, 3)
+
+        # Mixed newly added measures (spectra, mi_rate, tse, information_decay)
+        disc_m = Matrix{Int64}(undef, 1, 80)
+        cont_m = Matrix{Float64}(undef, 2, 80)
+        for t in 1:80
+            disc_m[1, t] = Int64(t % 2)
+            cont_m[1, t] = (t % 2 == 1 ? 1.5 : -1.5) + 0.3 * sin(0.31 * t)
+            cont_m[2, t] = 0.5 * cont_m[1, t] + 0.4 * cos(0.53 * t)
+        end
+        @test isfinite(Mixed.tse_complexity(disc_m, cont_m))
+        @test length(Mixed.partial_entropy_spectra(disc_m, cont_m).avg) == 3
+        @test isfinite(Mixed.mutual_information_rate([1], [2], disc_m, cont_m; lag = 1).avg)
+        @test size(Mixed.information_decay(disc_m, cont_m; lags = 1:3)) == (3, 3)
+
+        # Neural lifecycle aliases & newly added measures
+        nf = Neural.initialize_flow(2; num_layers = 2, hidden_features = 8, seed = 3)
+        data_sv = permutedims(g_ts)
+        Neural.train_flow(nf, data_sv; batch_size = 32, num_epochs = 4, seed = 3)
+        @test isfinite(Neural.evaluate_flow(nf, data_sv).avg)
+        fc = Neural.FlowConfig(num_layers = 1, hidden_features = 8, seed = 3)
+        tc = Neural.TrainConfig(batch_size = 32, num_epochs = 4, seed = 3)
+        @test length(Neural.partial_entropy_spectra([1, 2], data_sv; flow_config = fc, train_config = tc).avg) == 2
+        @test isfinite(Neural.differential_entropy_rate([1], data_sv; lag = 1, flow_config = fc, train_config = tc).avg)
+
+        # Impact conditional, pt_bayescount, panzeri_treves_decay_bias, hellinger_distance, partitioned
+        c1 = Array{Float64}(undef, 4, 2, 2)
+        c2 = Array{Float64}(undef, 4, 2, 2)
+        for l in 1:4, nd in 1:2
+            p0 = 0.9 - 0.1 * (l - 1)
+            c1[l, nd, 1] = p0; c1[l, nd, 2] = 1.0 - p0
+            c2[l, nd, 1] = 1.0 - p0; c2[l, nd, 2] = p0
+        end
+        cond_map = Dict(:a => c1, :b => c2)
+        snaps = Dict(:a => 0.5, :b => 0.5)
+        md = Impact.mutual_information_decay(cond_map, snaps)
+        @test size(md.px) == (4, 2, 2) && size(md.mi) == (4, 2)
+        @test isfinite(Impact.pt_bayescount([0.5, 0.5], 20))
+        bias = Impact.panzeri_treves_decay_bias(md.px, cond_map, 20)
+        @test size(bias) == (4, 2)
+        @test size(Impact.hellinger_distance(c1, c2)) == (4, 2)
+        ifc = Impact.information_impact_from_conditional(cond_map, snaps; repeats = 20, model = "single_exp")
+        @test length(ifc.impact) == 2 && size(ifc.px) == (4, 2, 2)
+        part = [Int64(t <= 200 ? 0 : 1) for t in 1:n]
+        pimp = Impact.partitioned_information_impact(data, part; lags = 0:3, model = "single_exp", min_samples = 20)
+        @test size(pimp.impact) == (2, 3)
     end
 end

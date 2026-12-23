@@ -1029,6 +1029,43 @@ pub unsafe extern "C" fn nthwise_discrete_lz_delta_k(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_discrete_lz_dual_total_correlation(
+    data: *const i64,
+    n_vars: usize,
+    n_samples: usize,
+    out_val: *mut f64,
+) -> nthwise_status_t {
+    unsafe { nthwise_discrete_lz_delta_k(1, data, n_vars, n_samples, out_val) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_discrete_lz_s_information(
+    data: *const i64,
+    n_vars: usize,
+    n_samples: usize,
+    out_val: *mut f64,
+) -> nthwise_status_t {
+    unsafe { nthwise_discrete_lz_delta_k(0, data, n_vars, n_samples, out_val) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_discrete_lz_o_information(
+    data: *const i64,
+    n_vars: usize,
+    n_samples: usize,
+    out_val: *mut f64,
+) -> nthwise_status_t {
+    ffi_try(|| {
+        if out_val.is_null() {
+            return Err(err_null("out_val"));
+        }
+        let arr = unsafe { array2_from_ptr(data, n_vars, n_samples, "data")? };
+        unsafe { *out_val = -discrete::lempel_ziv_delta_k(2, &arr) };
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn nthwise_discrete_cross_lz_complexity(
     x: *const u64,
     x_len: usize,

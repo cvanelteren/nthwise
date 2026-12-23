@@ -45,6 +45,8 @@ jobs:
         run: |
           make -C c test
           make -C c CC=clang test
+      - name: Verify 1:1 cross-binding feature parity (Python vs C99 vs Julia vs R)
+        run: python3 tests/check_binding_parity.py
 
   julia:
     name: Julia bindings tests

@@ -508,3 +508,69 @@ function _extract_partitioned_impact_result(ptr::Ptr{Cvoid})
         ccall(_sym(:nthwise_partitioned_impact_result_free), Cvoid, (Ptr{Cvoid},), ptr)
     end
 end
+
+function _format_atom_label(atom)::String
+    io = IOBuffer()
+    print(io, "(")
+    for (i, src) in enumerate(atom)
+        i > 1 && print(io, ", ")
+        print(io, "(")
+        for (j, v) in enumerate(src)
+            j > 1 && print(io, ", ")
+            v >= 1 || throw(ArgumentError("Julia atom indices must be >= 1, got $v"))
+            print(io, Int(v) - 1)
+        end
+        length(src) == 1 && print(io, ",")
+        print(io, ")")
+    end
+    length(atom) == 1 && print(io, ",")
+    print(io, ")")
+    return String(take!(io))
+end
+
+function _representational_complexity(avg::AbstractDict; comparator = min)::Float64
+    use_max = if comparator === min || comparator === minimum || comparator == :min || comparator == "min"
+        false
+    elseif comparator === max || comparator === maximum || comparator == :max || comparator == "max"
+        true
+    else
+        throw(ArgumentError("comparator must be min/minimum or max/maximum"))
+    end
+    labels = String[]
+    vals = Float64[]
+    for (atom, v) in avg
+        push!(labels, _format_atom_label(atom))
+        push!(vals, Float64(v))
+    end
+    out = Ref{Float64}(0.0)
+    _check(
+        ccall(
+            _sym(:nthwise_representational_complexity_from_labels),
+            Int32,
+            (Ptr{Cstring}, Ptr{Float64}, Csize_t, Bool, Ref{Float64}),
+            labels,
+            vals,
+            Csize_t(length(vals)),
+            use_max,
+            out,
+        ),
+    )
+    return out[]
+end
+
+function _pack_conditionals_4d(tensors::AbstractVector{<:AbstractArray{<:Real, 3}})
+    nsnaps = length(tensors)
+    nsnaps > 0 || throw(ArgumentError("conditional must be non-empty"))
+    nl, nn, nst = size(tensors[1])
+    block = nl * nn * nst
+    buf = Vector{Float64}(undef, nsnaps * block)
+    k = 1
+    for t in tensors
+        size(t) == (nl, nn, nst) || throw(ArgumentError("all conditional tensors must share shape (n_lags, n_nodes, n_states)"))
+        @inbounds for i in 1:nl, j in 1:nn, s in 1:nst
+            buf[k] = Float64(t[i, j, s])
+            k += 1
+        end
+    end
+    return buf, Csize_t(nsnaps), Csize_t(nl), Csize_t(nn), Csize_t(nst)
+end

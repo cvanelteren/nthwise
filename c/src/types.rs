@@ -1,8 +1,8 @@
 //! Opaque handles and POD C structs exposed across the C99 ABI.
 
 use crate::{
-    copy_array2_rowmajor, copy_array3_rowmajor, copy_to_out, err_arg, err_comp, err_null, ffi_try,
-    nthwise_status_t,
+    copy_array2_rowmajor, copy_array3_rowmajor, copy_to_out, cstr_to_str, err_arg, err_comp,
+    err_null, ffi_try, nthwise_status_t, slice_from_ptr,
 };
 use ndarray::{Array2, Array3};
 use nthwise::discrete::{DiscreteDist, IDepResult};
@@ -616,6 +616,69 @@ pub unsafe extern "C" fn nthwise_decomp_copy_local_discrete(
     })
 }
 
+/// Parse a single-target antichain atom label formatted like `"((0,), (1,))"` or `"((0, 1),)"`.
+pub(crate) fn parse_single_atom_label(label: &str) -> Result<Atom, (nthwise_status_t, String)> {
+    let s = label.trim();
+    if !s.starts_with('(') || !s.ends_with(')') {
+        return Err(err_arg(format!("Invalid atom label: {label}")));
+    }
+    let inner = &s[1..s.len() - 1];
+    let mut atom: Atom = Vec::new();
+    let bytes = inner.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b',') {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] != b'(' {
+            return Err(err_arg(format!("Invalid atom label: {label}")));
+        }
+        i += 1;
+        let start = i;
+        let mut depth = 1usize;
+        while i < bytes.len() && depth > 0 {
+            if bytes[i] == b'(' {
+                return Err(err_arg(format!(
+                    "Expected single-target atom label, not nested product atom: {label}"
+                )));
+            } else if bytes[i] == b')' {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            i += 1;
+        }
+        if depth != 0 {
+            return Err(err_arg(format!("Unclosed group in atom label: {label}")));
+        }
+        let group_str = &inner[start..i];
+        i += 1; // skip ')'
+        let mut src = Vec::new();
+        for tok in group_str.split(',') {
+            let t = tok.trim();
+            if t.is_empty() {
+                continue;
+            }
+            let idx = t
+                .parse::<usize>()
+                .map_err(|_| err_arg(format!("Invalid index '{t}' in atom label: {label}")))?;
+            src.push(idx);
+        }
+        if src.is_empty() {
+            return Err(err_arg(format!("Empty source group in atom label: {label}")));
+        }
+        atom.push(src);
+    }
+    if atom.is_empty() {
+        return Err(err_arg(format!("Empty atom label: {label}")));
+    }
+    Ok(atom)
+}
+
 /// Compute representational complexity of a single-target decomposition result.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nthwise_decomp_representational_complexity(
@@ -642,6 +705,38 @@ pub unsafe extern "C" fn nthwise_decomp_representational_complexity(
                 ));
             }
         };
+        let v = nthwise::discrete::representational_complexity(&pairs, use_max);
+        if !v.is_finite() {
+            return Err(err_comp(
+                "representational_complexity produced a non-finite value",
+            ));
+        }
+        unsafe { *out_val = v };
+        Ok(())
+    })
+}
+
+/// Compute representational complexity from formatted atom labels and scalar values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_representational_complexity_from_labels(
+    atom_labels: *const *const c_char,
+    values: *const f64,
+    n_atoms: usize,
+    use_max: bool,
+    out_val: *mut f64,
+) -> nthwise_status_t {
+    ffi_try(|| {
+        if out_val.is_null() {
+            return Err(err_null("out_val"));
+        }
+        let labels = unsafe { slice_from_ptr(atom_labels, n_atoms, "atom_labels")? };
+        let vals = unsafe { slice_from_ptr(values, n_atoms, "values")? };
+        let mut pairs = Vec::with_capacity(n_atoms);
+        for (&lbl_ptr, &v) in labels.iter().zip(vals.iter()) {
+            let lbl = unsafe { cstr_to_str(lbl_ptr, "atom_labels[i]")? };
+            let atom = parse_single_atom_label(lbl)?;
+            pairs.push((atom, v));
+        }
         let v = nthwise::discrete::representational_complexity(&pairs, use_max);
         if !v.is_finite() {
             return Err(err_comp(

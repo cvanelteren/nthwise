@@ -162,6 +162,48 @@ pub unsafe extern "C" fn nthwise_knn_mutual_information(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_knn_mutual_information_1(
+    idxs_x: *const usize,
+    n_x: usize,
+    idxs_y: *const usize,
+    n_y: usize,
+    k: usize,
+    data: *const f64,
+    n_vars: usize,
+    n_samples: usize,
+    p: f64,
+    out_avg: *mut f64,
+    out_local: *mut f64,
+) -> nthwise_status_t {
+    unsafe {
+        nthwise_knn_mutual_information(
+            idxs_x, n_x, idxs_y, n_y, k, data, n_vars, n_samples, 1, p, out_avg, out_local,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_knn_mutual_information_2(
+    idxs_x: *const usize,
+    n_x: usize,
+    idxs_y: *const usize,
+    n_y: usize,
+    k: usize,
+    data: *const f64,
+    n_vars: usize,
+    n_samples: usize,
+    p: f64,
+    out_avg: *mut f64,
+    out_local: *mut f64,
+) -> nthwise_status_t {
+    unsafe {
+        nthwise_knn_mutual_information(
+            idxs_x, n_x, idxs_y, n_y, k, data, n_vars, n_samples, 2, p, out_avg, out_local,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn nthwise_knn_conditional_mutual_information(
     idxs_x: *const usize,
     n_x: usize,
@@ -250,6 +292,86 @@ pub unsafe extern "C" fn nthwise_knn_total_correlation(
             unsafe { copy_array2_rowmajor(out_local, &ptw, "out_local")? };
         }
         Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_knn_total_correlation_1(
+    data: *const f64,
+    n_vars: usize,
+    n_samples: usize,
+    k: usize,
+    idxs: *const usize,
+    n_idxs: usize,
+    out_avg: *mut f64,
+    out_local: *mut f64,
+) -> nthwise_status_t {
+    unsafe {
+        nthwise_knn_total_correlation(
+            data, n_vars, n_samples, k, idxs, n_idxs, 1, out_avg, out_local,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_knn_total_correlation_2(
+    data: *const f64,
+    n_vars: usize,
+    n_samples: usize,
+    k: usize,
+    idxs: *const usize,
+    n_idxs: usize,
+    out_avg: *mut f64,
+    out_local: *mut f64,
+) -> nthwise_status_t {
+    unsafe {
+        nthwise_knn_total_correlation(
+            data, n_vars, n_samples, k, idxs, n_idxs, 2, out_avg, out_local,
+        )
+    }
+}
+
+/// Precompute pointwise Kozachenko-Leonenko differential entropies for all
+/// `2^n_vars - 1` nonempty subsets of variables in deterministic bitmask order:
+/// row `mask - 1` (`1 <= mask < (1 << n_vars)`) stores the `n_samples` pointwise
+/// entropies for subset `{i : (mask >> i) & 1 == 1}`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_knn_local_precompute_sources(
+    data: *const f64,
+    n_vars: usize,
+    n_samples: usize,
+    k: usize,
+    p: f64,
+    out_values: *mut f64,
+) -> nthwise_status_t {
+    ffi_try(|| {
+        if out_values.is_null() {
+            return Err(err_null("out_values"));
+        }
+        let d = unsafe { array2_from_ptr(data, n_vars, n_samples, "data")? };
+        check_query(&d, k, p, &[]).map_err(err_arg)?;
+        check_subset_size(n_vars).map_err(err_arg)?;
+        let sources = knn::local_precompute_sources(&d, k, p);
+        let n_subsets = (1usize << n_vars) - 1;
+        let total = n_subsets
+            .checked_mul(n_samples)
+            .ok_or_else(|| err_arg("Output buffer overflow"))?;
+        let mut flat = Vec::with_capacity(total);
+        for mask in 1..=n_subsets {
+            let subset: Vec<usize> = (0..n_vars).filter(|&i| (mask >> i) & 1 != 0).collect();
+            let arr = sources
+                .get(&subset)
+                .ok_or_else(|| err_comp("Missing precomputed subset"))?;
+            if arr.iter().any(|v| !v.is_finite()) {
+                return Err(err_comp(
+                    "KNN estimation requires positive finite k-th neighbor radii",
+                ));
+            }
+            for &v in arr.iter() {
+                flat.push(v);
+            }
+        }
+        unsafe { copy_to_out(out_values, &flat, "out_values") }
     })
 }
 

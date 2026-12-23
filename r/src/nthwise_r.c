@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -140,6 +141,139 @@ static SEXP rm_to_r_mat_i32(const int64_t *buf, size_t nr, size_t nc) {
     return out;
 }
 
+static double *r_arr3_to_rm_f64(SEXP a, size_t *out_d0, size_t *out_d1, size_t *out_d2) {
+    SEXP dim = Rf_getAttrib(a, R_DimSymbol);
+    if (dim == R_NilValue || Rf_length(dim) != 3) {
+        Rf_error("nthwise: expected a 3D numeric array");
+    }
+    SEXP ad = PROTECT(Rf_coerceVector(a, REALSXP));
+    size_t d0 = (size_t)INTEGER(dim)[0];
+    size_t d1 = (size_t)INTEGER(dim)[1];
+    size_t d2 = (size_t)INTEGER(dim)[2];
+    double *buf = (double *)xmalloc(d0 * d1 * d2 * sizeof(double));
+    const double *src = REAL(ad);
+    for (size_t i = 0; i < d0; ++i) {
+        for (size_t j = 0; j < d1; ++j) {
+            for (size_t k = 0; k < d2; ++k) {
+                buf[(i * d1 + j) * d2 + k] = src[i + d0 * (j + d1 * k)];
+            }
+        }
+    }
+    UNPROTECT(1);
+    *out_d0 = d0;
+    *out_d1 = d1;
+    *out_d2 = d2;
+    return buf;
+}
+
+static SEXP rm_to_r_arr3_f64(const double *buf, size_t d0, size_t d1, size_t d2) {
+    SEXP out = PROTECT(Rf_alloc3DArray(REALSXP, (int)d0, (int)d1, (int)d2));
+    double *dst = REAL(out);
+    for (size_t i = 0; i < d0; ++i) {
+        for (size_t j = 0; j < d1; ++j) {
+            for (size_t k = 0; k < d2; ++k) {
+                dst[i + d0 * (j + d1 * k)] = buf[(i * d1 + j) * d2 + k];
+            }
+        }
+    }
+    UNPROTECT(1);
+    return out;
+}
+
+static double *r_list_of_arr3_to_rm4_f64(
+    SEXP lst,
+    size_t *out_nsnaps,
+    size_t *out_d0,
+    size_t *out_d1,
+    size_t *out_d2
+) {
+    if (TYPEOF(lst) != VECSXP || Rf_length(lst) == 0) {
+        Rf_error("nthwise: expected a non-empty list of 3D numeric arrays");
+    }
+    size_t nsnaps = (size_t)Rf_length(lst);
+    size_t d0 = 0, d1 = 0, d2 = 0;
+    double *first = r_arr3_to_rm_f64(VECTOR_ELT(lst, 0), &d0, &d1, &d2);
+    size_t block = d0 * d1 * d2;
+    double *buf = (double *)xmalloc(nsnaps * block * sizeof(double));
+    memcpy(buf, first, block * sizeof(double));
+    free(first);
+    for (size_t s = 1; s < nsnaps; ++s) {
+        size_t a0 = 0, a1 = 0, a2 = 0;
+        double *item = r_arr3_to_rm_f64(VECTOR_ELT(lst, (R_xlen_t)s), &a0, &a1, &a2);
+        if (a0 != d0 || a1 != d1 || a2 != d2) {
+            free(item);
+            free(buf);
+            Rf_error("nthwise: all conditional 3D arrays must have identical dimensions");
+        }
+        memcpy(buf + s * block, item, block * sizeof(double));
+        free(item);
+    }
+    *out_nsnaps = nsnaps;
+    *out_d0 = d0;
+    *out_d1 = d1;
+    *out_d2 = d2;
+    return buf;
+}
+
+static void r_parse_constraints(
+    SEXP s_mc,
+    size_t **out_flat,
+    size_t **out_lens,
+    size_t *out_n
+) {
+    if (s_mc == R_NilValue) {
+        *out_flat = NULL;
+        *out_lens = NULL;
+        *out_n = 0;
+        return;
+    }
+    if (TYPEOF(s_mc) != VECSXP) {
+        Rf_error("nthwise: marginal_constraints must be a list of integer vectors");
+    }
+    size_t n = (size_t)Rf_length(s_mc);
+    size_t *lens = (size_t *)xmalloc(n * sizeof(size_t));
+    size_t total = 0;
+    for (size_t i = 0; i < n; ++i) {
+        lens[i] = (size_t)Rf_xlength(VECTOR_ELT(s_mc, (R_xlen_t)i));
+        total += lens[i];
+    }
+    size_t *flat = (size_t *)xmalloc(total * sizeof(size_t));
+    size_t pos = 0;
+    for (size_t i = 0; i < n; ++i) {
+        size_t gi_len = 0;
+        size_t *gi = r_idx0(VECTOR_ELT(s_mc, (R_xlen_t)i), &gi_len);
+        memcpy(flat + pos, gi, gi_len * sizeof(size_t));
+        free(gi);
+        pos += gi_len;
+    }
+    *out_flat = flat;
+    *out_lens = lens;
+    *out_n = n;
+}
+
+static void parse_neural_cfgs_vec(
+    SEXP s_cfg,
+    nthwise_flow_config_t *fc,
+    nthwise_train_config_t *tc
+) {
+    SEXP cv = PROTECT(Rf_coerceVector(s_cfg, REALSXP));
+    if (Rf_xlength(cv) != 6) {
+        UNPROTECT(1);
+        Rf_error("nthwise: internal neural config vector must have length 6");
+    }
+    const double *p = REAL(cv);
+    *fc = nthwise_flow_config_default();
+    fc->num_layers = (size_t)p[0];
+    fc->hidden_features = (size_t)p[1];
+    fc->seed = (uint64_t)p[5];
+    *tc = nthwise_train_config_default();
+    tc->batch_size = (size_t)p[2];
+    tc->lr = p[3];
+    tc->num_epochs = (size_t)p[4];
+    tc->seed = (uint64_t)p[5];
+    UNPROTECT(1);
+}
+
 static SEXP make_named_list(int n, const char **names, SEXP *vals) {
     SEXP lst = PROTECT(Rf_allocVector(VECSXP, n));
     SEXP nms = PROTECT(Rf_allocVector(STRSXP, n));
@@ -218,6 +352,87 @@ static SEXP extract_impact_and_free(nthwise_impact_result_t *res) {
     SEXP out = make_named_list(7, names, vals);
     UNPROTECT(7);
     return out;
+}
+
+static SEXP extract_partitioned_impact_and_free(nthwise_partitioned_impact_result_t *res) {
+    size_t np = 0, nn = 0, nl = 0;
+    nthwise_status_t st = nthwise_partitioned_impact_result_dims(res, &np, &nn, &nl);
+    if (st != NTHWISE_OK) { nthwise_partitioned_impact_result_free(res); check_status(st); }
+    int64_t *parts_c = (int64_t *)xmalloc(np * sizeof(int64_t));
+    double *imp_rm = (double *)xmalloc(np * nn * sizeof(double));
+    double *asym_rm = (double *)xmalloc(np * nn * sizeof(double));
+    SEXP s_roles = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)nn));
+    double *mi_rm = (double *)xmalloc(np * nn * nl * sizeof(double));
+    double *fit_rm = (double *)xmalloc(np * nn * nl * sizeof(double));
+    double *mse_rm = (double *)xmalloc(np * nn * sizeof(double));
+    SEXP s_lags = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)nl));
+    st = nthwise_partitioned_impact_result_copy(
+        res, parts_c, imp_rm, asym_rm, REAL(s_roles), mi_rm, fit_rm, mse_rm, REAL(s_lags));
+    nthwise_partitioned_impact_result_free(res);
+    if (st != NTHWISE_OK) {
+        free(parts_c); free(imp_rm); free(asym_rm); free(mi_rm); free(fit_rm); free(mse_rm);
+        UNPROTECT(2);
+        check_status(st);
+    }
+    SEXP s_parts = PROTECT(Rf_allocVector(INTSXP, (R_xlen_t)np));
+    for (size_t i = 0; i < np; ++i) INTEGER(s_parts)[i] = (int)parts_c[i];
+    SEXP s_imp = PROTECT(rm_to_r_mat_f64(imp_rm, np, nn));
+    SEXP s_asym = PROTECT(rm_to_r_mat_f64(asym_rm, np, nn));
+    SEXP s_mi = PROTECT(rm_to_r_arr3_f64(mi_rm, np, nn, nl));
+    SEXP s_fit = PROTECT(rm_to_r_arr3_f64(fit_rm, np, nn, nl));
+    SEXP s_mse = PROTECT(rm_to_r_mat_f64(mse_rm, np, nn));
+    free(parts_c); free(imp_rm); free(asym_rm); free(mi_rm); free(fit_rm); free(mse_rm);
+    const char *names[8] = {
+        "partitions", "impact", "asymptotic", "roles", "mi_curves", "fitted_curves", "mse", "lags"
+    };
+    SEXP vals[8] = {s_parts, s_imp, s_asym, s_roles, s_mi, s_fit, s_mse, s_lags};
+    SEXP out = make_named_list(8, names, vals);
+    UNPROTECT(8);
+    return out;
+}
+
+static SEXP extract_causal_impact_and_free(nthwise_causal_impact_result_t *res) {
+    double imp = 0.0, asym = 0.0, mse = 0.0;
+    size_t nl = 0, nn = 0, np = 0;
+    nthwise_status_t st = nthwise_causal_impact_result_info(res, &imp, &asym, &mse, &nl, &nn, &np);
+    if (st != NTHWISE_OK) { nthwise_causal_impact_result_free(res); check_status(st); }
+    SEXP s_params = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)np));
+    SEXP s_fitted = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)nl));
+    double *kl_node_rm = (double *)xmalloc(nl * nn * sizeof(double));
+    SEXP s_kl_tot = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)nl));
+    st = nthwise_causal_impact_result_copy(res, REAL(s_params), REAL(s_fitted), kl_node_rm, REAL(s_kl_tot));
+    nthwise_causal_impact_result_free(res);
+    if (st != NTHWISE_OK) { free(kl_node_rm); UNPROTECT(3); check_status(st); }
+    SEXP s_imp = PROTECT(Rf_ScalarReal(imp));
+    SEXP s_asym = PROTECT(Rf_ScalarReal(asym));
+    SEXP s_mse = PROTECT(Rf_ScalarReal(mse));
+    SEXP s_kl_node = PROTECT(rm_to_r_mat_f64(kl_node_rm, nl, nn));
+    free(kl_node_rm);
+    const char *names[7] = {"impact", "asymptotic", "mse", "params", "fitted", "kl_per_node", "kl_total"};
+    SEXP vals[7] = {s_imp, s_asym, s_mse, s_params, s_fitted, s_kl_node, s_kl_tot};
+    SEXP out = make_named_list(7, names, vals);
+    UNPROTECT(7);
+    return out;
+}
+
+SEXP r_representational_complexity(SEXP s_avg, SEXP s_use_max) {
+    SEXP nms = Rf_getAttrib(s_avg, R_NamesSymbol);
+    if (nms == R_NilValue || TYPEOF(nms) != STRSXP) {
+        Rf_error("nthwise: representational_complexity expects a named numeric vector of atoms");
+    }
+    SEXP vals = PROTECT(Rf_coerceVector(s_avg, REALSXP));
+    size_t n = (size_t)Rf_xlength(vals);
+    const char **labels = (const char **)xmalloc(n * sizeof(const char *));
+    for (size_t i = 0; i < n; ++i) {
+        labels[i] = CHAR(STRING_ELT(nms, (R_xlen_t)i));
+    }
+    double out = 0.0;
+    nthwise_status_t st = nthwise_representational_complexity_from_labels(
+        labels, REAL(vals), n, Rf_asLogical(s_use_max) != 0, &out);
+    free(labels);
+    UNPROTECT(1);
+    check_status(st);
+    return Rf_ScalarReal(out);
 }
 
 /* =========================================================================
@@ -338,6 +553,17 @@ SEXP r_lattice_product(SEXP s_ni, SEXP s_nt) {
 
 SEXP r_lattice_mobius(SEXP s_ptr, SEXP s_totals) {
     nthwise_lattice_t *lat = get_lattice_ptr(s_ptr);
+    if (Rf_isMatrix(s_totals)) {
+        size_t nn = 0, ns = 0;
+        double *in_rm = r_mat_to_rm_f64(s_totals, &nn, &ns);
+        double *out_rm = (double *)xmalloc(nn * ns * sizeof(double));
+        nthwise_status_t st = nthwise_lattice_mobius_vec(lat, in_rm, nn, ns, out_rm);
+        free(in_rm);
+        if (st != NTHWISE_OK) { free(out_rm); check_status(st); }
+        SEXP out = rm_to_r_mat_f64(out_rm, nn, ns);
+        free(out_rm);
+        return out;
+    }
     SEXP tv = PROTECT(Rf_coerceVector(s_totals, REALSXP));
     size_t n = (size_t)Rf_xlength(tv);
     SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n));
@@ -643,6 +869,158 @@ SEXP r_discrete_panzeri_treves_mi(SEXP s_x, SEXP s_y, SEXP s_data) {
     return Rf_ScalarReal(val);
 }
 
+SEXP r_discrete_alpha_synergistic_entropy(SEXP s_dist, SEXP s_alpha, SEXP s_ns, SEXP s_def, SEXP s_seed) {
+    nthwise_discrete_dist_t *d = get_dist_ptr(s_dist);
+    size_t nst = nthwise_discrete_dist_n_states(d);
+    bool has_ns = (s_ns != R_NilValue);
+    size_t ns = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)nst));
+    nthwise_status_t st = nthwise_discrete_alpha_synergistic_entropy(
+        d, (size_t)Rf_asInteger(s_alpha), has_ns, ns, CHAR(STRING_ELT(s_def, 0)),
+        (uint64_t)Rf_asInteger(s_seed), &avg, REAL(loc));
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+static SEXP discrete_spectra_unary(
+    SEXP s_dist, SEXP s_ns, SEXP s_def, SEXP s_seed,
+    nthwise_status_t (*fn)(const nthwise_discrete_dist_t *, bool, size_t, const char *, uint64_t, double *, double *)
+) {
+    nthwise_discrete_dist_t *d = get_dist_ptr(s_dist);
+    size_t nst = nthwise_discrete_dist_n_states(d);
+    size_t nv = nthwise_discrete_dist_n_vars(d);
+    bool has_ns = (s_ns != R_NilValue);
+    size_t ns = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    SEXP s_avg = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)nv));
+    double *loc_rm = (double *)xmalloc(nst * nv * sizeof(double));
+    nthwise_status_t st = fn(d, has_ns, ns, CHAR(STRING_ELT(s_def, 0)), (uint64_t)Rf_asInteger(s_seed), REAL(s_avg), loc_rm);
+    if (st != NTHWISE_OK) { free(loc_rm); UNPROTECT(1); check_status(st); }
+    SEXP s_loc = PROTECT(rm_to_r_mat_f64(loc_rm, nst, nv));
+    free(loc_rm);
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {s_loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_discrete_partial_entropy_spectra(SEXP d, SEXP ns, SEXP def, SEXP seed) {
+    return discrete_spectra_unary(d, ns, def, seed, nthwise_discrete_partial_entropy_spectra);
+}
+
+SEXP r_discrete_partial_tc_spectra(SEXP d, SEXP ns, SEXP def, SEXP seed) {
+    return discrete_spectra_unary(d, ns, def, seed, nthwise_discrete_partial_tc_spectra);
+}
+
+SEXP r_discrete_partial_kl_spectra(SEXP s_post, SEXP s_prior, SEXP s_ns, SEXP s_def, SEXP s_seed) {
+    nthwise_discrete_dist_t *p = get_dist_ptr(s_post);
+    nthwise_discrete_dist_t *q = get_dist_ptr(s_prior);
+    size_t nst = nthwise_discrete_dist_n_states(p);
+    size_t nv = nthwise_discrete_dist_n_vars(p);
+    bool has_ns = (s_ns != R_NilValue);
+    size_t ns = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    SEXP s_avg = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)nv));
+    double *loc_rm = (double *)xmalloc(nst * nv * sizeof(double));
+    nthwise_status_t st = nthwise_discrete_partial_kl_spectra(
+        p, q, has_ns, ns, CHAR(STRING_ELT(s_def, 0)), (uint64_t)Rf_asInteger(s_seed), REAL(s_avg), loc_rm);
+    if (st != NTHWISE_OK) { free(loc_rm); UNPROTECT(1); check_status(st); }
+    SEXP s_loc = PROTECT(rm_to_r_mat_f64(loc_rm, nst, nv));
+    free(loc_rm);
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {s_loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_discrete_partial_info_spectra(SEXP s_inp, SEXP s_tgt, SEXP s_dist, SEXP s_ns, SEXP s_def, SEXP s_seed) {
+    nthwise_discrete_dist_t *d = get_dist_ptr(s_dist);
+    size_t ni = 0, nt = 0;
+    size_t *inp = r_idx0(s_inp, &ni);
+    size_t *tgt = r_idx0(s_tgt, &nt);
+    bool has_ns = (s_ns != R_NilValue);
+    size_t ns = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ni));
+    nthwise_status_t st = nthwise_discrete_partial_info_spectra(
+        d, inp, ni, tgt, nt, has_ns, ns, CHAR(STRING_ELT(s_def, 0)), (uint64_t)Rf_asInteger(s_seed), REAL(out));
+    free(inp); free(tgt);
+    UNPROTECT(1);
+    check_status(st);
+    return out;
+}
+
+SEXP r_discrete_cond_lz_complexity(SEXP s_x, SEXP s_y) {
+    SEXP sx = PROTECT(Rf_coerceVector(s_x, INTSXP));
+    SEXP sy = PROTECT(Rf_coerceVector(s_y, INTSXP));
+    size_t n = (size_t)Rf_xlength(sx);
+    if ((size_t)Rf_xlength(sy) != n) { UNPROTECT(2); Rf_error("nthwise: x and y must have identical length"); }
+    uint64_t *bx = (uint64_t *)xmalloc(n * sizeof(uint64_t));
+    uint64_t *by = (uint64_t *)xmalloc(n * sizeof(uint64_t));
+    const int *px = INTEGER(sx), *py = INTEGER(sy);
+    for (size_t i = 0; i < n; ++i) { bx[i] = (uint64_t)px[i]; by[i] = (uint64_t)py[i]; }
+    double val = 0.0;
+    nthwise_status_t st = nthwise_discrete_conditional_lz_complexity(bx, by, n, &val);
+    free(bx); free(by);
+    UNPROTECT(2);
+    check_status(st);
+    return Rf_ScalarReal(val);
+}
+
+SEXP r_discrete_cross_lz_complexity(SEXP s_x, SEXP s_y, SEXP s_method) {
+    SEXP sx = PROTECT(Rf_coerceVector(s_x, INTSXP));
+    SEXP sy = PROTECT(Rf_coerceVector(s_y, INTSXP));
+    size_t nx = (size_t)Rf_xlength(sx), ny = (size_t)Rf_xlength(sy);
+    uint64_t *bx = (uint64_t *)xmalloc(nx * sizeof(uint64_t));
+    uint64_t *by = (uint64_t *)xmalloc(ny * sizeof(uint64_t));
+    const int *px = INTEGER(sx), *py = INTEGER(sy);
+    for (size_t i = 0; i < nx; ++i) bx[i] = (uint64_t)px[i];
+    for (size_t i = 0; i < ny; ++i) by[i] = (uint64_t)py[i];
+    double val = 0.0;
+    nthwise_status_t st = nthwise_discrete_cross_lz_complexity(bx, nx, by, ny, CHAR(STRING_ELT(s_method, 0)), &val);
+    free(bx); free(by);
+    UNPROTECT(2);
+    check_status(st);
+    return Rf_ScalarReal(val);
+}
+
+SEXP r_discrete_lz_tc(SEXP d) { return discrete_bias_ent(d, nthwise_discrete_lz_total_correlation); }
+SEXP r_discrete_lz_dtc(SEXP d) { return discrete_bias_ent(d, nthwise_discrete_lz_dual_total_correlation); }
+SEXP r_discrete_lz_sinfo(SEXP d) { return discrete_bias_ent(d, nthwise_discrete_lz_s_information); }
+SEXP r_discrete_lz_oinfo(SEXP d) { return discrete_bias_ent(d, nthwise_discrete_lz_o_information); }
+
+SEXP r_discrete_lz_delta_k(SEXP s_k, SEXP s_data) {
+    size_t nv = 0, ns = 0;
+    int64_t *rm = r_mat_to_rm_i64(s_data, &nv, &ns);
+    double val = 0.0;
+    nthwise_status_t st = nthwise_discrete_lz_delta_k((int64_t)Rf_asInteger(s_k), rm, nv, ns, &val);
+    free(rm);
+    check_status(st);
+    return Rf_ScalarReal(val);
+}
+
+SEXP r_discrete_maxent_dist(SEXP s_dist, SEXP s_mc, SEXP s_order, SEXP s_max_iters, SEXP s_tol) {
+    nthwise_discrete_dist_t *d = get_dist_ptr(s_dist);
+    size_t *cflat = NULL, *clens = NULL, nc = 0;
+    r_parse_constraints(s_mc, &cflat, &clens, &nc);
+    bool has_ord = (s_order != R_NilValue);
+    size_t ord = has_ord ? (size_t)Rf_asInteger(s_order) : 0;
+    nthwise_discrete_dist_t *out_d = NULL;
+    nthwise_status_t st = nthwise_discrete_maxent_dist(
+        d, cflat, clens, nc, has_ord, ord, (size_t)Rf_asInteger(s_max_iters), Rf_asReal(s_tol), &out_d);
+    free(cflat); free(clens);
+    check_status(st);
+    SEXP ptr = PROTECT(R_MakeExternalPtr(out_d, R_NilValue, R_NilValue));
+    R_RegisterCFinalizerEx(ptr, discrete_dist_finalizer, TRUE);
+    UNPROTECT(1);
+    return ptr;
+}
+
 /* =========================================================================
  * Gaussian
  * ========================================================================= */
@@ -729,17 +1107,99 @@ SEXP r_gaussian_tc(SEXP c, SEXP i) { return gauss_cov_scalar(c, i, nthwise_gauss
 SEXP r_gaussian_sinfo(SEXP c, SEXP i) { return gauss_cov_scalar(c, i, nthwise_gaussian_s_information); }
 SEXP r_gaussian_dtc(SEXP c, SEXP i) { return gauss_cov_scalar(c, i, nthwise_gaussian_dual_total_correlation); }
 SEXP r_gaussian_oinfo(SEXP c, SEXP i) { return gauss_cov_scalar(c, i, nthwise_gaussian_o_information); }
+SEXP r_gaussian_neg_oinfo(SEXP c, SEXP i) { return gauss_cov_scalar(c, i, nthwise_gaussian_neg_o_information); }
 SEXP r_gaussian_desc(SEXP c, SEXP i) { return gauss_cov_scalar(c, i, nthwise_gaussian_description_complexity); }
 SEXP r_gaussian_coinfo(SEXP c, SEXP i) { return gauss_cov_scalar(c, i, nthwise_gaussian_co_information); }
 
-SEXP r_gaussian_local_diff_ent(SEXP s_data, SEXP s_cov, SEXP s_idxs) {
+static SEXP gauss_local_multi(
+    SEXP s_data, SEXP s_cov, SEXP s_idxs,
+    nthwise_status_t (*fn)(const double *, size_t, size_t, const double *, const size_t *, size_t, double *)
+) {
     size_t nv = 0, ns = 0, ni = 0, cr = 0, cc = 0;
     double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
     double *cb = (s_cov == R_NilValue) ? NULL : r_mat_to_rm_f64(s_cov, &cr, &cc);
     size_t *id = r_idx0(s_idxs, &ni);
     SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ns));
-    nthwise_status_t st = nthwise_gaussian_local_differential_entropy(db, nv, ns, cb, id, ni, REAL(out));
+    nthwise_status_t st = fn(db, nv, ns, cb, id, ni, REAL(out));
     free(db); free(cb); free(id);
+    UNPROTECT(1);
+    check_status(st);
+    return out;
+}
+
+SEXP r_gaussian_local_diff_ent(SEXP d, SEXP c, SEXP i) { return gauss_local_multi(d, c, i, nthwise_gaussian_local_differential_entropy); }
+SEXP r_gaussian_local_tc(SEXP d, SEXP c, SEXP i) { return gauss_local_multi(d, c, i, nthwise_gaussian_local_total_correlation); }
+SEXP r_gaussian_local_sinfo(SEXP d, SEXP c, SEXP i) { return gauss_local_multi(d, c, i, nthwise_gaussian_local_s_information); }
+SEXP r_gaussian_local_dtc(SEXP d, SEXP c, SEXP i) { return gauss_local_multi(d, c, i, nthwise_gaussian_local_dual_total_correlation); }
+SEXP r_gaussian_local_oinfo(SEXP d, SEXP c, SEXP i) { return gauss_local_multi(d, c, i, nthwise_gaussian_local_o_information); }
+SEXP r_gaussian_local_desc(SEXP d, SEXP c, SEXP i) { return gauss_local_multi(d, c, i, nthwise_gaussian_local_description_complexity); }
+SEXP r_gaussian_local_coinfo(SEXP d, SEXP c, SEXP i) { return gauss_local_multi(d, c, i, nthwise_gaussian_local_co_information); }
+
+SEXP r_gaussian_local_delta_k(SEXP s_k, SEXP s_data, SEXP s_cov, SEXP s_idxs) {
+    size_t nv = 0, ns = 0, ni = 0, cr = 0, cc = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    double *cb = (s_cov == R_NilValue) ? NULL : r_mat_to_rm_f64(s_cov, &cr, &cc);
+    size_t *id = r_idx0(s_idxs, &ni);
+    SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ns));
+    nthwise_status_t st = nthwise_gaussian_local_delta_k(
+        (int64_t)Rf_asInteger(s_k), db, nv, ns, cb, id, ni, REAL(out));
+    free(db); free(cb); free(id);
+    UNPROTECT(1);
+    check_status(st);
+    return out;
+}
+
+SEXP r_gaussian_local_cond_ent(SEXP s_x, SEXP s_y, SEXP s_data, SEXP s_cov) {
+    size_t nv = 0, ns = 0, nx = 0, ny = 0, cr = 0, cc = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    double *cb = (s_cov == R_NilValue) ? NULL : r_mat_to_rm_f64(s_cov, &cr, &cc);
+    size_t *ix = r_idx0(s_x, &nx);
+    size_t *iy = r_idx0(s_y, &ny);
+    SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ns));
+    nthwise_status_t st = nthwise_gaussian_local_conditional_entropy(db, nv, ns, cb, ix, nx, iy, ny, REAL(out));
+    free(db); free(cb); free(ix); free(iy);
+    UNPROTECT(1);
+    check_status(st);
+    return out;
+}
+
+SEXP r_gaussian_local_mi(SEXP s_x, SEXP s_y, SEXP s_data, SEXP s_cov) {
+    size_t nv = 0, ns = 0, nx = 0, ny = 0, cr = 0, cc = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    double *cb = (s_cov == R_NilValue) ? NULL : r_mat_to_rm_f64(s_cov, &cr, &cc);
+    size_t *ix = r_idx0(s_x, &nx);
+    size_t *iy = r_idx0(s_y, &ny);
+    SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ns));
+    nthwise_status_t st = nthwise_gaussian_local_mutual_information(db, nv, ns, cb, ix, nx, iy, ny, REAL(out));
+    free(db); free(cb); free(ix); free(iy);
+    UNPROTECT(1);
+    check_status(st);
+    return out;
+}
+
+SEXP r_gaussian_local_cmi(SEXP s_x, SEXP s_y, SEXP s_z, SEXP s_data, SEXP s_cov) {
+    size_t nv = 0, ns = 0, nx = 0, ny = 0, nz = 0, cr = 0, cc = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    double *cb = (s_cov == R_NilValue) ? NULL : r_mat_to_rm_f64(s_cov, &cr, &cc);
+    size_t *ix = r_idx0(s_x, &nx);
+    size_t *iy = r_idx0(s_y, &ny);
+    size_t *iz = r_idx0(s_z, &nz);
+    SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ns));
+    nthwise_status_t st = nthwise_gaussian_local_conditional_mutual_information(db, nv, ns, cb, ix, nx, iy, ny, iz, nz, REAL(out));
+    free(db); free(cb); free(ix); free(iy); free(iz);
+    UNPROTECT(1);
+    check_status(st);
+    return out;
+}
+
+SEXP r_gaussian_local_kl(SEXP s_cp, SEXP s_cq, SEXP s_data) {
+    size_t nv = 0, ns = 0, r1 = 0, c1 = 0, r2 = 0, c2 = 0;
+    double *cp = r_mat_to_rm_f64(s_cp, &r1, &c1);
+    double *cq = r_mat_to_rm_f64(s_cq, &r2, &c2);
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ns));
+    nthwise_status_t st = nthwise_gaussian_local_kl_divergence(cp, cq, db, nv, ns, REAL(out));
+    free(cp); free(cq); free(db);
     UNPROTECT(1);
     check_status(st);
     return out;
@@ -951,6 +1411,246 @@ SEXP r_gaussian_sa(SEXP s_cov, SEXP s_obj, SEXP s_sz, SEXP s_temp, SEXP s_cool, 
     SEXP vals[3] = {s_bset, s_bval, s_trace};
     SEXP out = make_named_list(3, names, vals);
     UNPROTECT(3);
+    return out;
+}
+
+SEXP r_gaussian_alpha_synergistic_entropy(SEXP s_data, SEXP s_alpha, SEXP s_cov, SEXP s_idxs, SEXP s_ns, SEXP s_def, SEXP s_seed) {
+    size_t nv = 0, ns = 0, ni = 0, cr = 0, cc = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    double *cb = (s_cov == R_NilValue) ? NULL : r_mat_to_rm_f64(s_cov, &cr, &cc);
+    size_t *id = r_idx0(s_idxs, &ni);
+    bool has_ns = (s_ns != R_NilValue);
+    size_t n_mc = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ns));
+    nthwise_status_t st = nthwise_gaussian_alpha_synergistic_entropy(
+        db, nv, ns, cb, id, ni, (size_t)Rf_asInteger(s_alpha), has_ns, n_mc,
+        CHAR(STRING_ELT(s_def, 0)), (uint64_t)Rf_asInteger(s_seed), &avg, REAL(loc));
+    free(db); free(cb); free(id);
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+static SEXP gauss_spectra_unary(
+    SEXP s_data, SEXP s_cov, SEXP s_idxs, SEXP s_ns, SEXP s_def, SEXP s_seed,
+    nthwise_status_t (*fn)(const double *, size_t, size_t, const double *, const size_t *, size_t, bool, size_t, const char *, uint64_t, double *, double *)
+) {
+    size_t nv = 0, ns = 0, ni = 0, cr = 0, cc = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    double *cb = (s_cov == R_NilValue) ? NULL : r_mat_to_rm_f64(s_cov, &cr, &cc);
+    size_t *id = r_idx0(s_idxs, &ni);
+    size_t d = (s_idxs == R_NilValue) ? nv : ni;
+    bool has_ns = (s_ns != R_NilValue);
+    size_t n_mc = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    SEXP s_avg = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)d));
+    double *loc_rm = (double *)xmalloc(d * ns * sizeof(double));
+    nthwise_status_t st = fn(db, nv, ns, cb, id, ni, has_ns, n_mc, CHAR(STRING_ELT(s_def, 0)), (uint64_t)Rf_asInteger(s_seed), REAL(s_avg), loc_rm);
+    free(db); free(cb); free(id);
+    if (st != NTHWISE_OK) { free(loc_rm); UNPROTECT(1); check_status(st); }
+    SEXP s_loc = PROTECT(rm_to_r_mat_f64(loc_rm, d, ns));
+    free(loc_rm);
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {s_loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_gaussian_partial_entropy_spectra(SEXP d, SEXP c, SEXP i, SEXP ns, SEXP def, SEXP seed) {
+    return gauss_spectra_unary(d, c, i, ns, def, seed, nthwise_gaussian_partial_entropy_spectra);
+}
+
+SEXP r_gaussian_partial_tc_spectra(SEXP d, SEXP c, SEXP i, SEXP ns, SEXP def, SEXP seed) {
+    return gauss_spectra_unary(d, c, i, ns, def, seed, nthwise_gaussian_partial_tc_spectra);
+}
+
+SEXP r_gaussian_partial_kl_spectra(SEXP s_data, SEXP s_cp, SEXP s_cq, SEXP s_idxs, SEXP s_ns, SEXP s_def, SEXP s_seed) {
+    size_t nv = 0, ns = 0, ni = 0, r1 = 0, c1 = 0, r2 = 0, c2 = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    double *cp = r_mat_to_rm_f64(s_cp, &r1, &c1);
+    double *cq = r_mat_to_rm_f64(s_cq, &r2, &c2);
+    size_t *id = r_idx0(s_idxs, &ni);
+    size_t d = (s_idxs == R_NilValue) ? nv : ni;
+    bool has_ns = (s_ns != R_NilValue);
+    size_t n_mc = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    SEXP s_avg = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)d));
+    double *loc_rm = (double *)xmalloc(d * ns * sizeof(double));
+    nthwise_status_t st = nthwise_gaussian_partial_kl_spectra(
+        db, nv, ns, cp, cq, id, ni, has_ns, n_mc, CHAR(STRING_ELT(s_def, 0)),
+        (uint64_t)Rf_asInteger(s_seed), REAL(s_avg), loc_rm);
+    free(db); free(cp); free(cq); free(id);
+    if (st != NTHWISE_OK) { free(loc_rm); UNPROTECT(1); check_status(st); }
+    SEXP s_loc = PROTECT(rm_to_r_mat_f64(loc_rm, d, ns));
+    free(loc_rm);
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {s_loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_gaussian_partial_info_spectra(SEXP s_inp, SEXP s_tgt, SEXP s_data, SEXP s_cov, SEXP s_ns, SEXP s_def, SEXP s_seed) {
+    size_t nv = 0, ns = 0, ni = 0, nt = 0, cr = 0, cc = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    double *cb = (s_cov == R_NilValue) ? NULL : r_mat_to_rm_f64(s_cov, &cr, &cc);
+    size_t *inp = r_idx0(s_inp, &ni);
+    size_t *tgt = r_idx0(s_tgt, &nt);
+    bool has_ns = (s_ns != R_NilValue);
+    size_t n_mc = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    SEXP s_avg = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ni));
+    double *loc_rm = (double *)xmalloc(ni * ns * sizeof(double));
+    nthwise_status_t st = nthwise_gaussian_partial_info_spectra(
+        inp, ni, tgt, nt, db, nv, ns, cb, has_ns, n_mc, CHAR(STRING_ELT(s_def, 0)),
+        (uint64_t)Rf_asInteger(s_seed), REAL(s_avg), loc_rm);
+    free(db); free(cb); free(inp); free(tgt);
+    if (st != NTHWISE_OK) { free(loc_rm); UNPROTECT(1); check_status(st); }
+    SEXP s_loc = PROTECT(rm_to_r_mat_f64(loc_rm, ni, ns));
+    free(loc_rm);
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {s_loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_gaussian_fftfreqs_hz(SEXP s_nperseg, SEXP s_fs) {
+    size_t n = (size_t)Rf_asInteger(s_nperseg);
+    SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n));
+    nthwise_status_t st = nthwise_gaussian_fftfreqs_hz(n, Rf_asReal(s_fs), REAL(out));
+    UNPROTECT(1);
+    check_status(st);
+    return out;
+}
+
+SEXP r_gaussian_construct_csd_tensor(SEXP s_idxs, SEXP s_data, SEXP s_fs, SEXP s_nperseg) {
+    size_t nv = 0, ns = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    size_t *id = r_idx0(s_idxs, &ni);
+    nthwise_csd_result_t *res = NULL;
+    nthwise_status_t st = nthwise_gaussian_construct_csd_tensor(
+        id, ni, db, nv, ns, Rf_asReal(s_fs), (size_t)Rf_asInteger(s_nperseg), &res);
+    free(db); free(id);
+    check_status(st);
+    size_t d = 0, nf = 0;
+    st = nthwise_csd_result_dims(res, &d, &nf);
+    if (st != NTHWISE_OK) { nthwise_csd_result_free(res); check_status(st); }
+    double *re_rm = (double *)xmalloc(d * d * nf * sizeof(double));
+    double *im_rm = (double *)xmalloc(d * d * nf * sizeof(double));
+    SEXP s_omega = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)nf));
+    st = nthwise_csd_result_copy(res, re_rm, im_rm, REAL(s_omega));
+    nthwise_csd_result_free(res);
+    if (st != NTHWISE_OK) { free(re_rm); free(im_rm); UNPROTECT(1); check_status(st); }
+    SEXP s_re = PROTECT(rm_to_r_arr3_f64(re_rm, d, d, nf));
+    SEXP s_im = PROTECT(rm_to_r_arr3_f64(im_rm, d, d, nf));
+    free(re_rm); free(im_rm);
+    const char *names[3] = {"csd_real", "csd_imag", "omega"};
+    SEXP vals[3] = {s_re, s_im, s_omega};
+    SEXP out = make_named_list(3, names, vals);
+    UNPROTECT(3);
+    return out;
+}
+
+static SEXP gauss_rate_unary(
+    SEXP s_idxs, SEXP s_data, SEXP s_fs, SEXP s_nperseg,
+    nthwise_status_t (*fn)(const size_t *, size_t, const double *, size_t, size_t, double, size_t, double *, double *, size_t *)
+) {
+    size_t nv = 0, ns = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    size_t *id = r_idx0(s_idxs, &ni);
+    size_t nperseg = (size_t)Rf_asInteger(s_nperseg);
+    size_t cap = nperseg < ns ? nperseg : ns;
+    double *spec_buf = (double *)xmalloc(cap * sizeof(double));
+    double avg = 0.0;
+    size_t nf = 0;
+    nthwise_status_t st = fn(id, ni, db, nv, ns, Rf_asReal(s_fs), nperseg, &avg, spec_buf, &nf);
+    free(db); free(id);
+    if (st != NTHWISE_OK) { free(spec_buf); check_status(st); }
+    SEXP s_spec = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)nf));
+    memcpy(REAL(s_spec), spec_buf, nf * sizeof(double));
+    free(spec_buf);
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"spectral", "avg"};
+    SEXP vals[2] = {s_spec, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_gaussian_diff_ent_rate(SEXP i, SEXP d, SEXP f, SEXP n) { return gauss_rate_unary(i, d, f, n, nthwise_gaussian_differential_entropy_rate); }
+SEXP r_gaussian_tc_rate(SEXP i, SEXP d, SEXP f, SEXP n) { return gauss_rate_unary(i, d, f, n, nthwise_gaussian_total_correlation_rate); }
+SEXP r_gaussian_dtc_rate(SEXP i, SEXP d, SEXP f, SEXP n) { return gauss_rate_unary(i, d, f, n, nthwise_gaussian_dual_total_correlation_rate); }
+SEXP r_gaussian_sinfo_rate(SEXP i, SEXP d, SEXP f, SEXP n) { return gauss_rate_unary(i, d, f, n, nthwise_gaussian_s_information_rate); }
+SEXP r_gaussian_oinfo_rate(SEXP i, SEXP d, SEXP f, SEXP n) { return gauss_rate_unary(i, d, f, n, nthwise_gaussian_o_information_rate); }
+
+SEXP r_gaussian_mi_rate(SEXP s_x, SEXP s_y, SEXP s_data, SEXP s_fs, SEXP s_nperseg) {
+    size_t nv = 0, ns = 0, nx = 0, ny = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    size_t *ix = r_idx0(s_x, &nx);
+    size_t *iy = r_idx0(s_y, &ny);
+    size_t nperseg = (size_t)Rf_asInteger(s_nperseg);
+    size_t cap = nperseg < ns ? nperseg : ns;
+    double *spec_buf = (double *)xmalloc(cap * sizeof(double));
+    double avg = 0.0;
+    size_t nf = 0;
+    nthwise_status_t st = nthwise_gaussian_mutual_information_rate(
+        ix, nx, iy, ny, db, nv, ns, Rf_asReal(s_fs), nperseg, &avg, spec_buf, &nf);
+    free(db); free(ix); free(iy);
+    if (st != NTHWISE_OK) { free(spec_buf); check_status(st); }
+    SEXP s_spec = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)nf));
+    memcpy(REAL(s_spec), spec_buf, nf * sizeof(double));
+    free(spec_buf);
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"spectral", "avg"};
+    SEXP vals[2] = {s_spec, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_gaussian_k_wms_rate(SEXP s_idxs, SEXP s_k, SEXP s_data, SEXP s_fs, SEXP s_nperseg) {
+    size_t nv = 0, ns = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    size_t *id = r_idx0(s_idxs, &ni);
+    size_t nperseg = (size_t)Rf_asInteger(s_nperseg);
+    size_t cap = nperseg < ns ? nperseg : ns;
+    double *spec_buf = (double *)xmalloc(cap * sizeof(double));
+    double avg = 0.0;
+    size_t nf = 0;
+    nthwise_status_t st = nthwise_gaussian_k_wms_rate(
+        id, ni, (int64_t)Rf_asInteger(s_k), db, nv, ns, Rf_asReal(s_fs), nperseg, &avg, spec_buf, &nf);
+    free(db); free(id);
+    if (st != NTHWISE_OK) { free(spec_buf); check_status(st); }
+    SEXP s_spec = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)nf));
+    memcpy(REAL(s_spec), spec_buf, nf * sizeof(double));
+    free(spec_buf);
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"spectral", "avg"};
+    SEXP vals[2] = {s_spec, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_gaussian_maxent_cov(SEXP s_cov, SEXP s_mc, SEXP s_order, SEXP s_max_iters, SEXP s_tol) {
+    size_t nr = 0, nc_cov = 0;
+    double *cb = r_mat_to_rm_f64(s_cov, &nr, &nc_cov);
+    if (nr != nc_cov) { free(cb); Rf_error("cov must be square"); }
+    size_t *cflat = NULL, *clens = NULL, nc = 0;
+    r_parse_constraints(s_mc, &cflat, &clens, &nc);
+    bool has_ord = (s_order != R_NilValue);
+    size_t ord = has_ord ? (size_t)Rf_asInteger(s_order) : 0;
+    double *out_rm = (double *)xmalloc(nr * nr * sizeof(double));
+    nthwise_status_t st = nthwise_gaussian_maxent_covariance(
+        cb, nr, cflat, clens, nc, has_ord, ord, (size_t)Rf_asInteger(s_max_iters), Rf_asReal(s_tol), out_rm);
+    free(cb); free(cflat); free(clens);
+    if (st != NTHWISE_OK) { free(out_rm); check_status(st); }
+    SEXP out = rm_to_r_mat_f64(out_rm, nr, nr);
+    free(out_rm);
     return out;
 }
 
@@ -1195,6 +1895,238 @@ SEXP r_knn_cross_sample_entropy(SEXP s_ix, SEXP s_iy, SEXP s_data, SEXP s_m, SEX
     return Rf_ScalarReal(val);
 }
 
+SEXP r_knn_tse(SEXP s_data, SEXP s_k, SEXP s_ns, SEXP s_idxs, SEXP s_alg, SEXP s_seed) {
+    size_t nv = 0, ns = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    size_t *id = r_idx0(s_idxs, &ni);
+    double val = 0.0;
+    nthwise_status_t st = nthwise_knn_tse_complexity(
+        db, nv, ns, (size_t)Rf_asInteger(s_k), (size_t)Rf_asInteger(s_ns), id, ni,
+        (size_t)Rf_asInteger(s_alg), (uint64_t)Rf_asInteger(s_seed), &val);
+    free(db); free(id);
+    check_status(st);
+    return Rf_ScalarReal(val);
+}
+
+SEXP r_knn_connected_info(SEXP s_data, SEXP s_k, SEXP s_idxs, SEXP s_mo, SEXP s_bins) {
+    size_t nv = 0, ns = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    size_t *id = r_idx0(s_idxs, &ni);
+    size_t d = (s_idxs == R_NilValue) ? nv : ni;
+    bool has_mo = (s_mo != R_NilValue);
+    size_t mo = has_mo ? (size_t)Rf_asInteger(s_mo) : d;
+    bool has_b = (s_bins != R_NilValue);
+    size_t nb = has_b ? (size_t)Rf_asInteger(s_bins) : 0;
+    size_t cap = mo > 1 ? mo - 1 : 0;
+    double *buf = (double *)xmalloc(cap * sizeof(double));
+    size_t out_len = 0;
+    nthwise_status_t st = nthwise_knn_connected_information(
+        db, nv, ns, (size_t)Rf_asInteger(s_k), id, ni, has_mo, mo, has_b, nb, cap ? buf : NULL, &out_len);
+    free(db); free(id);
+    if (st != NTHWISE_OK) { free(buf); check_status(st); }
+    SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)out_len));
+    memcpy(REAL(out), buf, out_len * sizeof(double));
+    free(buf);
+    UNPROTECT(1);
+    return out;
+}
+
+SEXP r_knn_local_precompute_sources(SEXP s_data, SEXP s_k, SEXP s_p) {
+    size_t nv = 0, ns = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    if (nv == 0 || nv > 20) { free(db); Rf_error("nthwise: n_vars must be in 1..20"); }
+    size_t n_sub = ((size_t)1 << nv) - 1;
+    double *out_rm = (double *)xmalloc(n_sub * ns * sizeof(double));
+    nthwise_status_t st = nthwise_knn_local_precompute_sources(
+        db, nv, ns, (size_t)Rf_asInteger(s_k), Rf_asReal(s_p), out_rm);
+    free(db);
+    if (st != NTHWISE_OK) { free(out_rm); check_status(st); }
+    SEXP lst = PROTECT(Rf_allocVector(VECSXP, (R_xlen_t)n_sub));
+    SEXP nms = PROTECT(Rf_allocVector(STRSXP, (R_xlen_t)n_sub));
+    char keybuf[128];
+    for (size_t mask = 1; mask <= n_sub; ++mask) {
+        size_t pos = 0;
+        for (size_t i = 0; i < nv; ++i) {
+            if ((mask >> i) & 1u) {
+                pos += (size_t)snprintf(keybuf + pos, sizeof(keybuf) - pos, pos == 0 ? "%zu" : ",%zu", i + 1);
+            }
+        }
+        SET_STRING_ELT(nms, (R_xlen_t)(mask - 1), Rf_mkChar(keybuf));
+        SEXP v = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ns));
+        memcpy(REAL(v), out_rm + (mask - 1) * ns, ns * sizeof(double));
+        SET_VECTOR_ELT(lst, (R_xlen_t)(mask - 1), v);
+        UNPROTECT(1);
+    }
+    free(out_rm);
+    Rf_setAttrib(lst, R_NamesSymbol, nms);
+    UNPROTECT(2);
+    return lst;
+}
+
+SEXP r_knn_gid(SEXP s_inp, SEXP s_post, SEXP s_prior, SEXP s_k, SEXP s_p) {
+    size_t nv1 = 0, npost = 0, nv2 = 0, nprior = 0, ni = 0;
+    double *pb = r_mat_to_rm_f64(s_post, &nv1, &npost);
+    double *qb = r_mat_to_rm_f64(s_prior, &nv2, &nprior);
+    if (nv1 != nv2) { free(pb); free(qb); Rf_error("posterior and prior must have identical nrow"); }
+    size_t *inp = r_idx0(s_inp, &ni);
+    nthwise_decomp_result_t *res = NULL;
+    nthwise_status_t st = nthwise_knn_gid(
+        inp, ni, pb, nv1, npost, qb, nprior, (size_t)Rf_asInteger(s_k), Rf_asReal(s_p), &res);
+    free(pb); free(qb); free(inp);
+    check_status(st);
+    return extract_decomp_and_free(res);
+}
+
+SEXP r_knn_alpha_synergistic_entropy(SEXP s_data, SEXP s_alpha, SEXP s_k, SEXP s_idxs, SEXP s_ns, SEXP s_def, SEXP s_p, SEXP s_seed) {
+    size_t nv = 0, ns = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    size_t *id = r_idx0(s_idxs, &ni);
+    bool has_ns = (s_ns != R_NilValue);
+    size_t n_mc = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ns));
+    nthwise_status_t st = nthwise_knn_alpha_synergistic_entropy(
+        db, nv, ns, (size_t)Rf_asInteger(s_k), id, ni, (size_t)Rf_asInteger(s_alpha),
+        has_ns, n_mc, CHAR(STRING_ELT(s_def, 0)), Rf_asReal(s_p), (uint64_t)Rf_asInteger(s_seed), &avg, REAL(loc));
+    free(db); free(id);
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+static SEXP knn_spectra_unary(
+    SEXP s_data, SEXP s_k, SEXP s_idxs, SEXP s_ns, SEXP s_def, SEXP s_p, SEXP s_seed,
+    nthwise_status_t (*fn)(const double *, size_t, size_t, size_t, const size_t *, size_t, bool, size_t, const char *, double, uint64_t, double *, double *)
+) {
+    size_t nv = 0, ns = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    size_t *id = r_idx0(s_idxs, &ni);
+    size_t d = (s_idxs == R_NilValue) ? nv : ni;
+    bool has_ns = (s_ns != R_NilValue);
+    size_t n_mc = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    SEXP s_avg = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)d));
+    double *loc_rm = (double *)xmalloc(d * ns * sizeof(double));
+    nthwise_status_t st = fn(db, nv, ns, (size_t)Rf_asInteger(s_k), id, ni, has_ns, n_mc, CHAR(STRING_ELT(s_def, 0)), Rf_asReal(s_p), (uint64_t)Rf_asInteger(s_seed), REAL(s_avg), loc_rm);
+    free(db); free(id);
+    if (st != NTHWISE_OK) { free(loc_rm); UNPROTECT(1); check_status(st); }
+    SEXP s_loc = PROTECT(rm_to_r_mat_f64(loc_rm, d, ns));
+    free(loc_rm);
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {s_loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_knn_partial_entropy_spectra(SEXP d, SEXP k, SEXP i, SEXP ns, SEXP def, SEXP p, SEXP seed) {
+    return knn_spectra_unary(d, k, i, ns, def, p, seed, nthwise_knn_partial_entropy_spectra);
+}
+
+SEXP r_knn_partial_tc_spectra(SEXP d, SEXP k, SEXP i, SEXP ns, SEXP def, SEXP p, SEXP seed) {
+    return knn_spectra_unary(d, k, i, ns, def, p, seed, nthwise_knn_partial_tc_spectra);
+}
+
+SEXP r_knn_partial_kl_spectra(SEXP s_post, SEXP s_prior, SEXP s_k, SEXP s_idxs, SEXP s_ns, SEXP s_def, SEXP s_p, SEXP s_seed) {
+    size_t nv1 = 0, npost = 0, nv2 = 0, nprior = 0, ni = 0;
+    double *pb = r_mat_to_rm_f64(s_post, &nv1, &npost);
+    double *qb = r_mat_to_rm_f64(s_prior, &nv2, &nprior);
+    if (nv1 != nv2) { free(pb); free(qb); Rf_error("posterior and prior must have identical nrow"); }
+    size_t *id = r_idx0(s_idxs, &ni);
+    size_t d = (s_idxs == R_NilValue) ? nv1 : ni;
+    bool has_ns = (s_ns != R_NilValue);
+    size_t n_mc = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    SEXP s_avg = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)d));
+    double *loc_rm = (double *)xmalloc(d * npost * sizeof(double));
+    nthwise_status_t st = nthwise_knn_partial_kl_spectra(
+        pb, nv1, npost, qb, nprior, (size_t)Rf_asInteger(s_k), id, ni, has_ns, n_mc,
+        CHAR(STRING_ELT(s_def, 0)), Rf_asReal(s_p), (uint64_t)Rf_asInteger(s_seed), REAL(s_avg), loc_rm);
+    free(pb); free(qb); free(id);
+    if (st != NTHWISE_OK) { free(loc_rm); UNPROTECT(1); check_status(st); }
+    SEXP s_loc = PROTECT(rm_to_r_mat_f64(loc_rm, d, npost));
+    free(loc_rm);
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {s_loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_knn_partial_info_spectra(SEXP s_inp, SEXP s_tgt, SEXP s_data, SEXP s_k, SEXP s_ns, SEXP s_def, SEXP s_p, SEXP s_seed) {
+    size_t nv = 0, ns = 0, ni = 0, nt = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    size_t *inp = r_idx0(s_inp, &ni);
+    size_t *tgt = r_idx0(s_tgt, &nt);
+    bool has_ns = (s_ns != R_NilValue);
+    size_t n_mc = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    SEXP s_avg = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ni));
+    double *loc_rm = (double *)xmalloc(ni * ns * sizeof(double));
+    nthwise_status_t st = nthwise_knn_partial_info_spectra(
+        inp, ni, tgt, nt, db, nv, ns, (size_t)Rf_asInteger(s_k), has_ns, n_mc,
+        CHAR(STRING_ELT(s_def, 0)), Rf_asReal(s_p), (uint64_t)Rf_asInteger(s_seed), REAL(s_avg), loc_rm);
+    free(db); free(inp); free(tgt);
+    if (st != NTHWISE_OK) { free(loc_rm); UNPROTECT(1); check_status(st); }
+    SEXP s_loc = PROTECT(rm_to_r_mat_f64(loc_rm, ni, ns));
+    free(loc_rm);
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {s_loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+static SEXP knn_rate_unary(
+    SEXP s_idxs, SEXP s_data, SEXP s_k, SEXP s_lag, SEXP s_p,
+    nthwise_status_t (*fn)(const size_t *, size_t, const double *, size_t, size_t, size_t, size_t, double, double *, double *)
+) {
+    size_t nv = 0, ns = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    size_t *id = r_idx0(s_idxs, &ni);
+    size_t lag = (size_t)Rf_asInteger(s_lag);
+    size_t n_eff = ns > lag ? ns - lag : 0;
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n_eff));
+    nthwise_status_t st = fn(id, ni, db, nv, ns, (size_t)Rf_asInteger(s_k), lag, Rf_asReal(s_p), &avg, REAL(loc));
+    free(db); free(id);
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_knn_diff_ent_rate(SEXP i, SEXP d, SEXP k, SEXP l, SEXP p) { return knn_rate_unary(i, d, k, l, p, nthwise_knn_differential_entropy_rate); }
+SEXP r_knn_tc_rate(SEXP i, SEXP d, SEXP k, SEXP l, SEXP p) { return knn_rate_unary(i, d, k, l, p, nthwise_knn_total_correlation_rate); }
+SEXP r_knn_dtc_rate(SEXP i, SEXP d, SEXP k, SEXP l, SEXP p) { return knn_rate_unary(i, d, k, l, p, nthwise_knn_dual_total_correlation_rate); }
+SEXP r_knn_sinfo_rate(SEXP i, SEXP d, SEXP k, SEXP l, SEXP p) { return knn_rate_unary(i, d, k, l, p, nthwise_knn_s_information_rate); }
+SEXP r_knn_oinfo_rate(SEXP i, SEXP d, SEXP k, SEXP l, SEXP p) { return knn_rate_unary(i, d, k, l, p, nthwise_knn_o_information_rate); }
+
+SEXP r_knn_mi_rate(SEXP s_x, SEXP s_y, SEXP s_data, SEXP s_k, SEXP s_lag, SEXP s_p) {
+    size_t nv = 0, ns = 0, nx = 0, ny = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    size_t *ix = r_idx0(s_x, &nx);
+    size_t *iy = r_idx0(s_y, &ny);
+    size_t lag = (size_t)Rf_asInteger(s_lag);
+    size_t n_eff = ns > lag ? ns - lag : 0;
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n_eff));
+    nthwise_status_t st = nthwise_knn_mutual_information_rate(
+        ix, nx, iy, ny, db, nv, ns, (size_t)Rf_asInteger(s_k), lag, Rf_asReal(s_p), &avg, REAL(loc));
+    free(db); free(ix); free(iy);
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
 /* =========================================================================
  * Neural
  * ========================================================================= */
@@ -1358,6 +2290,430 @@ SEXP r_neural_pid(SEXP s_inp, SEXP s_tgt, SEXP s_data, SEXP s_rf, SEXP s_layers,
     return extract_decomp_and_free(res);
 }
 
+SEXP r_neural_cond_ent(SEXP s_x, SEXP s_y, SEXP s_data, SEXP s_cfg) {
+    size_t ns = 0, nv = 0, nx = 0, ny = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *ix = r_idx0(s_x, &nx);
+    size_t *iy = r_idx0(s_y, &ny);
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ns));
+    nthwise_flow_t *flow = NULL;
+    nthwise_status_t st = nthwise_neural_conditional_entropy(ix, nx, iy, ny, db, ns, nv, NULL, 0, &fc, &tc, &avg, REAL(loc), &flow);
+    free(db); free(ix); free(iy);
+    if (flow) nthwise_flow_free(flow);
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_neural_cmi(SEXP s_x, SEXP s_y, SEXP s_z, SEXP s_data, SEXP s_cfg) {
+    size_t ns = 0, nv = 0, nx = 0, ny = 0, nz = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *ix = r_idx0(s_x, &nx);
+    size_t *iy = r_idx0(s_y, &ny);
+    size_t *iz = r_idx0(s_z, &nz);
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ns));
+    nthwise_status_t st = nthwise_neural_conditional_mutual_information(ix, nx, iy, ny, iz, nz, db, ns, nv, NULL, 0, &fc, &tc, &avg, REAL(loc));
+    free(db); free(ix); free(iy); free(iz);
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_neural_kl(SEXP s_fp, SEXP s_fq, SEXP s_ns, SEXP s_seed) {
+    nthwise_flow_t *fp = get_flow_ptr(s_fp);
+    nthwise_flow_t *fq = get_flow_ptr(s_fq);
+    size_t ns = (size_t)Rf_asInteger(s_ns);
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ns));
+    nthwise_status_t st = nthwise_neural_kl_divergence(fp, fq, ns, (uint64_t)Rf_asInteger(s_seed), &avg, REAL(loc));
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+static SEXP neural_multi_cfg(
+    SEXP s_idxs, SEXP s_data, SEXP s_cfg,
+    nthwise_status_t (*fn)(const size_t *, size_t, const double *, size_t, size_t, const double *, size_t, const nthwise_flow_config_t *, const nthwise_train_config_t *, double *, double *)
+) {
+    size_t ns = 0, nv = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *id = r_idx0(s_idxs, &ni);
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ns));
+    nthwise_status_t st = fn(id, ni, db, ns, nv, NULL, 0, &fc, &tc, &avg, REAL(loc));
+    free(db); free(id);
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_neural_dtc(SEXP i, SEXP d, SEXP c) { return neural_multi_cfg(i, d, c, nthwise_neural_dual_total_correlation); }
+SEXP r_neural_sinfo(SEXP i, SEXP d, SEXP c) { return neural_multi_cfg(i, d, c, nthwise_neural_s_information); }
+SEXP r_neural_desc(SEXP i, SEXP d, SEXP c) { return neural_multi_cfg(i, d, c, nthwise_neural_description_complexity); }
+SEXP r_neural_coinfo(SEXP i, SEXP d, SEXP c) { return neural_multi_cfg(i, d, c, nthwise_neural_co_information); }
+
+SEXP r_neural_higher_order(SEXP s_idxs, SEXP s_data, SEXP s_cfg) {
+    size_t ns = 0, nv = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *id = r_idx0(s_idxs, &ni);
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    nthwise_higher_order_result_t *res = NULL;
+    nthwise_status_t st = nthwise_neural_higher_order_information(id, ni, db, ns, nv, NULL, 0, &fc, &tc, &res);
+    free(db); free(id);
+    check_status(st);
+    size_t n = nthwise_higher_order_n_samples(res);
+    double tc_a = 0.0, dtc_a = 0.0, si_a = 0.0, oi_a = 0.0;
+    st = nthwise_higher_order_get_avgs(res, &tc_a, &dtc_a, &si_a, &oi_a);
+    if (st != NTHWISE_OK) { nthwise_higher_order_free(res); check_status(st); }
+    SEXP tc_p = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n));
+    SEXP dtc_p = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n));
+    SEXP si_p = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n));
+    SEXP oi_p = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n));
+    st = nthwise_higher_order_copy_ptw(res, REAL(tc_p), REAL(dtc_p), REAL(si_p), REAL(oi_p));
+    nthwise_higher_order_free(res);
+    if (st != NTHWISE_OK) { UNPROTECT(4); check_status(st); }
+    SEXP s_tc_a = PROTECT(Rf_ScalarReal(tc_a));
+    SEXP s_dtc_a = PROTECT(Rf_ScalarReal(dtc_a));
+    SEXP s_si_a = PROTECT(Rf_ScalarReal(si_a));
+    SEXP s_oi_a = PROTECT(Rf_ScalarReal(oi_a));
+    const char *pair_names[2] = {"local", "avg"};
+    SEXP p1[2] = {tc_p, s_tc_a};
+    SEXP p2[2] = {dtc_p, s_dtc_a};
+    SEXP p3[2] = {si_p, s_si_a};
+    SEXP p4[2] = {oi_p, s_oi_a};
+    SEXP l_tc = PROTECT(make_named_list(2, pair_names, p1));
+    SEXP l_dtc = PROTECT(make_named_list(2, pair_names, p2));
+    SEXP l_si = PROTECT(make_named_list(2, pair_names, p3));
+    SEXP l_oi = PROTECT(make_named_list(2, pair_names, p4));
+    const char *names[4] = {"tc", "dtc", "sinfo", "oinfo"};
+    SEXP vals[4] = {l_tc, l_dtc, l_si, l_oi};
+    SEXP out = make_named_list(4, names, vals);
+    UNPROTECT(12);
+    return out;
+}
+
+SEXP r_neural_tse(SEXP s_idxs, SEXP s_data, SEXP s_ns, SEXP s_cfg, SEXP s_seed) {
+    size_t ns = 0, nv = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *id = r_idx0(s_idxs, &ni);
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    double val = 0.0;
+    nthwise_status_t st = nthwise_neural_tse_complexity(
+        id, ni, (size_t)Rf_asInteger(s_ns), db, ns, nv, NULL, 0, &fc, &tc, (uint64_t)Rf_asInteger(s_seed), &val);
+    free(db); free(id);
+    check_status(st);
+    return Rf_ScalarReal(val);
+}
+
+SEXP r_neural_connected_info(SEXP s_idxs, SEXP s_data, SEXP s_mo, SEXP s_nflow, SEXP s_bins, SEXP s_cfg, SEXP s_seed) {
+    size_t ns = 0, nv = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *id = r_idx0(s_idxs, &ni);
+    bool has_mo = (s_mo != R_NilValue);
+    size_t mo = has_mo ? (size_t)Rf_asInteger(s_mo) : ni;
+    bool has_b = (s_bins != R_NilValue);
+    size_t nb = has_b ? (size_t)Rf_asInteger(s_bins) : 0;
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    size_t cap = mo > 1 ? mo - 1 : 0;
+    double *buf = (double *)xmalloc(cap * sizeof(double));
+    size_t out_len = 0;
+    nthwise_status_t st = nthwise_neural_connected_information(
+        id, ni, db, ns, nv, NULL, 0, has_mo, mo, &fc, &tc, (size_t)Rf_asInteger(s_nflow),
+        has_b, nb, (uint64_t)Rf_asInteger(s_seed), cap ? buf : NULL, &out_len);
+    free(db); free(id);
+    if (st != NTHWISE_OK) { free(buf); check_status(st); }
+    SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)out_len));
+    memcpy(REAL(out), buf, out_len * sizeof(double));
+    free(buf);
+    UNPROTECT(1);
+    return out;
+}
+
+SEXP r_neural_ped(SEXP s_data, SEXP s_inp, SEXP s_cfg) {
+    size_t ns = 0, nv = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *inp = r_idx0(s_inp, &ni);
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    nthwise_decomp_result_t *res = NULL;
+    nthwise_status_t st = nthwise_neural_ped(db, ns, nv, inp, ni, NULL, 0, &fc, &tc, &res);
+    free(db); free(inp);
+    check_status(st);
+    return extract_decomp_and_free(res);
+}
+
+SEXP r_neural_phiid(SEXP s_inp, SEXP s_tgt, SEXP s_data, SEXP s_rf, SEXP s_cfg) {
+    size_t ns = 0, nv = 0, ni = 0, nt = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *inp = r_idx0(s_inp, &ni);
+    size_t *tgt = r_idx0(s_tgt, &nt);
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    nthwise_decomp_result_t *res = NULL;
+    nthwise_status_t st = nthwise_neural_phiid(inp, ni, tgt, nt, db, ns, nv, NULL, 0, CHAR(STRING_ELT(s_rf, 0)), &fc, &tc, &res);
+    free(db); free(inp); free(tgt);
+    check_status(st);
+    return extract_decomp_and_free(res);
+}
+
+SEXP r_neural_gid(SEXP s_inp, SEXP s_post, SEXP s_prior, SEXP s_cfg) {
+    size_t np = 0, nv1 = 0, nq = 0, nv2 = 0, ni = 0;
+    double *pb = r_mat_to_rm_f64(s_post, &np, &nv1);
+    double *qb = r_mat_to_rm_f64(s_prior, &nq, &nv2);
+    if (nv1 != nv2) { free(pb); free(qb); Rf_error("posterior and prior must have identical ncol"); }
+    size_t *inp = r_idx0(s_inp, &ni);
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    nthwise_decomp_result_t *res = NULL;
+    nthwise_status_t st = nthwise_neural_gid(inp, ni, pb, np, nv1, qb, nq, NULL, 0, &fc, &tc, &res);
+    free(pb); free(qb); free(inp);
+    check_status(st);
+    return extract_decomp_and_free(res);
+}
+
+SEXP r_neural_idep_pid(SEXP s_i0, SEXP s_i1, SEXP s_tgt, SEXP s_data, SEXP s_bins, SEXP s_cfg, SEXP s_seed) {
+    size_t ns = 0, nv = 0, n0 = 0, n1 = 0, nt = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *i0 = r_idx0(s_i0, &n0);
+    size_t *i1 = r_idx0(s_i1, &n1);
+    size_t *tgt = r_idx0(s_tgt, &nt);
+    bool has_b = (s_bins != R_NilValue);
+    size_t nb = has_b ? (size_t)Rf_asInteger(s_bins) : 0;
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    nthwise_idep_result_t res;
+    nthwise_status_t st = nthwise_neural_idep_pid(
+        i0, n0, i1, n1, tgt, nt, db, ns, nv, NULL, 0, &fc, &tc, has_b, nb, (uint64_t)Rf_asInteger(s_seed), &res);
+    free(db); free(i0); free(i1); free(tgt);
+    check_status(st);
+    return idep_to_r(res);
+}
+
+SEXP r_neural_alpha_synergistic_entropy(SEXP s_idxs, SEXP s_data, SEXP s_alpha, SEXP s_ns, SEXP s_def, SEXP s_cfg, SEXP s_seed) {
+    size_t ns = 0, nv = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *id = r_idx0(s_idxs, &ni);
+    bool has_ns = (s_ns != R_NilValue);
+    size_t n_mc = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ns));
+    nthwise_status_t st = nthwise_neural_alpha_synergistic_entropy(
+        id, ni, db, ns, nv, NULL, 0, (size_t)Rf_asInteger(s_alpha), has_ns, n_mc,
+        CHAR(STRING_ELT(s_def, 0)), &fc, &tc, (uint64_t)Rf_asInteger(s_seed), &avg, REAL(loc));
+    free(db); free(id);
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+static SEXP neural_spectra_unary(
+    SEXP s_idxs, SEXP s_data, SEXP s_ns, SEXP s_def, SEXP s_cfg, SEXP s_seed,
+    nthwise_status_t (*fn)(const size_t *, size_t, const double *, size_t, size_t, const double *, size_t, bool, size_t, const char *, const nthwise_flow_config_t *, const nthwise_train_config_t *, uint64_t, double *, double *)
+) {
+    size_t ns = 0, nv = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *id = r_idx0(s_idxs, &ni);
+    bool has_ns = (s_ns != R_NilValue);
+    size_t n_mc = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    SEXP s_avg = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ni));
+    double *loc_rm = (double *)xmalloc(ni * ns * sizeof(double));
+    nthwise_status_t st = fn(id, ni, db, ns, nv, NULL, 0, has_ns, n_mc, CHAR(STRING_ELT(s_def, 0)), &fc, &tc, (uint64_t)Rf_asInteger(s_seed), REAL(s_avg), loc_rm);
+    free(db); free(id);
+    if (st != NTHWISE_OK) { free(loc_rm); UNPROTECT(1); check_status(st); }
+    SEXP s_loc = PROTECT(rm_to_r_mat_f64(loc_rm, ni, ns));
+    free(loc_rm);
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {s_loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_neural_partial_entropy_spectra(SEXP i, SEXP d, SEXP ns, SEXP def, SEXP cfg, SEXP seed) {
+    return neural_spectra_unary(i, d, ns, def, cfg, seed, nthwise_neural_partial_entropy_spectra);
+}
+
+SEXP r_neural_partial_tc_spectra(SEXP i, SEXP d, SEXP ns, SEXP def, SEXP cfg, SEXP seed) {
+    return neural_spectra_unary(i, d, ns, def, cfg, seed, nthwise_neural_partial_tc_spectra);
+}
+
+SEXP r_neural_partial_kl_spectra(SEXP s_idxs, SEXP s_post, SEXP s_prior, SEXP s_ns, SEXP s_def, SEXP s_cfg, SEXP s_seed) {
+    size_t np = 0, nv1 = 0, nq = 0, nv2 = 0, ni = 0;
+    double *pb = r_mat_to_rm_f64(s_post, &np, &nv1);
+    double *qb = r_mat_to_rm_f64(s_prior, &nq, &nv2);
+    if (nv1 != nv2) { free(pb); free(qb); Rf_error("posterior and prior must have identical ncol"); }
+    size_t *id = r_idx0(s_idxs, &ni);
+    bool has_ns = (s_ns != R_NilValue);
+    size_t n_mc = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    SEXP s_avg = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ni));
+    double *loc_rm = (double *)xmalloc(ni * np * sizeof(double));
+    nthwise_status_t st = nthwise_neural_partial_kl_spectra(
+        id, ni, pb, np, nv1, qb, nq, NULL, 0, has_ns, n_mc, CHAR(STRING_ELT(s_def, 0)),
+        &fc, &tc, (uint64_t)Rf_asInteger(s_seed), REAL(s_avg), loc_rm);
+    free(pb); free(qb); free(id);
+    if (st != NTHWISE_OK) { free(loc_rm); UNPROTECT(1); check_status(st); }
+    SEXP s_loc = PROTECT(rm_to_r_mat_f64(loc_rm, ni, np));
+    free(loc_rm);
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {s_loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_neural_partial_info_spectra(SEXP s_inp, SEXP s_tgt, SEXP s_data, SEXP s_ns, SEXP s_def, SEXP s_cfg, SEXP s_seed) {
+    size_t ns = 0, nv = 0, ni = 0, nt = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *inp = r_idx0(s_inp, &ni);
+    size_t *tgt = r_idx0(s_tgt, &nt);
+    bool has_ns = (s_ns != R_NilValue);
+    size_t n_mc = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    SEXP s_avg = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ni));
+    double *loc_rm = (double *)xmalloc(ni * ns * sizeof(double));
+    nthwise_status_t st = nthwise_neural_partial_info_spectra(
+        inp, ni, tgt, nt, db, ns, nv, NULL, 0, has_ns, n_mc, CHAR(STRING_ELT(s_def, 0)),
+        &fc, &tc, (uint64_t)Rf_asInteger(s_seed), REAL(s_avg), loc_rm);
+    free(db); free(inp); free(tgt);
+    if (st != NTHWISE_OK) { free(loc_rm); UNPROTECT(1); check_status(st); }
+    SEXP s_loc = PROTECT(rm_to_r_mat_f64(loc_rm, ni, ns));
+    free(loc_rm);
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {s_loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_neural_diff_ent_rate(SEXP s_idxs, SEXP s_data, SEXP s_lag, SEXP s_cfg) {
+    size_t ns = 0, nv = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *id = r_idx0(s_idxs, &ni);
+    size_t lag = (size_t)Rf_asInteger(s_lag);
+    size_t n_eff = ns > lag ? ns - lag : 0;
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n_eff));
+    nthwise_flow_t *flow = NULL;
+    nthwise_status_t st = nthwise_neural_differential_entropy_rate(id, ni, db, ns, nv, lag, NULL, 0, &fc, &tc, &avg, REAL(loc), &flow);
+    free(db); free(id);
+    if (flow) nthwise_flow_free(flow);
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_neural_mi_rate(SEXP s_x, SEXP s_y, SEXP s_data, SEXP s_lag, SEXP s_cfg) {
+    size_t ns = 0, nv = 0, nx = 0, ny = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *ix = r_idx0(s_x, &nx);
+    size_t *iy = r_idx0(s_y, &ny);
+    size_t lag = (size_t)Rf_asInteger(s_lag);
+    size_t n_eff = ns > lag ? ns - lag : 0;
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n_eff));
+    nthwise_status_t st = nthwise_neural_mutual_information_rate(ix, nx, iy, ny, db, ns, nv, lag, NULL, 0, &fc, &tc, &avg, REAL(loc));
+    free(db); free(ix); free(iy);
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+static SEXP neural_rate_unary(
+    SEXP s_idxs, SEXP s_data, SEXP s_lag, SEXP s_cfg,
+    nthwise_status_t (*fn)(const size_t *, size_t, const double *, size_t, size_t, size_t, const double *, size_t, const nthwise_flow_config_t *, const nthwise_train_config_t *, double *, double *)
+) {
+    size_t ns = 0, nv = 0, ni = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *id = r_idx0(s_idxs, &ni);
+    size_t lag = (size_t)Rf_asInteger(s_lag);
+    size_t n_eff = ns > lag ? ns - lag : 0;
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n_eff));
+    nthwise_status_t st = fn(id, ni, db, ns, nv, lag, NULL, 0, &fc, &tc, &avg, REAL(loc));
+    free(db); free(id);
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_neural_tc_rate(SEXP i, SEXP d, SEXP l, SEXP c) { return neural_rate_unary(i, d, l, c, nthwise_neural_total_correlation_rate); }
+SEXP r_neural_dtc_rate(SEXP i, SEXP d, SEXP l, SEXP c) { return neural_rate_unary(i, d, l, c, nthwise_neural_dual_total_correlation_rate); }
+SEXP r_neural_sinfo_rate(SEXP i, SEXP d, SEXP l, SEXP c) { return neural_rate_unary(i, d, l, c, nthwise_neural_s_information_rate); }
+SEXP r_neural_oinfo_rate(SEXP i, SEXP d, SEXP l, SEXP c) { return neural_rate_unary(i, d, l, c, nthwise_neural_o_information_rate); }
+
 /* =========================================================================
  * Mixed
  * ========================================================================= */
@@ -1453,6 +2809,273 @@ SEXP r_mixed_tc(SEXP d, SEXP c, SEXP i, SEXP e, SEXP k) { return mixed_multi_fn(
 SEXP r_mixed_dtc(SEXP d, SEXP c, SEXP i, SEXP e, SEXP k) { return mixed_multi_fn(d, c, i, e, k, nthwise_mixed_dual_total_correlation); }
 SEXP r_mixed_sinfo(SEXP d, SEXP c, SEXP i, SEXP e, SEXP k) { return mixed_multi_fn(d, c, i, e, k, nthwise_mixed_s_information); }
 SEXP r_mixed_oinfo(SEXP d, SEXP c, SEXP i, SEXP e, SEXP k) { return mixed_multi_fn(d, c, i, e, k, nthwise_mixed_o_information); }
+SEXP r_mixed_desc(SEXP d, SEXP c, SEXP i, SEXP e, SEXP k) { return mixed_multi_fn(d, c, i, e, k, nthwise_mixed_description_complexity); }
+SEXP r_mixed_coinfo(SEXP d, SEXP c, SEXP i, SEXP e, SEXP k) { return mixed_multi_fn(d, c, i, e, k, nthwise_mixed_co_information); }
+
+SEXP r_mixed_kl(SEXP s_dp, SEXP s_cp, SEXP s_dq, SEXP s_cq, SEXP s_est, SEXP s_k) {
+    size_t nd1 = 0, npost1 = 0, nc1 = 0, npost2 = 0, nd2 = 0, nprior1 = 0, nc2 = 0, nprior2 = 0;
+    int64_t *dp = r_mat_to_rm_i64(s_dp, &nd1, &npost1);
+    double *cp = r_mat_to_rm_f64(s_cp, &nc1, &npost2);
+    int64_t *dq = r_mat_to_rm_i64(s_dq, &nd2, &nprior1);
+    double *cq = r_mat_to_rm_f64(s_cq, &nc2, &nprior2);
+    if (npost1 != npost2 || nprior1 != nprior2 || nd1 != nd2 || nc1 != nc2) {
+        free(dp); free(cp); free(dq); free(cq);
+        Rf_error("nthwise: mismatched mixed posterior/prior shapes");
+    }
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)npost1));
+    nthwise_status_t st = nthwise_mixed_kl_divergence(
+        dp, nd1, cp, nc1, npost1, dq, cq, nprior1, CHAR(STRING_ELT(s_est, 0)), (size_t)Rf_asInteger(s_k), &avg, REAL(loc));
+    free(dp); free(cp); free(dq); free(cq);
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_mixed_tse(SEXP s_d, SEXP s_c, SEXP s_ns, SEXP s_idxs, SEXP s_est, SEXP s_k, SEXP s_seed) {
+    size_t nd = 0, ns1 = 0, nc = 0, ns2 = 0, ni = 0;
+    int64_t *dv = r_mat_to_rm_i64(s_d, &nd, &ns1);
+    double *cv = r_mat_to_rm_f64(s_c, &nc, &ns2);
+    size_t *id = r_idx0(s_idxs, &ni);
+    double val = 0.0;
+    nthwise_status_t st = nthwise_mixed_tse_complexity(
+        dv, nd, cv, nc, ns1, (size_t)Rf_asInteger(s_ns), id, ni,
+        CHAR(STRING_ELT(s_est, 0)), (size_t)Rf_asInteger(s_k), (uint64_t)Rf_asInteger(s_seed), &val);
+    free(dv); free(cv); free(id);
+    check_status(st);
+    return Rf_ScalarReal(val);
+}
+
+SEXP r_mixed_connected_info(SEXP s_d, SEXP s_c, SEXP s_idxs, SEXP s_mo, SEXP s_est, SEXP s_k, SEXP s_bins) {
+    size_t nd = 0, ns1 = 0, nc = 0, ns2 = 0, ni = 0;
+    int64_t *dv = r_mat_to_rm_i64(s_d, &nd, &ns1);
+    double *cv = r_mat_to_rm_f64(s_c, &nc, &ns2);
+    size_t *id = r_idx0(s_idxs, &ni);
+    size_t d = (s_idxs == R_NilValue) ? (nd + nc) : ni;
+    bool has_mo = (s_mo != R_NilValue);
+    size_t mo = has_mo ? (size_t)Rf_asInteger(s_mo) : d;
+    bool has_b = (s_bins != R_NilValue);
+    size_t nb = has_b ? (size_t)Rf_asInteger(s_bins) : 0;
+    size_t cap = mo > 1 ? mo - 1 : 0;
+    double *buf = (double *)xmalloc(cap * sizeof(double));
+    size_t out_len = 0;
+    nthwise_status_t st = nthwise_mixed_connected_information(
+        dv, nd, cv, nc, ns1, id, ni, has_mo, mo, CHAR(STRING_ELT(s_est, 0)),
+        (size_t)Rf_asInteger(s_k), has_b, nb, cap ? buf : NULL, &out_len);
+    free(dv); free(cv); free(id);
+    if (st != NTHWISE_OK) { free(buf); check_status(st); }
+    SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)out_len));
+    memcpy(REAL(out), buf, out_len * sizeof(double));
+    free(buf);
+    UNPROTECT(1);
+    return out;
+}
+
+SEXP r_mixed_ped(SEXP s_d, SEXP s_c, SEXP s_inp, SEXP s_est, SEXP s_k) {
+    size_t nd = 0, ns1 = 0, nc = 0, ns2 = 0, ni = 0;
+    int64_t *dv = r_mat_to_rm_i64(s_d, &nd, &ns1);
+    double *cv = r_mat_to_rm_f64(s_c, &nc, &ns2);
+    size_t *inp = r_idx0(s_inp, &ni);
+    nthwise_decomp_result_t *res = NULL;
+    nthwise_status_t st = nthwise_mixed_ped(
+        dv, nd, cv, nc, ns1, inp, ni, CHAR(STRING_ELT(s_est, 0)), (size_t)Rf_asInteger(s_k), &res);
+    free(dv); free(cv); free(inp);
+    check_status(st);
+    return extract_decomp_and_free(res);
+}
+
+SEXP r_mixed_phiid(SEXP s_inp, SEXP s_tgt, SEXP s_d, SEXP s_c, SEXP s_rf, SEXP s_est, SEXP s_k) {
+    size_t nd = 0, ns1 = 0, nc = 0, ns2 = 0, ni = 0, nt = 0;
+    int64_t *dv = r_mat_to_rm_i64(s_d, &nd, &ns1);
+    double *cv = r_mat_to_rm_f64(s_c, &nc, &ns2);
+    size_t *inp = r_idx0(s_inp, &ni);
+    size_t *tgt = r_idx0(s_tgt, &nt);
+    nthwise_decomp_result_t *res = NULL;
+    nthwise_status_t st = nthwise_mixed_phiid(
+        inp, ni, tgt, nt, dv, nd, cv, nc, ns1,
+        CHAR(STRING_ELT(s_rf, 0)), CHAR(STRING_ELT(s_est, 0)), (size_t)Rf_asInteger(s_k), &res);
+    free(dv); free(cv); free(inp); free(tgt);
+    check_status(st);
+    return extract_decomp_and_free(res);
+}
+
+SEXP r_mixed_gid(SEXP s_inp, SEXP s_dp, SEXP s_cp, SEXP s_dq, SEXP s_cq, SEXP s_est, SEXP s_k) {
+    size_t nd1 = 0, npost1 = 0, nc1 = 0, npost2 = 0, nd2 = 0, nprior1 = 0, nc2 = 0, nprior2 = 0, ni = 0;
+    int64_t *dp = r_mat_to_rm_i64(s_dp, &nd1, &npost1);
+    double *cp = r_mat_to_rm_f64(s_cp, &nc1, &npost2);
+    int64_t *dq = r_mat_to_rm_i64(s_dq, &nd2, &nprior1);
+    double *cq = r_mat_to_rm_f64(s_cq, &nc2, &nprior2);
+    size_t *inp = r_idx0(s_inp, &ni);
+    nthwise_decomp_result_t *res = NULL;
+    nthwise_status_t st = nthwise_mixed_gid(
+        inp, ni, dp, nd1, cp, nc1, npost1, dq, cq, nprior1, CHAR(STRING_ELT(s_est, 0)), (size_t)Rf_asInteger(s_k), &res);
+    free(dp); free(cp); free(dq); free(cq); free(inp);
+    check_status(st);
+    return extract_decomp_and_free(res);
+}
+
+SEXP r_mixed_alpha_synergistic_entropy(SEXP s_d, SEXP s_c, SEXP s_alpha, SEXP s_idxs, SEXP s_ns, SEXP s_def, SEXP s_est, SEXP s_k, SEXP s_seed) {
+    size_t nd = 0, ns1 = 0, nc = 0, ns2 = 0, ni = 0;
+    int64_t *dv = r_mat_to_rm_i64(s_d, &nd, &ns1);
+    double *cv = r_mat_to_rm_f64(s_c, &nc, &ns2);
+    size_t *id = r_idx0(s_idxs, &ni);
+    bool has_ns = (s_ns != R_NilValue);
+    size_t n_mc = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ns1));
+    nthwise_status_t st = nthwise_mixed_alpha_synergistic_entropy(
+        dv, nd, cv, nc, ns1, id, ni, (size_t)Rf_asInteger(s_alpha), has_ns, n_mc,
+        CHAR(STRING_ELT(s_def, 0)), CHAR(STRING_ELT(s_est, 0)), (size_t)Rf_asInteger(s_k),
+        (uint64_t)Rf_asInteger(s_seed), &avg, REAL(loc));
+    free(dv); free(cv); free(id);
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+static SEXP mixed_spectra_unary(
+    SEXP s_d, SEXP s_c, SEXP s_idxs, SEXP s_ns, SEXP s_def, SEXP s_est, SEXP s_k, SEXP s_seed,
+    nthwise_status_t (*fn)(const int64_t *, size_t, const double *, size_t, size_t, const size_t *, size_t, bool, size_t, const char *, const char *, size_t, uint64_t, double *, double *)
+) {
+    size_t nd = 0, ns1 = 0, nc = 0, ns2 = 0, ni = 0;
+    int64_t *dv = r_mat_to_rm_i64(s_d, &nd, &ns1);
+    double *cv = r_mat_to_rm_f64(s_c, &nc, &ns2);
+    size_t *id = r_idx0(s_idxs, &ni);
+    size_t d = (s_idxs == R_NilValue) ? (nd + nc) : ni;
+    bool has_ns = (s_ns != R_NilValue);
+    size_t n_mc = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    SEXP s_avg = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)d));
+    double *loc_rm = (double *)xmalloc(d * ns1 * sizeof(double));
+    nthwise_status_t st = fn(dv, nd, cv, nc, ns1, id, ni, has_ns, n_mc, CHAR(STRING_ELT(s_def, 0)), CHAR(STRING_ELT(s_est, 0)), (size_t)Rf_asInteger(s_k), (uint64_t)Rf_asInteger(s_seed), REAL(s_avg), loc_rm);
+    free(dv); free(cv); free(id);
+    if (st != NTHWISE_OK) { free(loc_rm); UNPROTECT(1); check_status(st); }
+    SEXP s_loc = PROTECT(rm_to_r_mat_f64(loc_rm, d, ns1));
+    free(loc_rm);
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {s_loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_mixed_partial_entropy_spectra(SEXP d, SEXP c, SEXP i, SEXP ns, SEXP def, SEXP est, SEXP k, SEXP seed) {
+    return mixed_spectra_unary(d, c, i, ns, def, est, k, seed, nthwise_mixed_partial_entropy_spectra);
+}
+
+SEXP r_mixed_partial_tc_spectra(SEXP d, SEXP c, SEXP i, SEXP ns, SEXP def, SEXP est, SEXP k, SEXP seed) {
+    return mixed_spectra_unary(d, c, i, ns, def, est, k, seed, nthwise_mixed_partial_tc_spectra);
+}
+
+SEXP r_mixed_partial_kl_spectra(SEXP s_dp, SEXP s_cp, SEXP s_dq, SEXP s_cq, SEXP s_idxs, SEXP s_ns, SEXP s_def, SEXP s_est, SEXP s_k, SEXP s_seed) {
+    size_t nd1 = 0, npost1 = 0, nc1 = 0, npost2 = 0, nd2 = 0, nprior1 = 0, nc2 = 0, nprior2 = 0, ni = 0;
+    int64_t *dp = r_mat_to_rm_i64(s_dp, &nd1, &npost1);
+    double *cp = r_mat_to_rm_f64(s_cp, &nc1, &npost2);
+    int64_t *dq = r_mat_to_rm_i64(s_dq, &nd2, &nprior1);
+    double *cq = r_mat_to_rm_f64(s_cq, &nc2, &nprior2);
+    size_t *id = r_idx0(s_idxs, &ni);
+    size_t d = (s_idxs == R_NilValue) ? (nd1 + nc1) : ni;
+    bool has_ns = (s_ns != R_NilValue);
+    size_t n_mc = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    SEXP s_avg = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)d));
+    double *loc_rm = (double *)xmalloc(d * npost1 * sizeof(double));
+    nthwise_status_t st = nthwise_mixed_partial_kl_spectra(
+        dp, nd1, cp, nc1, npost1, dq, cq, nprior1, id, ni, has_ns, n_mc,
+        CHAR(STRING_ELT(s_def, 0)), CHAR(STRING_ELT(s_est, 0)), (size_t)Rf_asInteger(s_k),
+        (uint64_t)Rf_asInteger(s_seed), REAL(s_avg), loc_rm);
+    free(dp); free(cp); free(dq); free(cq); free(id);
+    if (st != NTHWISE_OK) { free(loc_rm); UNPROTECT(1); check_status(st); }
+    SEXP s_loc = PROTECT(rm_to_r_mat_f64(loc_rm, d, npost1));
+    free(loc_rm);
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {s_loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_mixed_partial_info_spectra(SEXP s_inp, SEXP s_tgt, SEXP s_d, SEXP s_c, SEXP s_ns, SEXP s_def, SEXP s_est, SEXP s_k, SEXP s_seed) {
+    size_t nd = 0, ns1 = 0, nc = 0, ns2 = 0, ni = 0, nt = 0;
+    int64_t *dv = r_mat_to_rm_i64(s_d, &nd, &ns1);
+    double *cv = r_mat_to_rm_f64(s_c, &nc, &ns2);
+    size_t *inp = r_idx0(s_inp, &ni);
+    size_t *tgt = r_idx0(s_tgt, &nt);
+    bool has_ns = (s_ns != R_NilValue);
+    size_t n_mc = has_ns ? (size_t)Rf_asInteger(s_ns) : 0;
+    SEXP s_avg = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)ni));
+    double *loc_rm = (double *)xmalloc(ni * ns1 * sizeof(double));
+    nthwise_status_t st = nthwise_mixed_partial_info_spectra(
+        inp, ni, tgt, nt, dv, nd, cv, nc, ns1, has_ns, n_mc,
+        CHAR(STRING_ELT(s_def, 0)), CHAR(STRING_ELT(s_est, 0)), (size_t)Rf_asInteger(s_k),
+        (uint64_t)Rf_asInteger(s_seed), REAL(s_avg), loc_rm);
+    free(dv); free(cv); free(inp); free(tgt);
+    if (st != NTHWISE_OK) { free(loc_rm); UNPROTECT(1); check_status(st); }
+    SEXP s_loc = PROTECT(rm_to_r_mat_f64(loc_rm, ni, ns1));
+    free(loc_rm);
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {s_loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+static SEXP mixed_rate_unary(
+    SEXP s_d, SEXP s_c, SEXP s_idxs, SEXP s_lag, SEXP s_est, SEXP s_k,
+    nthwise_status_t (*fn)(const size_t *, size_t, const int64_t *, size_t, const double *, size_t, size_t, size_t, const char *, size_t, double *, double *)
+) {
+    size_t nd = 0, ns1 = 0, nc = 0, ns2 = 0, ni = 0;
+    int64_t *dv = r_mat_to_rm_i64(s_d, &nd, &ns1);
+    double *cv = r_mat_to_rm_f64(s_c, &nc, &ns2);
+    size_t *id = r_idx0(s_idxs, &ni);
+    size_t lag = (size_t)Rf_asInteger(s_lag);
+    size_t n_eff = ns1 > lag ? ns1 - lag : 0;
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n_eff));
+    nthwise_status_t st = fn(id, ni, dv, nd, cv, nc, ns1, lag, CHAR(STRING_ELT(s_est, 0)), (size_t)Rf_asInteger(s_k), &avg, REAL(loc));
+    free(dv); free(cv); free(id);
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_mixed_shannon_ent_rate(SEXP d, SEXP c, SEXP i, SEXP l, SEXP e, SEXP k) { return mixed_rate_unary(d, c, i, l, e, k, nthwise_mixed_shannon_entropy_rate); }
+SEXP r_mixed_tc_rate(SEXP d, SEXP c, SEXP i, SEXP l, SEXP e, SEXP k) { return mixed_rate_unary(d, c, i, l, e, k, nthwise_mixed_total_correlation_rate); }
+SEXP r_mixed_dtc_rate(SEXP d, SEXP c, SEXP i, SEXP l, SEXP e, SEXP k) { return mixed_rate_unary(d, c, i, l, e, k, nthwise_mixed_dual_total_correlation_rate); }
+SEXP r_mixed_sinfo_rate(SEXP d, SEXP c, SEXP i, SEXP l, SEXP e, SEXP k) { return mixed_rate_unary(d, c, i, l, e, k, nthwise_mixed_s_information_rate); }
+SEXP r_mixed_oinfo_rate(SEXP d, SEXP c, SEXP i, SEXP l, SEXP e, SEXP k) { return mixed_rate_unary(d, c, i, l, e, k, nthwise_mixed_o_information_rate); }
+
+SEXP r_mixed_mi_rate(SEXP s_x, SEXP s_y, SEXP s_d, SEXP s_c, SEXP s_lag, SEXP s_est, SEXP s_k) {
+    size_t nd = 0, ns1 = 0, nc = 0, ns2 = 0, nx = 0, ny = 0;
+    int64_t *dv = r_mat_to_rm_i64(s_d, &nd, &ns1);
+    double *cv = r_mat_to_rm_f64(s_c, &nc, &ns2);
+    size_t *ix = r_idx0(s_x, &nx);
+    size_t *iy = r_idx0(s_y, &ny);
+    size_t lag = (size_t)Rf_asInteger(s_lag);
+    size_t n_eff = ns1 > lag ? ns1 - lag : 0;
+    double avg = 0.0;
+    SEXP loc = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n_eff));
+    nthwise_status_t st = nthwise_mixed_mutual_information_rate(
+        ix, nx, iy, ny, dv, nd, cv, nc, ns1, lag, CHAR(STRING_ELT(s_est, 0)), (size_t)Rf_asInteger(s_k), &avg, REAL(loc));
+    free(dv); free(cv); free(ix); free(iy);
+    if (st != NTHWISE_OK) { UNPROTECT(1); check_status(st); }
+    SEXP s_avg = PROTECT(Rf_ScalarReal(avg));
+    const char *names[2] = {"local", "avg"};
+    SEXP vals[2] = {loc, s_avg};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
 
 SEXP r_mixed_pid(SEXP s_inp, SEXP s_tgt, SEXP s_d, SEXP s_c, SEXP s_rf, SEXP s_est, SEXP s_k) {
     size_t nd = 0, ns1 = 0, nc = 0, ns2 = 0, ni = 0, nt = 0;
@@ -1532,6 +3155,18 @@ SEXP r_impact_fit_decay_matrix(SEXP s_mi, SEXP s_lags, SEXP s_model, SEXP s_hori
 }
 
 SEXP r_impact_node_roles(SEXP s_imp, SEXP s_asym) {
+    if (Rf_isMatrix(s_imp) && Rf_isMatrix(s_asym)) {
+        size_t np1 = 0, nn1 = 0, np2 = 0, nn2 = 0;
+        double *im = r_mat_to_rm_f64(s_imp, &np1, &nn1);
+        double *am = r_mat_to_rm_f64(s_asym, &np2, &nn2);
+        if (np1 != np2 || nn1 != nn2) { free(im); free(am); Rf_error("impact and asymptotic shapes must match"); }
+        SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)nn1));
+        nthwise_status_t st = nthwise_impact_node_roles_partitioned(im, am, np1, nn1, REAL(out));
+        free(im); free(am);
+        UNPROTECT(1);
+        check_status(st);
+        return out;
+    }
     SEXP iv = PROTECT(Rf_coerceVector(s_imp, REALSXP));
     SEXP av = PROTECT(Rf_coerceVector(s_asym, REALSXP));
     size_t n = (size_t)Rf_xlength(iv);
@@ -1640,6 +3275,355 @@ SEXP r_impact_gaussian(SEXP s_data, SEXP s_lags, SEXP s_tgts, SEXP s_srcs, SEXP 
     free(db); free(lg); free(tgts); free(srcs);
     check_status(st);
     return extract_impact_and_free(res);
+}
+
+SEXP r_impact_exact_markov_partitioned(SEXP s_tm, SEXP s_st, SEXP s_part, SEXP s_init, SEXP s_lags, SEXP s_mode, SEXP s_model, SEXP s_horizon) {
+    size_t ns = 0, ns2 = 0, sr = 0, nn = 0, nl = 0;
+    double *tm = r_mat_to_rm_f64(s_tm, &ns, &ns2);
+    int64_t *st_tbl = r_mat_to_rm_i64(s_st, &sr, &nn);
+    SEXP sp = PROTECT(Rf_coerceVector(s_part, INTSXP));
+    int64_t *part = (int64_t *)xmalloc(ns * sizeof(int64_t));
+    for (size_t i = 0; i < ns; ++i) part[i] = (int64_t)INTEGER(sp)[i];
+    SEXP init = (s_init == R_NilValue) ? R_NilValue : PROTECT(Rf_coerceVector(s_init, REALSXP));
+    size_t *lg = r_usize_vec(s_lags, &nl);
+    nthwise_partitioned_impact_result_t *res = NULL;
+    nthwise_status_t st = nthwise_impact_exact_markov_partitioned(
+        tm, ns, st_tbl, nn, part, init == R_NilValue ? NULL : REAL(init), lg, nl,
+        CHAR(STRING_ELT(s_mode, 0)), CHAR(STRING_ELT(s_model, 0)), CHAR(STRING_ELT(s_horizon, 0)), &res);
+    free(tm); free(st_tbl); free(part); free(lg);
+    UNPROTECT(s_init != R_NilValue ? 2 : 1);
+    check_status(st);
+    return extract_partitioned_impact_and_free(res);
+}
+
+SEXP r_impact_discrete_partitioned(SEXP s_data, SEXP s_part, SEXP s_lags, SEXP s_tgts, SEXP s_srcs, SEXP s_mode, SEXP s_model, SEXP s_horizon, SEXP s_bias, SEXP s_min_s) {
+    size_t nv = 0, ns = 0, nl = 0, nt = 0, nsrc = 0;
+    int64_t *db = r_mat_to_rm_i64(s_data, &nv, &ns);
+    SEXP sp = PROTECT(Rf_coerceVector(s_part, INTSXP));
+    int64_t *part = (int64_t *)xmalloc(ns * sizeof(int64_t));
+    for (size_t i = 0; i < ns; ++i) part[i] = (int64_t)INTEGER(sp)[i];
+    size_t *lg = r_usize_vec(s_lags, &nl);
+    size_t *tgts = r_idx0(s_tgts, &nt);
+    size_t *srcs = r_idx0(s_srcs, &nsrc);
+    nthwise_partitioned_impact_result_t *res = NULL;
+    nthwise_status_t st = nthwise_impact_discrete_partitioned(
+        db, nv, ns, part, lg, nl, tgts, nt, srcs, nsrc,
+        CHAR(STRING_ELT(s_mode, 0)), CHAR(STRING_ELT(s_model, 0)), CHAR(STRING_ELT(s_horizon, 0)),
+        Rf_asLogical(s_bias) != 0, (size_t)Rf_asInteger(s_min_s), &res);
+    free(db); free(part); free(lg); free(tgts); free(srcs);
+    UNPROTECT(1);
+    check_status(st);
+    return extract_partitioned_impact_and_free(res);
+}
+
+SEXP r_impact_discrete_asymptotic(SEXP s_data, SEXP s_lags, SEXP s_tgts, SEXP s_srcs, SEXP s_mode, SEXP s_model, SEXP s_bias) {
+    size_t nv = 0, ns = 0, nl = 0, nt = 0, nsrc = 0;
+    int64_t *db = r_mat_to_rm_i64(s_data, &nv, &ns);
+    size_t *lg = r_usize_vec(s_lags, &nl);
+    size_t *tgts = r_idx0(s_tgts, &nt);
+    size_t *srcs = r_idx0(s_srcs, &nsrc);
+    size_t n_out = (s_tgts == R_NilValue) ? nv : nt;
+    SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n_out));
+    nthwise_status_t st = nthwise_impact_discrete_asymptotic(
+        db, nv, ns, lg, nl, tgts, nt, srcs, nsrc,
+        CHAR(STRING_ELT(s_mode, 0)), CHAR(STRING_ELT(s_model, 0)), Rf_asLogical(s_bias) != 0, REAL(out));
+    free(db); free(lg); free(tgts); free(srcs);
+    UNPROTECT(1);
+    check_status(st);
+    return out;
+}
+
+SEXP r_impact_gaussian_asymptotic(SEXP s_data, SEXP s_lags, SEXP s_tgts, SEXP s_srcs, SEXP s_mode, SEXP s_model) {
+    size_t nv = 0, ns = 0, nl = 0, nt = 0, nsrc = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    size_t *lg = r_usize_vec(s_lags, &nl);
+    size_t *tgts = r_idx0(s_tgts, &nt);
+    size_t *srcs = r_idx0(s_srcs, &nsrc);
+    size_t n_out = (s_tgts == R_NilValue) ? nv : nt;
+    SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n_out));
+    nthwise_status_t st = nthwise_impact_gaussian_asymptotic(
+        db, nv, ns, lg, nl, tgts, nt, srcs, nsrc,
+        CHAR(STRING_ELT(s_mode, 0)), CHAR(STRING_ELT(s_model, 0)), REAL(out));
+    free(db); free(lg); free(tgts); free(srcs);
+    UNPROTECT(1);
+    check_status(st);
+    return out;
+}
+
+SEXP r_impact_knn_decay(SEXP s_data, SEXP s_lags, SEXP s_k, SEXP s_tgts, SEXP s_srcs, SEXP s_mode, SEXP s_alg, SEXP s_p) {
+    size_t nv = 0, ns = 0, nl = 0, nt = 0, nsrc = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    size_t *lg = r_usize_vec(s_lags, &nl);
+    size_t *tgts = r_idx0(s_tgts, &nt);
+    size_t *srcs = r_idx0(s_srcs, &nsrc);
+    size_t n_out = (s_tgts == R_NilValue) ? nv : nt;
+    double *out_rm = (double *)xmalloc(n_out * nl * sizeof(double));
+    nthwise_status_t st = nthwise_impact_knn_decay(
+        db, nv, ns, lg, nl, (size_t)Rf_asInteger(s_k), tgts, nt, srcs, nsrc,
+        CHAR(STRING_ELT(s_mode, 0)), (size_t)Rf_asInteger(s_alg), Rf_asReal(s_p), out_rm);
+    free(db); free(lg); free(tgts); free(srcs);
+    if (st != NTHWISE_OK) { free(out_rm); check_status(st); }
+    SEXP out = rm_to_r_mat_f64(out_rm, n_out, nl);
+    free(out_rm);
+    return out;
+}
+
+SEXP r_impact_knn(SEXP s_data, SEXP s_lags, SEXP s_k, SEXP s_tgts, SEXP s_srcs, SEXP s_mode, SEXP s_model, SEXP s_horizon, SEXP s_alg, SEXP s_p) {
+    size_t nv = 0, ns = 0, nl = 0, nt = 0, nsrc = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    size_t *lg = r_usize_vec(s_lags, &nl);
+    size_t *tgts = r_idx0(s_tgts, &nt);
+    size_t *srcs = r_idx0(s_srcs, &nsrc);
+    nthwise_impact_result_t *res = NULL;
+    nthwise_status_t st = nthwise_impact_knn(
+        db, nv, ns, lg, nl, (size_t)Rf_asInteger(s_k), tgts, nt, srcs, nsrc,
+        CHAR(STRING_ELT(s_mode, 0)), CHAR(STRING_ELT(s_model, 0)), CHAR(STRING_ELT(s_horizon, 0)),
+        (size_t)Rf_asInteger(s_alg), Rf_asReal(s_p), &res);
+    free(db); free(lg); free(tgts); free(srcs);
+    check_status(st);
+    return extract_impact_and_free(res);
+}
+
+SEXP r_impact_knn_asymptotic(SEXP s_data, SEXP s_lags, SEXP s_k, SEXP s_tgts, SEXP s_srcs, SEXP s_mode, SEXP s_model, SEXP s_alg, SEXP s_p) {
+    size_t nv = 0, ns = 0, nl = 0, nt = 0, nsrc = 0;
+    double *db = r_mat_to_rm_f64(s_data, &nv, &ns);
+    size_t *lg = r_usize_vec(s_lags, &nl);
+    size_t *tgts = r_idx0(s_tgts, &nt);
+    size_t *srcs = r_idx0(s_srcs, &nsrc);
+    size_t n_out = (s_tgts == R_NilValue) ? nv : nt;
+    SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n_out));
+    nthwise_status_t st = nthwise_impact_knn_asymptotic(
+        db, nv, ns, lg, nl, (size_t)Rf_asInteger(s_k), tgts, nt, srcs, nsrc,
+        CHAR(STRING_ELT(s_mode, 0)), CHAR(STRING_ELT(s_model, 0)),
+        (size_t)Rf_asInteger(s_alg), Rf_asReal(s_p), REAL(out));
+    free(db); free(lg); free(tgts); free(srcs);
+    UNPROTECT(1);
+    check_status(st);
+    return out;
+}
+
+SEXP r_impact_neural_decay(SEXP s_data, SEXP s_lags, SEXP s_tgts, SEXP s_srcs, SEXP s_mode, SEXP s_cfg) {
+    size_t ns = 0, nv = 0, nl = 0, nt = 0, nsrc = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *lg = r_usize_vec(s_lags, &nl);
+    size_t *tgts = r_idx0(s_tgts, &nt);
+    size_t *srcs = r_idx0(s_srcs, &nsrc);
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    size_t n_out = (s_tgts == R_NilValue) ? nv : nt;
+    double *out_rm = (double *)xmalloc(n_out * nl * sizeof(double));
+    nthwise_status_t st = nthwise_impact_neural_decay(
+        db, ns, nv, lg, nl, tgts, nt, srcs, nsrc, CHAR(STRING_ELT(s_mode, 0)), &fc, &tc, out_rm);
+    free(db); free(lg); free(tgts); free(srcs);
+    if (st != NTHWISE_OK) { free(out_rm); check_status(st); }
+    SEXP out = rm_to_r_mat_f64(out_rm, n_out, nl);
+    free(out_rm);
+    return out;
+}
+
+SEXP r_impact_neural(SEXP s_data, SEXP s_lags, SEXP s_tgts, SEXP s_srcs, SEXP s_mode, SEXP s_model, SEXP s_horizon, SEXP s_cfg) {
+    size_t ns = 0, nv = 0, nl = 0, nt = 0, nsrc = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *lg = r_usize_vec(s_lags, &nl);
+    size_t *tgts = r_idx0(s_tgts, &nt);
+    size_t *srcs = r_idx0(s_srcs, &nsrc);
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    nthwise_impact_result_t *res = NULL;
+    nthwise_status_t st = nthwise_impact_neural(
+        db, ns, nv, lg, nl, tgts, nt, srcs, nsrc,
+        CHAR(STRING_ELT(s_mode, 0)), CHAR(STRING_ELT(s_model, 0)), CHAR(STRING_ELT(s_horizon, 0)),
+        &fc, &tc, &res);
+    free(db); free(lg); free(tgts); free(srcs);
+    check_status(st);
+    return extract_impact_and_free(res);
+}
+
+SEXP r_impact_neural_asymptotic(SEXP s_data, SEXP s_lags, SEXP s_tgts, SEXP s_srcs, SEXP s_mode, SEXP s_model, SEXP s_cfg) {
+    size_t ns = 0, nv = 0, nl = 0, nt = 0, nsrc = 0;
+    double *db = r_mat_to_rm_f64(s_data, &ns, &nv);
+    size_t *lg = r_usize_vec(s_lags, &nl);
+    size_t *tgts = r_idx0(s_tgts, &nt);
+    size_t *srcs = r_idx0(s_srcs, &nsrc);
+    nthwise_flow_config_t fc;
+    nthwise_train_config_t tc;
+    parse_neural_cfgs_vec(s_cfg, &fc, &tc);
+    size_t n_out = (s_tgts == R_NilValue) ? nv : nt;
+    SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n_out));
+    nthwise_status_t st = nthwise_impact_neural_asymptotic(
+        db, ns, nv, lg, nl, tgts, nt, srcs, nsrc,
+        CHAR(STRING_ELT(s_mode, 0)), CHAR(STRING_ELT(s_model, 0)), &fc, &tc, REAL(out));
+    free(db); free(lg); free(tgts); free(srcs);
+    UNPROTECT(1);
+    check_status(st);
+    return out;
+}
+
+SEXP r_impact_mixed_decay(SEXP s_d, SEXP s_c, SEXP s_lags, SEXP s_tgts, SEXP s_srcs, SEXP s_mode, SEXP s_est, SEXP s_k) {
+    size_t nd = 0, ns1 = 0, nc = 0, ns2 = 0, nl = 0, nt = 0, nsrc = 0;
+    int64_t *dv = r_mat_to_rm_i64(s_d, &nd, &ns1);
+    double *cv = r_mat_to_rm_f64(s_c, &nc, &ns2);
+    size_t *lg = r_usize_vec(s_lags, &nl);
+    size_t *tgts = r_idx0(s_tgts, &nt);
+    size_t *srcs = r_idx0(s_srcs, &nsrc);
+    size_t n_out = (s_tgts == R_NilValue) ? (nd + nc) : nt;
+    double *out_rm = (double *)xmalloc(n_out * nl * sizeof(double));
+    nthwise_status_t st = nthwise_impact_mixed_decay(
+        dv, nd, cv, nc, ns1, lg, nl, tgts, nt, srcs, nsrc,
+        CHAR(STRING_ELT(s_mode, 0)), CHAR(STRING_ELT(s_est, 0)), (size_t)Rf_asInteger(s_k), out_rm);
+    free(dv); free(cv); free(lg); free(tgts); free(srcs);
+    if (st != NTHWISE_OK) { free(out_rm); check_status(st); }
+    SEXP out = rm_to_r_mat_f64(out_rm, n_out, nl);
+    free(out_rm);
+    return out;
+}
+
+SEXP r_impact_mixed(SEXP s_d, SEXP s_c, SEXP s_lags, SEXP s_tgts, SEXP s_srcs, SEXP s_mode, SEXP s_model, SEXP s_horizon, SEXP s_est, SEXP s_k) {
+    size_t nd = 0, ns1 = 0, nc = 0, ns2 = 0, nl = 0, nt = 0, nsrc = 0;
+    int64_t *dv = r_mat_to_rm_i64(s_d, &nd, &ns1);
+    double *cv = r_mat_to_rm_f64(s_c, &nc, &ns2);
+    size_t *lg = r_usize_vec(s_lags, &nl);
+    size_t *tgts = r_idx0(s_tgts, &nt);
+    size_t *srcs = r_idx0(s_srcs, &nsrc);
+    nthwise_impact_result_t *res = NULL;
+    nthwise_status_t st = nthwise_impact_mixed(
+        dv, nd, cv, nc, ns1, lg, nl, tgts, nt, srcs, nsrc,
+        CHAR(STRING_ELT(s_mode, 0)), CHAR(STRING_ELT(s_model, 0)), CHAR(STRING_ELT(s_horizon, 0)),
+        CHAR(STRING_ELT(s_est, 0)), (size_t)Rf_asInteger(s_k), &res);
+    free(dv); free(cv); free(lg); free(tgts); free(srcs);
+    check_status(st);
+    return extract_impact_and_free(res);
+}
+
+SEXP r_impact_mixed_asymptotic(SEXP s_d, SEXP s_c, SEXP s_lags, SEXP s_tgts, SEXP s_srcs, SEXP s_mode, SEXP s_model, SEXP s_est, SEXP s_k) {
+    size_t nd = 0, ns1 = 0, nc = 0, ns2 = 0, nl = 0, nt = 0, nsrc = 0;
+    int64_t *dv = r_mat_to_rm_i64(s_d, &nd, &ns1);
+    double *cv = r_mat_to_rm_f64(s_c, &nc, &ns2);
+    size_t *lg = r_usize_vec(s_lags, &nl);
+    size_t *tgts = r_idx0(s_tgts, &nt);
+    size_t *srcs = r_idx0(s_srcs, &nsrc);
+    size_t n_out = (s_tgts == R_NilValue) ? (nd + nc) : nt;
+    SEXP out = PROTECT(Rf_allocVector(REALSXP, (R_xlen_t)n_out));
+    nthwise_status_t st = nthwise_impact_mixed_asymptotic(
+        dv, nd, cv, nc, ns1, lg, nl, tgts, nt, srcs, nsrc,
+        CHAR(STRING_ELT(s_mode, 0)), CHAR(STRING_ELT(s_model, 0)),
+        CHAR(STRING_ELT(s_est, 0)), (size_t)Rf_asInteger(s_k), REAL(out));
+    free(dv); free(cv); free(lg); free(tgts); free(srcs);
+    UNPROTECT(1);
+    check_status(st);
+    return out;
+}
+
+SEXP r_impact_mi_decay_from_conditional(SEXP s_cond, SEXP s_probs) {
+    size_t nsnaps = 0, nl = 0, nn = 0, nst = 0;
+    double *c4d = r_list_of_arr3_to_rm4_f64(s_cond, &nsnaps, &nl, &nn, &nst);
+    SEXP pv = PROTECT(Rf_coerceVector(s_probs, REALSXP));
+    if ((size_t)Rf_xlength(pv) != nsnaps) { free(c4d); UNPROTECT(1); Rf_error("snapshot_probs length must match conditional list length"); }
+    double *px_rm = (double *)xmalloc(nl * nn * nst * sizeof(double));
+    double *mi_rm = (double *)xmalloc(nl * nn * sizeof(double));
+    nthwise_status_t st = nthwise_impact_mi_decay_from_conditional(c4d, nsnaps, nl, nn, nst, REAL(pv), px_rm, mi_rm);
+    free(c4d);
+    UNPROTECT(1);
+    if (st != NTHWISE_OK) { free(px_rm); free(mi_rm); check_status(st); }
+    SEXP s_px = PROTECT(rm_to_r_arr3_f64(px_rm, nl, nn, nst));
+    SEXP s_mi = PROTECT(rm_to_r_mat_f64(mi_rm, nl, nn));
+    free(px_rm); free(mi_rm);
+    const char *names[2] = {"px", "mi"};
+    SEXP vals[2] = {s_px, s_mi};
+    SEXP out = make_named_list(2, names, vals);
+    UNPROTECT(2);
+    return out;
+}
+
+SEXP r_impact_pt_bayescount(SEXP s_probs, SEXP s_nt) {
+    SEXP pv = PROTECT(Rf_coerceVector(s_probs, REALSXP));
+    double val = 0.0;
+    nthwise_status_t st = nthwise_impact_pt_bayescount(REAL(pv), (size_t)Rf_xlength(pv), (size_t)Rf_asInteger(s_nt), &val);
+    UNPROTECT(1);
+    check_status(st);
+    return Rf_ScalarReal(val);
+}
+
+SEXP r_impact_panzeri_treves_decay_bias(SEXP s_px, SEXP s_cond, SEXP s_repeats) {
+    size_t nl1 = 0, nn1 = 0, nst1 = 0, nsnaps = 0, nl2 = 0, nn2 = 0, nst2 = 0;
+    double *px = r_arr3_to_rm_f64(s_px, &nl1, &nn1, &nst1);
+    double *c4d = r_list_of_arr3_to_rm4_f64(s_cond, &nsnaps, &nl2, &nn2, &nst2);
+    if (nl1 != nl2 || nn1 != nn2 || nst1 != nst2) { free(px); free(c4d); Rf_error("px shape must match conditional arrays"); }
+    double *out_rm = (double *)xmalloc(nl1 * nn1 * sizeof(double));
+    nthwise_status_t st = nthwise_impact_panzeri_treves_decay_bias(
+        px, c4d, nsnaps, nl1, nn1, nst1, (size_t)Rf_asInteger(s_repeats), out_rm);
+    free(px); free(c4d);
+    if (st != NTHWISE_OK) { free(out_rm); check_status(st); }
+    SEXP out = rm_to_r_mat_f64(out_rm, nl1, nn1);
+    free(out_rm);
+    return out;
+}
+
+SEXP r_impact_hellinger_distance(SEXP s_p1, SEXP s_p2) {
+    size_t nl1 = 0, nn1 = 0, nst1 = 0, nl2 = 0, nn2 = 0, nst2 = 0;
+    double *b1 = r_arr3_to_rm_f64(s_p1, &nl1, &nn1, &nst1);
+    double *b2 = r_arr3_to_rm_f64(s_p2, &nl2, &nn2, &nst2);
+    if (nl1 != nl2 || nn1 != nn2 || nst1 != nst2) { free(b1); free(b2); Rf_error("p1 and p2 shapes must match"); }
+    double *out_rm = (double *)xmalloc(nl1 * nn1 * sizeof(double));
+    nthwise_status_t st = nthwise_impact_hellinger_distance_curve(b1, b2, nl1, nn1, nst1, out_rm);
+    free(b1); free(b2);
+    if (st != NTHWISE_OK) { free(out_rm); check_status(st); }
+    SEXP out = rm_to_r_mat_f64(out_rm, nl1, nn1);
+    free(out_rm);
+    return out;
+}
+
+SEXP r_impact_causal_impact(SEXP s_pn, SEXP s_pc, SEXP s_lags, SEXP s_model, SEXP s_horizon, SEXP s_bits) {
+    size_t nl1 = 0, nn1 = 0, nst1 = 0, nl2 = 0, nn2 = 0, nst2 = 0;
+    double *bn = r_arr3_to_rm_f64(s_pn, &nl1, &nn1, &nst1);
+    double *bc = r_arr3_to_rm_f64(s_pc, &nl2, &nn2, &nst2);
+    if (nl1 != nl2 || nn1 != nn2 || nst1 != nst2) { free(bn); free(bc); Rf_error("p_nudge and p_ctrl shapes must match"); }
+    SEXP lv = (s_lags == R_NilValue) ? R_NilValue : PROTECT(Rf_coerceVector(s_lags, REALSXP));
+    nthwise_causal_impact_result_t *res = NULL;
+    nthwise_status_t st = nthwise_impact_causal_impact(
+        bn, bc, nl1, nn1, nst1, lv == R_NilValue ? NULL : REAL(lv),
+        CHAR(STRING_ELT(s_model, 0)), CHAR(STRING_ELT(s_horizon, 0)),
+        Rf_asLogical(s_bits) != 0, &res);
+    free(bn); free(bc);
+    if (s_lags != R_NilValue) UNPROTECT(1);
+    check_status(st);
+    return extract_causal_impact_and_free(res);
+}
+
+SEXP r_impact_from_conditional(SEXP s_cond, SEXP s_probs, SEXP s_repeats, SEXP s_lags, SEXP s_model, SEXP s_horizon) {
+    size_t nsnaps = 0, nl = 0, nn = 0, nst = 0;
+    double *c4d = r_list_of_arr3_to_rm4_f64(s_cond, &nsnaps, &nl, &nn, &nst);
+    SEXP pv = PROTECT(Rf_coerceVector(s_probs, REALSXP));
+    if ((size_t)Rf_xlength(pv) != nsnaps) { free(c4d); UNPROTECT(1); Rf_error("snapshot_probs length must match conditional list length"); }
+    bool has_rep = (s_repeats != R_NilValue);
+    size_t rep = has_rep ? (size_t)Rf_asInteger(s_repeats) : 0;
+    SEXP lv = (s_lags == R_NilValue) ? R_NilValue : PROTECT(Rf_coerceVector(s_lags, REALSXP));
+    double *px_rm = (double *)xmalloc(nl * nn * nst * sizeof(double));
+    nthwise_impact_result_t *res = NULL;
+    nthwise_status_t st = nthwise_impact_from_conditional(
+        c4d, REAL(pv), nsnaps, nl, nn, nst, has_rep, rep,
+        lv == R_NilValue ? NULL : REAL(lv),
+        CHAR(STRING_ELT(s_model, 0)), CHAR(STRING_ELT(s_horizon, 0)), &res, px_rm);
+    free(c4d);
+    UNPROTECT(s_lags != R_NilValue ? 2 : 1);
+    if (st != NTHWISE_OK) { free(px_rm); check_status(st); }
+    SEXP base = PROTECT(extract_impact_and_free(res));
+    SEXP s_px = PROTECT(rm_to_r_arr3_f64(px_rm, nl, nn, nst));
+    free(px_rm);
+    SEXP out = PROTECT(Rf_allocVector(VECSXP, 8));
+    SEXP nms = PROTECT(Rf_allocVector(STRSXP, 8));
+    SEXP base_nms = Rf_getAttrib(base, R_NamesSymbol);
+    for (int i = 0; i < 7; ++i) {
+        SET_VECTOR_ELT(out, i, VECTOR_ELT(base, i));
+        SET_STRING_ELT(nms, i, STRING_ELT(base_nms, i));
+    }
+    SET_VECTOR_ELT(out, 7, s_px);
+    SET_STRING_ELT(nms, 7, Rf_mkChar("px"));
+    Rf_setAttrib(out, R_NamesSymbol, nms);
+    UNPROTECT(4);
+    return out;
 }
 
 /* =========================================================================
@@ -1814,12 +3798,44 @@ SEXP r_epid_network(SEXP s_data, SEXP s_max_rem, SEXP s_red, SEXP s_kmax, SEXP s
     return out;
 }
 
+SEXP r_epid_amalgamate_pid(SEXP s_atoms, SEXP s_focal_idx) {
+    SEXP nms = Rf_getAttrib(s_atoms, R_NamesSymbol);
+    if (nms == R_NilValue || TYPEOF(nms) != STRSXP) {
+        Rf_error("nthwise: amalgamate_multivariate_pid expects a named numeric vector of atoms");
+    }
+    int fidx = Rf_asInteger(s_focal_idx);
+    if (fidx < 1) {
+        Rf_error("nthwise: R focal_idx must be >= 1");
+    }
+    SEXP vals = PROTECT(Rf_coerceVector(s_atoms, REALSXP));
+    size_t n = (size_t)Rf_xlength(vals);
+    const char **labels = (const char **)xmalloc(n * sizeof(const char *));
+    for (size_t i = 0; i < n; ++i) {
+        labels[i] = CHAR(STRING_ELT(nms, (R_xlen_t)i));
+    }
+    nthwise_amalgamated_pid_t res;
+    nthwise_status_t st = nthwise_epid_amalgamate_pid_from_labels(labels, REAL(vals), n, (size_t)(fidx - 1), &res);
+    free(labels);
+    UNPROTECT(1);
+    check_status(st);
+    const char *names[4] = {"unique_source", "unique_remainder", "redundant", "synergistic"};
+    SEXP out_v[4];
+    out_v[0] = PROTECT(Rf_ScalarReal(res.unique_source));
+    out_v[1] = PROTECT(Rf_ScalarReal(res.unique_remainder));
+    out_v[2] = PROTECT(Rf_ScalarReal(res.redundant));
+    out_v[3] = PROTECT(Rf_ScalarReal(res.synergistic));
+    SEXP out = make_named_list(4, names, out_v);
+    UNPROTECT(4);
+    return out;
+}
+
 /* =========================================================================
  * R native routine registration
  * ========================================================================= */
 
 static const R_CallMethodDef CallEntries[] = {
     {"r_nthwise_version", (DL_FUNC)&r_nthwise_version, 0},
+    {"r_representational_complexity", (DL_FUNC)&r_representational_complexity, 2},
     {"r_lattice_single", (DL_FUNC)&r_lattice_single, 1},
     {"r_lattice_product", (DL_FUNC)&r_lattice_product, 2},
     {"r_lattice_mobius", (DL_FUNC)&r_lattice_mobius, 2},
@@ -1845,8 +3861,21 @@ static const R_CallMethodDef CallEntries[] = {
     {"r_discrete_phiid", (DL_FUNC)&r_discrete_phiid, 4},
     {"r_discrete_gid", (DL_FUNC)&r_discrete_gid, 3},
     {"r_discrete_idep_pid", (DL_FUNC)&r_discrete_idep_pid, 4},
+    {"r_discrete_alpha_synergistic_entropy", (DL_FUNC)&r_discrete_alpha_synergistic_entropy, 5},
+    {"r_discrete_partial_entropy_spectra", (DL_FUNC)&r_discrete_partial_entropy_spectra, 4},
+    {"r_discrete_partial_kl_spectra", (DL_FUNC)&r_discrete_partial_kl_spectra, 5},
+    {"r_discrete_partial_tc_spectra", (DL_FUNC)&r_discrete_partial_tc_spectra, 4},
+    {"r_discrete_partial_info_spectra", (DL_FUNC)&r_discrete_partial_info_spectra, 6},
     {"r_discrete_lz_complexity", (DL_FUNC)&r_discrete_lz_complexity, 1},
     {"r_discrete_lz_mi", (DL_FUNC)&r_discrete_lz_mi, 2},
+    {"r_discrete_cond_lz_complexity", (DL_FUNC)&r_discrete_cond_lz_complexity, 2},
+    {"r_discrete_cross_lz_complexity", (DL_FUNC)&r_discrete_cross_lz_complexity, 3},
+    {"r_discrete_lz_tc", (DL_FUNC)&r_discrete_lz_tc, 1},
+    {"r_discrete_lz_delta_k", (DL_FUNC)&r_discrete_lz_delta_k, 2},
+    {"r_discrete_lz_dtc", (DL_FUNC)&r_discrete_lz_dtc, 1},
+    {"r_discrete_lz_sinfo", (DL_FUNC)&r_discrete_lz_sinfo, 1},
+    {"r_discrete_lz_oinfo", (DL_FUNC)&r_discrete_lz_oinfo, 1},
+    {"r_discrete_maxent_dist", (DL_FUNC)&r_discrete_maxent_dist, 5},
     {"r_discrete_miller_madow", (DL_FUNC)&r_discrete_miller_madow, 1},
     {"r_discrete_grassberger", (DL_FUNC)&r_discrete_grassberger, 1},
     {"r_discrete_chao_shen", (DL_FUNC)&r_discrete_chao_shen, 1},
@@ -1859,16 +3888,28 @@ static const R_CallMethodDef CallEntries[] = {
     {"r_gaussian_diff_ent", (DL_FUNC)&r_gaussian_diff_ent, 2},
     {"r_gaussian_local_diff_ent", (DL_FUNC)&r_gaussian_local_diff_ent, 3},
     {"r_gaussian_cond_ent", (DL_FUNC)&r_gaussian_cond_ent, 3},
+    {"r_gaussian_local_cond_ent", (DL_FUNC)&r_gaussian_local_cond_ent, 4},
     {"r_gaussian_mi", (DL_FUNC)&r_gaussian_mi, 3},
+    {"r_gaussian_local_mi", (DL_FUNC)&r_gaussian_local_mi, 4},
     {"r_gaussian_cmi", (DL_FUNC)&r_gaussian_cmi, 4},
+    {"r_gaussian_local_cmi", (DL_FUNC)&r_gaussian_local_cmi, 5},
     {"r_gaussian_kl", (DL_FUNC)&r_gaussian_kl, 4},
+    {"r_gaussian_local_kl", (DL_FUNC)&r_gaussian_local_kl, 3},
     {"r_gaussian_tc", (DL_FUNC)&r_gaussian_tc, 2},
+    {"r_gaussian_local_tc", (DL_FUNC)&r_gaussian_local_tc, 3},
     {"r_gaussian_delta_k", (DL_FUNC)&r_gaussian_delta_k, 3},
+    {"r_gaussian_local_delta_k", (DL_FUNC)&r_gaussian_local_delta_k, 4},
     {"r_gaussian_sinfo", (DL_FUNC)&r_gaussian_sinfo, 2},
+    {"r_gaussian_local_sinfo", (DL_FUNC)&r_gaussian_local_sinfo, 3},
     {"r_gaussian_dtc", (DL_FUNC)&r_gaussian_dtc, 2},
+    {"r_gaussian_local_dtc", (DL_FUNC)&r_gaussian_local_dtc, 3},
     {"r_gaussian_oinfo", (DL_FUNC)&r_gaussian_oinfo, 2},
+    {"r_gaussian_local_oinfo", (DL_FUNC)&r_gaussian_local_oinfo, 3},
+    {"r_gaussian_neg_oinfo", (DL_FUNC)&r_gaussian_neg_oinfo, 2},
     {"r_gaussian_desc", (DL_FUNC)&r_gaussian_desc, 2},
+    {"r_gaussian_local_desc", (DL_FUNC)&r_gaussian_local_desc, 3},
     {"r_gaussian_coinfo", (DL_FUNC)&r_gaussian_coinfo, 2},
+    {"r_gaussian_local_coinfo", (DL_FUNC)&r_gaussian_local_coinfo, 3},
     {"r_gaussian_tse", (DL_FUNC)&r_gaussian_tse, 3},
     {"r_gaussian_connected_info", (DL_FUNC)&r_gaussian_connected_info, 3},
     {"r_gaussian_ped", (DL_FUNC)&r_gaussian_ped, 3},
@@ -1876,6 +3917,21 @@ static const R_CallMethodDef CallEntries[] = {
     {"r_gaussian_phiid", (DL_FUNC)&r_gaussian_phiid, 5},
     {"r_gaussian_gid", (DL_FUNC)&r_gaussian_gid, 4},
     {"r_gaussian_idep_pid", (DL_FUNC)&r_gaussian_idep_pid, 5},
+    {"r_gaussian_alpha_synergistic_entropy", (DL_FUNC)&r_gaussian_alpha_synergistic_entropy, 7},
+    {"r_gaussian_partial_entropy_spectra", (DL_FUNC)&r_gaussian_partial_entropy_spectra, 6},
+    {"r_gaussian_partial_kl_spectra", (DL_FUNC)&r_gaussian_partial_kl_spectra, 7},
+    {"r_gaussian_partial_tc_spectra", (DL_FUNC)&r_gaussian_partial_tc_spectra, 6},
+    {"r_gaussian_partial_info_spectra", (DL_FUNC)&r_gaussian_partial_info_spectra, 7},
+    {"r_gaussian_fftfreqs_hz", (DL_FUNC)&r_gaussian_fftfreqs_hz, 2},
+    {"r_gaussian_construct_csd_tensor", (DL_FUNC)&r_gaussian_construct_csd_tensor, 4},
+    {"r_gaussian_diff_ent_rate", (DL_FUNC)&r_gaussian_diff_ent_rate, 4},
+    {"r_gaussian_mi_rate", (DL_FUNC)&r_gaussian_mi_rate, 5},
+    {"r_gaussian_tc_rate", (DL_FUNC)&r_gaussian_tc_rate, 4},
+    {"r_gaussian_k_wms_rate", (DL_FUNC)&r_gaussian_k_wms_rate, 5},
+    {"r_gaussian_dtc_rate", (DL_FUNC)&r_gaussian_dtc_rate, 4},
+    {"r_gaussian_sinfo_rate", (DL_FUNC)&r_gaussian_sinfo_rate, 4},
+    {"r_gaussian_oinfo_rate", (DL_FUNC)&r_gaussian_oinfo_rate, 4},
+    {"r_gaussian_maxent_cov", (DL_FUNC)&r_gaussian_maxent_cov, 5},
     {"r_gaussian_irreducible_synergy", (DL_FUNC)&r_gaussian_irreducible_synergy, 2},
     {"r_gaussian_sa", (DL_FUNC)&r_gaussian_sa, 10},
 
@@ -1890,12 +3946,27 @@ static const R_CallMethodDef CallEntries[] = {
     {"r_knn_oinfo", (DL_FUNC)&r_knn_oinfo, 3},
     {"r_knn_desc", (DL_FUNC)&r_knn_desc, 3},
     {"r_knn_coinfo", (DL_FUNC)&r_knn_coinfo, 4},
+    {"r_knn_tse", (DL_FUNC)&r_knn_tse, 6},
+    {"r_knn_connected_info", (DL_FUNC)&r_knn_connected_info, 5},
+    {"r_knn_local_precompute_sources", (DL_FUNC)&r_knn_local_precompute_sources, 3},
     {"r_knn_ped", (DL_FUNC)&r_knn_ped, 4},
     {"r_knn_pid", (DL_FUNC)&r_knn_pid, 7},
     {"r_knn_phiid", (DL_FUNC)&r_knn_phiid, 7},
+    {"r_knn_gid", (DL_FUNC)&r_knn_gid, 5},
     {"r_knn_idep_pid", (DL_FUNC)&r_knn_idep_pid, 9},
+    {"r_knn_alpha_synergistic_entropy", (DL_FUNC)&r_knn_alpha_synergistic_entropy, 8},
+    {"r_knn_partial_entropy_spectra", (DL_FUNC)&r_knn_partial_entropy_spectra, 7},
+    {"r_knn_partial_kl_spectra", (DL_FUNC)&r_knn_partial_kl_spectra, 8},
+    {"r_knn_partial_tc_spectra", (DL_FUNC)&r_knn_partial_tc_spectra, 7},
+    {"r_knn_partial_info_spectra", (DL_FUNC)&r_knn_partial_info_spectra, 8},
     {"r_knn_sample_entropy", (DL_FUNC)&r_knn_sample_entropy, 6},
     {"r_knn_cross_sample_entropy", (DL_FUNC)&r_knn_cross_sample_entropy, 6},
+    {"r_knn_diff_ent_rate", (DL_FUNC)&r_knn_diff_ent_rate, 5},
+    {"r_knn_mi_rate", (DL_FUNC)&r_knn_mi_rate, 6},
+    {"r_knn_tc_rate", (DL_FUNC)&r_knn_tc_rate, 5},
+    {"r_knn_dtc_rate", (DL_FUNC)&r_knn_dtc_rate, 5},
+    {"r_knn_sinfo_rate", (DL_FUNC)&r_knn_sinfo_rate, 5},
+    {"r_knn_oinfo_rate", (DL_FUNC)&r_knn_oinfo_rate, 5},
 
     {"r_neural_flow_new", (DL_FUNC)&r_neural_flow_new, 5},
     {"r_neural_flow_fit", (DL_FUNC)&r_neural_flow_fit, 7},
@@ -1903,36 +3974,100 @@ static const R_CallMethodDef CallEntries[] = {
     {"r_neural_flow_evaluate", (DL_FUNC)&r_neural_flow_evaluate, 3},
     {"r_neural_flow_sample", (DL_FUNC)&r_neural_flow_sample, 4},
     {"r_neural_diff_ent", (DL_FUNC)&r_neural_diff_ent, 8},
+    {"r_neural_cond_ent", (DL_FUNC)&r_neural_cond_ent, 4},
     {"r_neural_mi", (DL_FUNC)&r_neural_mi, 9},
+    {"r_neural_cmi", (DL_FUNC)&r_neural_cmi, 5},
+    {"r_neural_kl", (DL_FUNC)&r_neural_kl, 4},
     {"r_neural_tc", (DL_FUNC)&r_neural_tc, 8},
+    {"r_neural_dtc", (DL_FUNC)&r_neural_dtc, 3},
+    {"r_neural_sinfo", (DL_FUNC)&r_neural_sinfo, 3},
     {"r_neural_oinfo", (DL_FUNC)&r_neural_oinfo, 8},
+    {"r_neural_higher_order", (DL_FUNC)&r_neural_higher_order, 3},
+    {"r_neural_desc", (DL_FUNC)&r_neural_desc, 3},
+    {"r_neural_coinfo", (DL_FUNC)&r_neural_coinfo, 3},
+    {"r_neural_tse", (DL_FUNC)&r_neural_tse, 5},
+    {"r_neural_connected_info", (DL_FUNC)&r_neural_connected_info, 7},
+    {"r_neural_ped", (DL_FUNC)&r_neural_ped, 3},
     {"r_neural_pid", (DL_FUNC)&r_neural_pid, 10},
+    {"r_neural_phiid", (DL_FUNC)&r_neural_phiid, 5},
+    {"r_neural_gid", (DL_FUNC)&r_neural_gid, 4},
+    {"r_neural_idep_pid", (DL_FUNC)&r_neural_idep_pid, 7},
+    {"r_neural_alpha_synergistic_entropy", (DL_FUNC)&r_neural_alpha_synergistic_entropy, 7},
+    {"r_neural_partial_entropy_spectra", (DL_FUNC)&r_neural_partial_entropy_spectra, 6},
+    {"r_neural_partial_kl_spectra", (DL_FUNC)&r_neural_partial_kl_spectra, 7},
+    {"r_neural_partial_tc_spectra", (DL_FUNC)&r_neural_partial_tc_spectra, 6},
+    {"r_neural_partial_info_spectra", (DL_FUNC)&r_neural_partial_info_spectra, 7},
+    {"r_neural_diff_ent_rate", (DL_FUNC)&r_neural_diff_ent_rate, 4},
+    {"r_neural_mi_rate", (DL_FUNC)&r_neural_mi_rate, 5},
+    {"r_neural_tc_rate", (DL_FUNC)&r_neural_tc_rate, 4},
+    {"r_neural_dtc_rate", (DL_FUNC)&r_neural_dtc_rate, 4},
+    {"r_neural_sinfo_rate", (DL_FUNC)&r_neural_sinfo_rate, 4},
+    {"r_neural_oinfo_rate", (DL_FUNC)&r_neural_oinfo_rate, 4},
 
     {"r_mixed_shannon_entropy", (DL_FUNC)&r_mixed_shannon_entropy, 4},
     {"r_mixed_cond_ent", (DL_FUNC)&r_mixed_cond_ent, 5},
     {"r_mixed_mi", (DL_FUNC)&r_mixed_mi, 4},
     {"r_mixed_cmi", (DL_FUNC)&r_mixed_cmi, 7},
+    {"r_mixed_kl", (DL_FUNC)&r_mixed_kl, 6},
     {"r_mixed_tc", (DL_FUNC)&r_mixed_tc, 5},
     {"r_mixed_dtc", (DL_FUNC)&r_mixed_dtc, 5},
     {"r_mixed_sinfo", (DL_FUNC)&r_mixed_sinfo, 5},
     {"r_mixed_oinfo", (DL_FUNC)&r_mixed_oinfo, 5},
+    {"r_mixed_desc", (DL_FUNC)&r_mixed_desc, 5},
+    {"r_mixed_coinfo", (DL_FUNC)&r_mixed_coinfo, 5},
+    {"r_mixed_tse", (DL_FUNC)&r_mixed_tse, 7},
+    {"r_mixed_connected_info", (DL_FUNC)&r_mixed_connected_info, 7},
+    {"r_mixed_ped", (DL_FUNC)&r_mixed_ped, 5},
     {"r_mixed_pid", (DL_FUNC)&r_mixed_pid, 7},
+    {"r_mixed_phiid", (DL_FUNC)&r_mixed_phiid, 7},
+    {"r_mixed_gid", (DL_FUNC)&r_mixed_gid, 7},
     {"r_mixed_idep_pid", (DL_FUNC)&r_mixed_idep_pid, 9},
+    {"r_mixed_alpha_synergistic_entropy", (DL_FUNC)&r_mixed_alpha_synergistic_entropy, 9},
+    {"r_mixed_partial_entropy_spectra", (DL_FUNC)&r_mixed_partial_entropy_spectra, 8},
+    {"r_mixed_partial_kl_spectra", (DL_FUNC)&r_mixed_partial_kl_spectra, 10},
+    {"r_mixed_partial_tc_spectra", (DL_FUNC)&r_mixed_partial_tc_spectra, 8},
+    {"r_mixed_partial_info_spectra", (DL_FUNC)&r_mixed_partial_info_spectra, 9},
+    {"r_mixed_shannon_ent_rate", (DL_FUNC)&r_mixed_shannon_ent_rate, 6},
+    {"r_mixed_mi_rate", (DL_FUNC)&r_mixed_mi_rate, 7},
+    {"r_mixed_tc_rate", (DL_FUNC)&r_mixed_tc_rate, 6},
+    {"r_mixed_dtc_rate", (DL_FUNC)&r_mixed_dtc_rate, 6},
+    {"r_mixed_sinfo_rate", (DL_FUNC)&r_mixed_sinfo_rate, 6},
+    {"r_mixed_oinfo_rate", (DL_FUNC)&r_mixed_oinfo_rate, 6},
 
     {"r_impact_fit_decay_curve", (DL_FUNC)&r_impact_fit_decay_curve, 4},
     {"r_impact_fit_decay_matrix", (DL_FUNC)&r_impact_fit_decay_matrix, 4},
     {"r_impact_node_roles", (DL_FUNC)&r_impact_node_roles, 2},
     {"r_impact_exact_markov_decay", (DL_FUNC)&r_impact_exact_markov_decay, 5},
     {"r_impact_exact_markov", (DL_FUNC)&r_impact_exact_markov, 7},
+    {"r_impact_exact_markov_partitioned", (DL_FUNC)&r_impact_exact_markov_partitioned, 8},
     {"r_impact_discrete_decay", (DL_FUNC)&r_impact_discrete_decay, 6},
     {"r_impact_discrete", (DL_FUNC)&r_impact_discrete, 8},
+    {"r_impact_discrete_partitioned", (DL_FUNC)&r_impact_discrete_partitioned, 10},
+    {"r_impact_discrete_asymptotic", (DL_FUNC)&r_impact_discrete_asymptotic, 7},
     {"r_impact_gaussian_decay", (DL_FUNC)&r_impact_gaussian_decay, 5},
     {"r_impact_gaussian", (DL_FUNC)&r_impact_gaussian, 7},
+    {"r_impact_gaussian_asymptotic", (DL_FUNC)&r_impact_gaussian_asymptotic, 6},
+    {"r_impact_knn_decay", (DL_FUNC)&r_impact_knn_decay, 8},
+    {"r_impact_knn", (DL_FUNC)&r_impact_knn, 10},
+    {"r_impact_knn_asymptotic", (DL_FUNC)&r_impact_knn_asymptotic, 9},
+    {"r_impact_neural_decay", (DL_FUNC)&r_impact_neural_decay, 6},
+    {"r_impact_neural", (DL_FUNC)&r_impact_neural, 8},
+    {"r_impact_neural_asymptotic", (DL_FUNC)&r_impact_neural_asymptotic, 7},
+    {"r_impact_mixed_decay", (DL_FUNC)&r_impact_mixed_decay, 8},
+    {"r_impact_mixed", (DL_FUNC)&r_impact_mixed, 10},
+    {"r_impact_mixed_asymptotic", (DL_FUNC)&r_impact_mixed_asymptotic, 9},
+    {"r_impact_mi_decay_from_conditional", (DL_FUNC)&r_impact_mi_decay_from_conditional, 2},
+    {"r_impact_pt_bayescount", (DL_FUNC)&r_impact_pt_bayescount, 2},
+    {"r_impact_panzeri_treves_decay_bias", (DL_FUNC)&r_impact_panzeri_treves_decay_bias, 3},
+    {"r_impact_hellinger_distance", (DL_FUNC)&r_impact_hellinger_distance, 2},
+    {"r_impact_causal_impact", (DL_FUNC)&r_impact_causal_impact, 6},
+    {"r_impact_from_conditional", (DL_FUNC)&r_impact_from_conditional, 6},
 
     {"r_epid_acib", (DL_FUNC)&r_epid_acib, 8},
     {"r_epid_cap_cardinality", (DL_FUNC)&r_epid_cap_cardinality, 2},
     {"r_epid_pair", (DL_FUNC)&r_epid_pair, 12},
     {"r_epid_network", (DL_FUNC)&r_epid_network, 9},
+    {"r_epid_amalgamate_pid", (DL_FUNC)&r_epid_amalgamate_pid, 2},
 
     {NULL, NULL, 0}
 };

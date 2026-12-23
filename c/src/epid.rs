@@ -2,7 +2,7 @@
 
 use crate::types::{
     DecompAtoms, nthwise_acib_result_t, nthwise_amalgamated_pid_t, nthwise_decomp_result_t,
-    nthwise_epid_network_result_t, nthwise_epid_pair_result_t,
+    nthwise_epid_network_result_t, nthwise_epid_pair_result_t, parse_single_atom_label,
 };
 use crate::{
     array2_from_ptr, copy_to_out, cstr_to_str, err_arg, err_comp, err_null, ffi_try,
@@ -181,6 +181,39 @@ pub unsafe extern "C" fn nthwise_epid_amalgamate_pid(
                 ));
             }
         };
+        let (unq_s, unq_r, red, syn) = epid::amalgamate_multivariate_pid(&map, focal_idx);
+        unsafe {
+            *out_res = nthwise_amalgamated_pid_t {
+                unique_source: unq_s,
+                unique_remainder: unq_r,
+                redundant: red,
+                synergistic: syn,
+            };
+        }
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nthwise_epid_amalgamate_pid_from_labels(
+    atom_labels: *const *const c_char,
+    values: *const f64,
+    n_atoms: usize,
+    focal_idx: usize,
+    out_res: *mut nthwise_amalgamated_pid_t,
+) -> nthwise_status_t {
+    ffi_try(|| {
+        if out_res.is_null() {
+            return Err(err_null("out_res"));
+        }
+        let labels = unsafe { slice_from_ptr(atom_labels, n_atoms, "atom_labels")? };
+        let vals = unsafe { slice_from_ptr(values, n_atoms, "values")? };
+        let mut map: HashMap<Vec<Vec<usize>>, f64> = HashMap::with_capacity(n_atoms);
+        for (&lbl_ptr, &v) in labels.iter().zip(vals.iter()) {
+            let lbl = unsafe { cstr_to_str(lbl_ptr, "atom_labels[i]")? };
+            let atom = parse_single_atom_label(lbl)?;
+            map.insert(atom, v);
+        }
         let (unq_s, unq_r, red, syn) = epid::amalgamate_multivariate_pid(&map, focal_idx);
         unsafe {
             *out_res = nthwise_amalgamated_pid_t {

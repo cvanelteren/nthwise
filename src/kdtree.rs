@@ -573,6 +573,7 @@ unsafe fn count_max_norm_soa_avx2_fixed<const D: usize, const STRICT: bool>(
     radius: f64,
 ) -> usize {
     use std::arch::x86_64::*;
+    debug_assert!(soa.len() >= D * len);
     let q_arr: &[f64; D] = q.try_into().unwrap();
     let sign_mask = _mm256_set1_pd(-0.0);
     let rv = _mm256_set1_pd(radius);
@@ -1451,8 +1452,8 @@ fn partition_inplace_serial(
 fn partition_scatter_parallel(
     src_coords: &mut [f64],
     src_orig: &mut [usize],
-    dst_coords: &mut [f64],
-    dst_orig: &mut [usize],
+    dst_coords: &mut [std::mem::MaybeUninit<f64>],
+    dst_orig: &mut [std::mem::MaybeUninit<usize>],
     dim: usize,
     split_dim: usize,
     split_val: f64,
@@ -1503,8 +1504,8 @@ fn partition_scatter_parallel(
         }
     }
 
-    let dst_c = SyncMutF64(dst_coords.as_mut_ptr());
-    let dst_o = SyncMutUsize(dst_orig.as_mut_ptr());
+    let dst_c = SyncMutF64(dst_coords.as_mut_ptr().cast::<f64>());
+    let dst_o = SyncMutUsize(dst_orig.as_mut_ptr().cast::<usize>());
 
     src_coords
         .par_chunks(CHUNK_PTS * dim)
@@ -1784,7 +1785,7 @@ impl KdTree {
         all_finite: bool,
         eager_soa: bool,
     ) -> Self {
-        assert!(n_points <= u32::MAX as usize);
+        assert!(n_points <= (u32::MAX / 2) as usize);
         let mut orig_indices: Vec<usize> = if n_points >= 8192 {
             (0..n_points).into_par_iter().collect()
         } else {
@@ -1793,23 +1794,28 @@ impl KdTree {
 
         let sub = if n_points >= PAR_BUILD_MIN && dim > 0 {
             if n_points >= PAR_PART_MIN {
-                let mut scratch_coords: Vec<f64> = Vec::with_capacity(n_points * dim);
-                let mut scratch_orig: Vec<usize> = Vec::with_capacity(n_points);
-                // SAFETY: `f64` and `usize` are plain copy types with no drop glue, and
-                // `build_subtree_parallel` only reads `scratch` after `partition_scatter_parallel`
-                // initializes every element of the active slice.
-                unsafe {
-                    scratch_coords.set_len(n_points * dim);
-                    scratch_orig.set_len(n_points);
-                }
+                let mut scratch_coords: Vec<std::mem::MaybeUninit<f64>> =
+                    Vec::with_capacity(n_points * dim);
+                let mut scratch_orig: Vec<std::mem::MaybeUninit<usize>> =
+                    Vec::with_capacity(n_points);
+                let sc_slice = &mut scratch_coords.spare_capacity_mut()[..n_points * dim];
+                let so_slice = &mut scratch_orig.spare_capacity_mut()[..n_points];
+                // SAFETY: `MaybeUninit<MaybeUninit<T>>` has the same layout as `MaybeUninit<T>`.
+                let sc_slice: &mut [std::mem::MaybeUninit<f64>] = unsafe {
+                    std::slice::from_raw_parts_mut(sc_slice.as_mut_ptr().cast(), sc_slice.len())
+                };
+                let so_slice: &mut [std::mem::MaybeUninit<usize>] = unsafe {
+                    std::slice::from_raw_parts_mut(so_slice.as_mut_ptr().cast(), so_slice.len())
+                };
                 Self::build_subtree_parallel(
                     &mut coords,
                     &mut orig_indices,
-                    Some((&mut scratch_coords, &mut scratch_orig)),
+                    Some((sc_slice, so_slice)),
                     false,
                     0,
                     dim,
                     leaf_size,
+                    all_finite,
                 )
             } else {
                 Self::build_subtree_parallel(
@@ -1820,6 +1826,7 @@ impl KdTree {
                     0,
                     dim,
                     leaf_size,
+                    all_finite,
                 )
             }
         } else {
@@ -1834,6 +1841,7 @@ impl KdTree {
                 0,
                 dim,
                 leaf_size,
+                all_finite,
                 &mut nodes,
                 &mut bboxes,
                 &mut internal_counts,
@@ -1872,18 +1880,29 @@ impl KdTree {
     fn build_subtree_parallel(
         primary_coords: &mut [f64],
         primary_orig: &mut [usize],
-        mut scratch: Option<(&mut [f64], &mut [usize])>,
+        mut scratch: Option<(&mut [std::mem::MaybeUninit<f64>], &mut [std::mem::MaybeUninit<usize>])>,
         in_scratch: bool,
         offset: usize,
         dim: usize,
         leaf_size: usize,
+        all_finite: bool,
     ) -> Subtree {
         let count = primary_orig.len();
         if count < PAR_BUILD_MIN {
             if in_scratch {
                 let (sc, so) = scratch.expect("scratch present when in_scratch");
-                primary_coords.copy_from_slice(sc);
-                primary_orig.copy_from_slice(so);
+                // SAFETY: `in_scratch` guarantees every element of `sc`/`so` was initialized
+                // by the preceding `partition_scatter_parallel`.
+                unsafe {
+                    primary_coords.copy_from_slice(std::slice::from_raw_parts(
+                        sc.as_ptr().cast::<f64>(),
+                        sc.len(),
+                    ));
+                    primary_orig.copy_from_slice(std::slice::from_raw_parts(
+                        so.as_ptr().cast::<usize>(),
+                        so.len(),
+                    ));
+                }
             }
             let est_leaves = (count / leaf_size).max(1);
             let mut nodes = Vec::with_capacity(est_leaves * 2 + 1);
@@ -1896,6 +1915,7 @@ impl KdTree {
                 offset,
                 dim,
                 leaf_size,
+                all_finite,
                 &mut nodes,
                 &mut bboxes,
                 &mut internal_counts,
@@ -1912,7 +1932,9 @@ impl KdTree {
 
         let (bmin, bmax) = {
             let active_coords: &[f64] = if in_scratch {
-                scratch.as_ref().expect("scratch present").0
+                let sc = &scratch.as_ref().expect("scratch present").0;
+                // SAFETY: `in_scratch` guarantees `sc` is fully initialized.
+                unsafe { std::slice::from_raw_parts(sc.as_ptr().cast::<f64>(), sc.len()) }
             } else {
                 primary_coords
             };
@@ -1938,12 +1960,27 @@ impl KdTree {
         if !(max_spread > 0.0) {
             if in_scratch {
                 let (sc, so) = scratch.expect("scratch present");
-                primary_coords.copy_from_slice(sc);
-                primary_orig.copy_from_slice(so);
+                // SAFETY: `in_scratch` guarantees `sc`/`so` are fully initialized.
+                unsafe {
+                    primary_coords.copy_from_slice(std::slice::from_raw_parts(
+                        sc.as_ptr().cast::<f64>(),
+                        sc.len(),
+                    ));
+                    primary_orig.copy_from_slice(std::slice::from_raw_parts(
+                        so.as_ptr().cast::<usize>(),
+                        so.len(),
+                    ));
+                }
             }
-            primary_orig.sort_unstable();
+            let is_repeated = all_finite || {
+                let first = &primary_coords[..dim];
+                primary_coords.chunks_exact(dim).all(|p| p == first)
+            };
+            if is_repeated {
+                primary_orig.sort_unstable();
+            }
             return Subtree {
-                nodes: vec![CompactNode::leaf(offset, offset + count, true)],
+                nodes: vec![CompactNode::leaf(offset, offset + count, is_repeated)],
                 bboxes: Vec::new(),
                 internal_counts: Vec::new(),
                 internal_starts: Vec::new(),
@@ -1965,11 +2002,30 @@ impl KdTree {
         let (mid_pos, next_in_scratch) = if count >= PAR_PART_MIN {
             if let Some((sc, so)) = scratch.as_mut() {
                 let m = if in_scratch {
+                    // SAFETY: `in_scratch` guarantees `sc`/`so` are fully initialized;
+                    // `primary_coords`/`primary_orig` have identical layout to `MaybeUninit`.
+                    let (sc_init, so_init, pc_uninit, po_uninit) = unsafe {
+                        (
+                            std::slice::from_raw_parts_mut(sc.as_mut_ptr().cast::<f64>(), sc.len()),
+                            std::slice::from_raw_parts_mut(
+                                so.as_mut_ptr().cast::<usize>(),
+                                so.len(),
+                            ),
+                            std::slice::from_raw_parts_mut(
+                                primary_coords.as_mut_ptr().cast::<std::mem::MaybeUninit<f64>>(),
+                                primary_coords.len(),
+                            ),
+                            std::slice::from_raw_parts_mut(
+                                primary_orig.as_mut_ptr().cast::<std::mem::MaybeUninit<usize>>(),
+                                primary_orig.len(),
+                            ),
+                        )
+                    };
                     partition_scatter_parallel(
-                        sc,
-                        so,
-                        primary_coords,
-                        primary_orig,
+                        sc_init,
+                        so_init,
+                        pc_uninit,
+                        po_uninit,
                         dim,
                         split_dim,
                         split_val,
@@ -1997,8 +2053,17 @@ impl KdTree {
         } else {
             if in_scratch {
                 let (sc, so) = scratch.take().expect("scratch present");
-                primary_coords.copy_from_slice(sc);
-                primary_orig.copy_from_slice(so);
+                // SAFETY: `in_scratch` guarantees `sc`/`so` are fully initialized.
+                unsafe {
+                    primary_coords.copy_from_slice(std::slice::from_raw_parts(
+                        sc.as_ptr().cast::<f64>(),
+                        sc.len(),
+                    ));
+                    primary_orig.copy_from_slice(std::slice::from_raw_parts(
+                        so.as_ptr().cast::<usize>(),
+                        so.len(),
+                    ));
+                }
             } else {
                 scratch = None;
             }
@@ -2009,8 +2074,17 @@ impl KdTree {
         if mid_pos == 0 || mid_pos == count {
             if next_in_scratch {
                 let (sc, so) = scratch.expect("scratch present");
-                primary_coords.copy_from_slice(sc);
-                primary_orig.copy_from_slice(so);
+                // SAFETY: `next_in_scratch` guarantees `sc`/`so` are fully initialized.
+                unsafe {
+                    primary_coords.copy_from_slice(std::slice::from_raw_parts(
+                        sc.as_ptr().cast::<f64>(),
+                        sc.len(),
+                    ));
+                    primary_orig.copy_from_slice(std::slice::from_raw_parts(
+                        so.as_ptr().cast::<usize>(),
+                        so.len(),
+                    ));
+                }
             }
             return Subtree {
                 nodes: vec![CompactNode::leaf(offset, offset + count, false)],
@@ -2041,6 +2115,7 @@ impl KdTree {
                     offset,
                     dim,
                     leaf_size,
+                    all_finite,
                 )
             },
             || {
@@ -2052,6 +2127,7 @@ impl KdTree {
                     offset + mid_pos,
                     dim,
                     leaf_size,
+                    all_finite,
                 )
             },
         );
@@ -2100,6 +2176,7 @@ impl KdTree {
         offset: usize,
         dim: usize,
         leaf_size: usize,
+        all_finite: bool,
         nodes: &mut Vec<CompactNode>,
         bboxes: &mut Vec<f64>,
         internal_counts: &mut Vec<u32>,
@@ -2129,9 +2206,15 @@ impl KdTree {
         }
         if !(max_spread > 0.0) {
             bboxes.truncate(bbox_offset);
-            orig.sort_unstable();
+            let is_repeated = all_finite || {
+                let first = &coords[..dim];
+                coords.chunks_exact(dim).all(|p| p == first)
+            };
+            if is_repeated {
+                orig.sort_unstable();
+            }
             let id = nodes.len();
-            nodes.push(CompactNode::leaf(offset, offset + count, true));
+            nodes.push(CompactNode::leaf(offset, offset + count, is_repeated));
             return id;
         }
 
@@ -2167,6 +2250,7 @@ impl KdTree {
             offset,
             dim,
             leaf_size,
+            all_finite,
             nodes,
             bboxes,
             internal_counts,
@@ -2178,6 +2262,7 @@ impl KdTree {
             offset + mid_pos,
             dim,
             leaf_size,
+            all_finite,
             nodes,
             bboxes,
             internal_counts,
@@ -4482,6 +4567,74 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_build_ping_pong_and_nan_leaf_invariants() {
+        // 1. Exercise parallel ping-pong scatter path (n >= PAR_PART_MIN = 12288)
+        let n = 13_000usize;
+        let dim = 3usize;
+        let mut data = Array2::<f64>::zeros((dim, n));
+        let mut state = 0x517cc1b727220a95_u64;
+        for j in 0..n {
+            for d in 0..dim {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let u = ((state >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+                data[[d, j]] = u * 10.0 - 5.0;
+            }
+        }
+        let tree = KdTree::from_cols(&data.view());
+        let radii = vec![0.4; n];
+        let strict_counts =
+            tree.count_within_radii(&data.view(), &radii, true, true, f64::INFINITY);
+        let closed_counts =
+            tree.count_within_radii(&data.view(), &radii, false, true, f64::INFINITY);
+        for q_idx in (0..n).step_by(503) {
+            let q = [data[[0, q_idx]], data[[1, q_idx]], data[[2, q_idx]]];
+            let mut exp_s = 0usize;
+            let mut exp_c = 0usize;
+            for j in 0..n {
+                if j == q_idx {
+                    continue;
+                }
+                let d = (q[0] - data[[0, j]])
+                    .abs()
+                    .max((q[1] - data[[1, j]]).abs())
+                    .max((q[2] - data[[2, j]]).abs());
+                if d < 0.4 {
+                    exp_s += 1;
+                }
+                if d <= 0.4 {
+                    exp_c += 1;
+                }
+            }
+            assert_eq!(strict_counts[q_idx], exp_s);
+            assert_eq!(closed_counts[q_idx], exp_c);
+        }
+
+        // 2. Mixed {NaN, identical-finite} leaf must NOT be classified as `repeated = true`
+        let n_nan = 32usize;
+        let mut nan_data = Array2::<f64>::zeros((2, n_nan));
+        for j in 0..n_nan {
+            nan_data[[0, j]] = 0.0;
+            nan_data[[1, j]] = if j % 2 == 0 { f64::NAN } else { 1.0 };
+        }
+        let nan_tree = KdTree::from_cols(&nan_data.view());
+        let nan_radii = vec![0.5; n_nan];
+        let counts =
+            nan_tree.count_within_radii(&nan_data.view(), &nan_radii, false, true, f64::INFINITY);
+        for j in 0..n_nan {
+            if j % 2 == 0 {
+                // NaN query matches nothing
+                assert_eq!(counts[j], 0, "NaN point {j} should have 0 neighbors");
+            } else {
+                // Finite point matches only the other 15 finite points, never NaN points
+                assert_eq!(
+                    counts[j], 15,
+                    "Finite point {j} should match only the 15 other finite points"
+                );
             }
         }
     }

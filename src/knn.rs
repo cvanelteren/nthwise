@@ -1485,6 +1485,7 @@ unsafe fn scan_sampen_m2_block4_avx2(
     r: f64,
 ) -> (u64, u64) {
     use std::arch::x86_64::*;
+    debug_assert_eq!(s1.len(), s2.len());
     let len = s1.len();
     let mut j = 0usize;
     let mut cm = 0u64;
@@ -1573,6 +1574,7 @@ unsafe fn scan_sampen_m2_avx2(
     r: f64,
 ) -> (u64, u64) {
     use std::arch::x86_64::*;
+    debug_assert_eq!(s1.len(), s2.len());
     let len = s1.len();
     let mut i = 0usize;
     let mut cm = 0u64;
@@ -1629,6 +1631,7 @@ fn sample_entropy_cheb_m2_window(series: &[f64], n: usize, r: f64) -> Option<(u6
     if n < 256 || !r.is_finite() || r < 0.0 {
         return None;
     }
+    assert!(n <= u32::MAX as usize);
     let mut order: Vec<u32> = (0..n as u32).collect();
     order.par_sort_unstable_by(|&a, &b| series[a as usize].total_cmp(&series[b as usize]));
 
@@ -1650,7 +1653,7 @@ fn sample_entropy_cheb_m2_window(series: &[f64], n: usize, r: f64) -> Option<(u6
         let hi = i + s0[i..].partition_point(|&v| v - x0 <= r);
         probe_sum += hi - i;
     }
-    if probe_sum / 16 > (n / 3).max(4096) {
+    if s0[0] == s0[n - 1] || probe_sum / 16 > (n / 3).max(256) {
         return None;
     }
 
@@ -2126,5 +2129,44 @@ mod tests {
         // Co-information for m=2 MUST equal KSG-1 MI identically!
         let co2 = co_information(&data.view(), 1, Some(&[0, 1]), f64::INFINITY).1;
         assert!((co2 - mi1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn sample_entropy_window_matches_bruteforce_and_degenerate_inputs() {
+        let mut state = 0x9e3779b97f4a7c15_u64;
+        for &n in &[256usize, 257, 320, 323] {
+            let mut series = Vec::with_capacity(n + 2);
+            for _ in 0..(n + 2) {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let u = ((state >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+                series.push(u * 2.0 - 1.0);
+            }
+            for &r in &[0.0, 0.05, 0.25] {
+                let (got_m, got_m1) =
+                    sample_entropy_cheb_m2_window(&series, n, r).expect("window fast path");
+                let mut exp_m = 0u64;
+                let mut exp_m1 = 0u64;
+                for i in 0..n {
+                    for j in (i + 1)..n {
+                        if (series[i] - series[j]).abs() <= r
+                            && (series[i + 1] - series[j + 1]).abs() <= r
+                        {
+                            exp_m += 2;
+                            if (series[i + 2] - series[j + 2]).abs() <= r {
+                                exp_m1 += 2;
+                            }
+                        }
+                    }
+                }
+                assert_eq!((got_m, got_m1), (exp_m, exp_m1), "mismatch at n={n}, r={r}");
+            }
+        }
+
+        // All-duplicate series must fall back to KD-tree (return None from window path)
+        let dup = vec![1.25_f64; 514];
+        assert!(sample_entropy_cheb_m2_window(&dup, 512, 0.1).is_none());
+        let dup_arr = Array2::from_shape_vec((1, 514), dup).unwrap();
+        let se = sample_entropy(0, &dup_arr.view(), 2, 0.1, false, f64::INFINITY);
+        assert!((se - 0.0).abs() < 1e-12);
     }
 }

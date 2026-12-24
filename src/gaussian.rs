@@ -3239,7 +3239,10 @@ fn prepare_fast_ped(
         if !const_term.is_finite() || !shift.is_finite() {
             return Ok(None);
         }
-        let fast_const_ok = const_term.abs() <= 64.0 && shift.abs() <= 64.0;
+        let base_c = const_term + shift;
+        let fast_const_ok = const_term.abs() <= 64.0
+            && shift.abs() <= 64.0
+            && base_c.abs() >= 1e-3 * (const_term.abs() + shift.abs());
         sources.push(FastGaussianSource {
             k,
             vars,
@@ -3315,7 +3318,7 @@ fn eval_ped_tile(
         for j in 0..len {
             let t = t0 + j;
             let mut z = [0.0_f64; 4];
-            let mut h = base_c;
+            let mut quad = 0.0_f64;
             for i in 0..k {
                 let mut val = x_slice[src.vars[i] * n_samples + t];
                 for jj in 0..i {
@@ -3323,15 +3326,17 @@ fn eval_ped_tile(
                 }
                 let zi = val / src.l[i][i];
                 z[i] = zi;
-                h += (0.5 * zi) * zi;
+                quad += (0.5 * zi) * zi;
             }
+            let h = base_c + quad;
             if !h.is_finite() || h.abs() > 65536.0 {
                 rev_chunk[j] = true;
                 any_revisit = true;
                 fast_ok = false;
                 dst[j] = 0.0;
             } else {
-                if h.abs() > 128.0 {
+                let mag = base_c.abs() + quad;
+                if h.abs() > 128.0 || (mag > 1.0 && h.abs() < 1e-3 * mag) {
                     fast_ok = false;
                 }
                 dst[j] = h;
@@ -4226,9 +4231,9 @@ fn fast_segment_center(seg: &[f64]) -> (f64, f64) {
             && mean.is_finite()
             && diff_abs <= 1e6 * (m as f64)
             && (diff_abs == 0.0
-                || diff_sum.abs() >= 1e-4 * diff_abs
-                || diff_abs <= 1e-4 * origin.abs() * (m as f64))
-            && mean.abs() >= 1e-4 * origin.abs()
+                || diff_sum.abs() >= 1e-6 * diff_abs
+                || diff_abs <= 1e-6 * origin.abs() * (m as f64))
+            && mean.abs() >= 1e-6 * origin.abs()
         {
             let z = mean - origin;
             return (mean, (origin - (mean - z)) + (shift - z));
@@ -4365,18 +4370,6 @@ fn per_sample_spectrum(
     } else {
         Vec::new()
     };
-    // Only pack two real channels into one complex FFT when their magnitudes are
-    // comparable; otherwise a huge channel would swamp a tiny one in butterfly sums.
-    let eff_max: Vec<f64> = row_stats
-        .iter()
-        .zip(&units)
-        .map(|(&(_, mx), &u)| mx / u)
-        .collect();
-    let can_pack = |a: usize, b: usize| -> bool {
-        let (ma, mb) = (eff_max[a], eff_max[b]);
-        ma > 0.0 && mb > 0.0 && ma <= 16.0 * mb && mb <= 16.0 * ma
-    };
-
     // Fixed chunks and a fixed merge order make the result independent
     // of Rayon scheduling. Bound the scratch space for large spectra.
     let half_shift = m.div_ceil(2);
@@ -4399,6 +4392,8 @@ fn per_sample_spectrum(
             let mut acc = vec![Complex64::default(); n_pairs * half_len];
             let mut ch_ffts = vec![vec![Complex64::default(); half_len]; n_ch];
             let mut seg_bufs = vec![vec![0.0_f64; m]; n_ch];
+            let mut seg_centers = vec![(0.0_f64, 0.0_f64); n_ch];
+            let mut seg_max = vec![0.0_f64; n_ch];
             let mut buf_full = vec![Complex64::default(); m];
             let mut scratch_full = vec![Complex64::default(); fft_full.get_inplace_scratch_len()];
             let mut buf_half = if fft_half.is_some() {
@@ -4436,15 +4431,37 @@ fn per_sample_spectrum(
                     }
                 }
 
+                // Center each channel and compute per-segment centered scale so shared DC offsets
+                // or bursty spikes in other segments cannot bypass the 2-channel packing guard.
+                for ci in 0..n_ch {
+                    let s = &seg_bufs[ci];
+                    let (o, sh) = fast_segment_center(s);
+                    seg_centers[ci] = (o, sh);
+                    let mut mx = 0.0_f64;
+                    for &v in s {
+                        let a = ((v - o) - sh).abs();
+                        if a > mx {
+                            mx = a;
+                        }
+                    }
+                    seg_max[ci] = mx;
+                }
+
                 // Pack comparable-scale pairs of real channels into one complex FFT;
                 // run mismatched or odd channels individually (half-size real FFT if even m).
                 let mut ch = 0usize;
                 while ch < n_ch {
-                    if ch + 1 < n_ch && can_pack(ch, ch + 1) {
+                    let can_pack_pair = if ch + 1 < n_ch {
+                        let (ma, mb) = (seg_max[ch], seg_max[ch + 1]);
+                        ma > 0.0 && mb > 0.0 && ma <= 16.0 * mb && mb <= 16.0 * ma
+                    } else {
+                        false
+                    };
+                    if can_pack_pair {
                         let s0 = &seg_bufs[ch];
                         let s1 = &seg_bufs[ch + 1];
-                        let (o0, sh0) = fast_segment_center(s0);
-                        let (o1, sh1) = fast_segment_center(s1);
+                        let (o0, sh0) = seg_centers[ch];
+                        let (o1, sh1) = seg_centers[ch + 1];
                         for k in 0..m {
                             let w = window[k];
                             buf_full[k] = Complex64::new(
@@ -4468,7 +4485,7 @@ fn per_sample_spectrum(
                         ch += 2;
                     } else {
                         let s = &seg_bufs[ch];
-                        let (o, sh) = fast_segment_center(s);
+                        let (o, sh) = seg_centers[ch];
                         let fc = &mut ch_ffts[ch];
                         if let Some(ref fh) = fft_half {
                             let h = m / 2;
@@ -5188,5 +5205,89 @@ mod tests {
         assert!((res.unq1 * bits - 0.2877).abs() < 1e-3);
         assert!((res.red * bits - 0.1981).abs() < 1e-3);
         assert!((res.syn * bits - 0.4504).abs() < 1e-3);
+    }
+
+    #[test]
+    fn per_sample_spectrum_real_fft_and_dc_scale_guard() {
+        // 1. Compare per_sample_spectrum against naive full complex FFT across odd/even/prime m
+        let n_samples = 64usize;
+        let mut data = Array2::<f64>::zeros((3, n_samples));
+        for t in 0..n_samples {
+            let tf = t as f64;
+            data[[0, t]] = (0.3 * tf).sin() + 0.4 * (1.1 * tf).cos();
+            data[[1, t]] = 0.7 * (0.3 * tf + 0.5).sin() - 0.2 * (0.9 * tf).sin();
+            data[[2, t]] = -0.5 * (0.5 * tf).cos() + 0.3 * (1.7 * tf).sin();
+        }
+        let mut planner = FftPlanner::<f64>::new();
+        for m in [2usize, 3, 4, 5, 6, 8, 15, 16] {
+            let (csd, units) = per_sample_spectrum(&[0, 1, 2], &data.view(), 1.0, m);
+            assert_eq!(units, vec![1.0, 1.0, 1.0]);
+            assert_eq!(csd.dim(), (m, 3, 3));
+
+            let step = (m - m / 2).max(1);
+            let n_segs = (n_samples - m) / step + 1;
+            let window: Vec<f64> = (0..m)
+                .map(|k| 0.5 - 0.5 * (TWO_PI * (k as f64) / (m as f64)).cos())
+                .collect();
+            let win_energy: f64 = window.iter().map(|w| w * w).sum();
+            let scale = 1.0 / (win_energy * n_segs as f64);
+            let fft = planner.plan_fft_forward(m);
+            let half_shift = m.div_ceil(2);
+
+            let mut ref_csd = Array3::<Complex64>::zeros((m, 3, 3));
+            for seg in 0..n_segs {
+                let start = seg * step;
+                let mut ffts = vec![vec![Complex64::default(); m]; 3];
+                for ch in 0..3 {
+                    let s = data.slice(ndarray::s![ch, start..start + m]);
+                    let (o, sh) = row_center(s);
+                    for k in 0..m {
+                        ffts[ch][k] = Complex64::new(((s[k] - o) - sh) * window[k], 0.0);
+                    }
+                    fft.process(&mut ffts[ch]);
+                }
+                for i in 0..3 {
+                    for j in 0..3 {
+                        for dst in 0..m {
+                            let src = (dst + half_shift) % m;
+                            ref_csd[[dst, i, j]] += ffts[i][src].conj() * ffts[j][src] * scale;
+                        }
+                    }
+                }
+            }
+            for f in 0..m {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        let diff = (csd[[f, i, j]] - ref_csd[[f, i, j]]).norm();
+                        assert!(
+                            diff < 1e-11,
+                            "CSD mismatch at m={m}, ({f},{i},{j}): got {:?}, expected {:?}",
+                            csd[[f, i, j]],
+                            ref_csd[[f, i, j]]
+                        );
+                    }
+                }
+            }
+        }
+
+        // 2. Shared large DC offset + 1e6 AC amplitude ratio must NOT swamp channel 0 via packing
+        let n_dc = 256usize;
+        let mut dc_data = Array2::<f64>::zeros((2, n_dc));
+        for t in 0..n_dc {
+            let phase = TWO_PI * 7.0 * (t as f64) / 64.0;
+            dc_data[[0, t]] = 1e6 + 1e-6 * phase.sin();
+            dc_data[[1, t]] = 1e6 + 1.0 * (phase + 0.3).cos();
+        }
+        let (csd_pair, _) = per_sample_spectrum(&[0, 1], &dc_data.view(), 1.0, 64);
+        let (csd_solo, _) = per_sample_spectrum(&[0], &dc_data.view(), 1.0, 64);
+        for f in 0..64 {
+            let a = csd_pair[[f, 0, 0]].re;
+            let b = csd_solo[[f, 0, 0]].re;
+            let rel = (a - b).abs() / b.abs().max(1e-24);
+            assert!(
+                rel < 1e-10,
+                "DC-offset channel 0 swamped at f={f}: paired={a:e}, solo={b:e}"
+            );
+        }
     }
 }

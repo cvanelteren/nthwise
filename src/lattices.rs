@@ -1,7 +1,53 @@
 use crate::core_math::{CompensatedSum, compensated_sum, powerset_nonempty};
 use crate::spectra::Scores;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
+use std::sync::OnceLock;
+
+pub(crate) const LATTICE_TILE: usize = 64;
+
+pub(crate) struct CachedSingleLattice {
+    pub(crate) lattice: Lattice<Atom>,
+    pub(crate) inverse_edges: Vec<(usize, usize)>,
+    /// For each atom, source indices in `0..((1 << n) - 1)` where index = bitmask - 1.
+    pub(crate) atom_source_masks: Vec<Vec<usize>>,
+}
+
+static SINGLE_LATTICES: [OnceLock<CachedSingleLattice>; 4] = [const { OnceLock::new() }; 4];
+
+pub(crate) fn cached_single_lattice(num_inputs: usize) -> Result<&'static CachedSingleLattice, String> {
+    if num_inputs == 0 || num_inputs > 4 {
+        return Err(format!(
+            "nthwise supports single-target lattices for 1..=4 inputs, got {}",
+            num_inputs
+        ));
+    }
+    Ok(SINGLE_LATTICES[num_inputs - 1].get_or_init(|| {
+        let lattice = build_single_lattice_uncached(num_inputs).expect("valid num_inputs 1..=4");
+        let edges = inverse_edges(&lattice);
+        let atom_source_masks = lattice
+            .atoms
+            .iter()
+            .map(|atom| {
+                atom.iter()
+                    .map(|src| {
+                        let mut mask = 0usize;
+                        for &i in src {
+                            mask |= 1usize << i;
+                        }
+                        mask - 1
+                    })
+                    .collect()
+            })
+            .collect();
+        CachedSingleLattice {
+            lattice,
+            inverse_edges: edges,
+            atom_source_masks,
+        }
+    }))
+}
 
 pub type Source = Vec<usize>;
 pub type Atom = Vec<Source>;
@@ -32,6 +78,10 @@ fn mask_to_source(mask: u32, n: usize) -> Source {
 /// Generate all non-empty antichains over `0..n` (Williams-Beer redundancy lattice).
 /// Supports n in 1..=4 (sizes: 1, 4, 18, 166).
 pub fn build_single_lattice(num_inputs: usize) -> Result<Lattice<Atom>, String> {
+    Ok(cached_single_lattice(num_inputs)?.lattice.clone())
+}
+
+fn build_single_lattice_uncached(num_inputs: usize) -> Result<Lattice<Atom>, String> {
     if num_inputs == 0 || num_inputs > 4 {
         return Err(format!(
             "nthwise supports single-target lattices for 1..=4 inputs, got {}",
@@ -113,8 +163,37 @@ pub fn build_single_lattice(num_inputs: usize) -> Result<Lattice<Atom>, String> 
     finalize_lattice(atoms, descendants, desc_sets)
 }
 
+static PRODUCT_LATTICES: [[OnceLock<Lattice<ProductAtom>>; 4]; 4] =
+    [const { [const { OnceLock::new() }; 4] }; 4];
+
+fn dedekind_index(n_atoms: usize) -> Option<usize> {
+    match n_atoms {
+        1 => Some(0),
+        4 => Some(1),
+        18 => Some(2),
+        166 => Some(3),
+        _ => None,
+    }
+}
+
 /// Construct product lattice of two single-target lattices (for Phi-ID).
 pub fn build_product_lattice(
+    l1: &Lattice<Atom>,
+    l2: &Lattice<Atom>,
+) -> Lattice<ProductAtom> {
+    if let (Some(i1), Some(i2)) = (dedekind_index(l1.atoms.len()), dedekind_index(l2.atoms.len())) {
+        let c1 = cached_single_lattice(i1 + 1).expect("valid single lattice");
+        let c2 = cached_single_lattice(i2 + 1).expect("valid single lattice");
+        if l1.atoms == c1.lattice.atoms && l2.atoms == c2.lattice.atoms {
+            return PRODUCT_LATTICES[i1][i2]
+                .get_or_init(|| build_product_lattice_uncached(&c1.lattice, &c2.lattice))
+                .clone();
+        }
+    }
+    build_product_lattice_uncached(l1, l2)
+}
+
+fn build_product_lattice_uncached(
     l1: &Lattice<Atom>,
     l2: &Lattice<Atom>,
 ) -> Lattice<ProductAtom> {
@@ -310,6 +389,162 @@ pub(crate) fn invert_covers(edges: &[(usize, usize)], values: &[f64]) -> Vec<f64
     scores.into_iter().map(CompensatedSum::total).collect()
 }
 
+#[inline]
+fn has_avx2() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn invert_tile_f64_avx2(
+    atom_sources: &[Vec<usize>],
+    edges: &[(usize, usize)],
+    src_buf: &[[f64; LATTICE_TILE]],
+    atom_buf: &mut [[f64; LATTICE_TILE]],
+) {
+    for (a, srcs) in atom_sources.iter().enumerate() {
+        let mut cur = src_buf[srcs[0]];
+        for &s in &srcs[1..] {
+            let rhs = &src_buf[s];
+            for j in 0..LATTICE_TILE {
+                let v = rhs[j];
+                if v < cur[j] {
+                    cur[j] = v;
+                }
+            }
+        }
+        atom_buf[a] = cur;
+    }
+    for &(node, child) in edges {
+        let (dst, ch) = if node < child {
+            let (lo, hi) = atom_buf.split_at_mut(child);
+            (&mut lo[node], &hi[0])
+        } else {
+            let (lo, hi) = atom_buf.split_at_mut(node);
+            (&mut hi[0], &lo[child])
+        };
+        for j in 0..LATTICE_TILE {
+            dst[j] -= ch[j];
+        }
+    }
+}
+
+#[inline]
+fn invert_tile_f64_scalar(
+    atom_sources: &[Vec<usize>],
+    edges: &[(usize, usize)],
+    src_buf: &[[f64; LATTICE_TILE]],
+    atom_buf: &mut [[f64; LATTICE_TILE]],
+) {
+    for (a, srcs) in atom_sources.iter().enumerate() {
+        let mut cur = src_buf[srcs[0]];
+        for &s in &srcs[1..] {
+            let rhs = &src_buf[s];
+            for j in 0..LATTICE_TILE {
+                let v = rhs[j];
+                if v < cur[j] {
+                    cur[j] = v;
+                }
+            }
+        }
+        atom_buf[a] = cur;
+    }
+    for &(node, child) in edges {
+        let (dst, ch) = if node < child {
+            let (lo, hi) = atom_buf.split_at_mut(child);
+            (&mut lo[node], &hi[0])
+        } else {
+            let (lo, hi) = atom_buf.split_at_mut(node);
+            (&mut hi[0], &lo[child])
+        };
+        for j in 0..LATTICE_TILE {
+            dst[j] -= ch[j];
+        }
+    }
+}
+
+/// Evaluate atom minima and cover-inversion over one `LATTICE_TILE` slice in `f64`.
+/// Callers must verify inputs are finite and within safe cancellation bounds.
+#[inline]
+pub(crate) fn invert_tile_f64(
+    atom_sources: &[Vec<usize>],
+    edges: &[(usize, usize)],
+    src_buf: &[[f64; LATTICE_TILE]],
+    atom_buf: &mut [[f64; LATTICE_TILE]],
+    use_avx2: bool,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if use_avx2 {
+        // SAFETY: caller checked `has_avx2()`.
+        unsafe { invert_tile_f64_avx2(atom_sources, edges, src_buf, atom_buf) };
+        return;
+    }
+    let _ = use_avx2;
+    invert_tile_f64_scalar(atom_sources, edges, src_buf, atom_buf);
+}
+
+/// Exact `CompensatedSum` fallback for one tile when magnitude or cancellation
+/// exceeds the guarded `f64` fast-path bounds.
+pub(crate) fn invert_tile_compensated(
+    atom_sources: &[Vec<usize>],
+    edges: &[(usize, usize)],
+    src_buf: &[[CompensatedSum; LATTICE_TILE]],
+    cs_buf: &mut [[CompensatedSum; LATTICE_TILE]],
+    atom_buf: &mut [[f64; LATTICE_TILE]],
+    len: usize,
+) -> Result<(), String> {
+    for (a, srcs) in atom_sources.iter().enumerate() {
+        let dst = &mut cs_buf[a];
+        dst[..len].copy_from_slice(&src_buf[srcs[0]][..len]);
+        for &s in &srcs[1..] {
+            let rhs = &src_buf[s];
+            for j in 0..len {
+                let h = rhs[j];
+                let best = dst[j];
+                let (va, vb) = (h.total(), best.total());
+                if va < vb || (va == vb && h.difference(best) < 0.0) {
+                    dst[j] = h;
+                }
+            }
+        }
+    }
+    for &(node, child) in edges {
+        let ch = cs_buf[child];
+        let dst = &mut cs_buf[node];
+        for j in 0..len {
+            dst[j] += -ch[j];
+        }
+    }
+    for (out, cs) in atom_buf.iter_mut().zip(cs_buf.iter()) {
+        for j in 0..len {
+            let v = cs[j].total();
+            if !v.is_finite() {
+                return Err("Decomposition requires finite local scores".into());
+            }
+            out[j] = v;
+        }
+    }
+    Ok(())
+}
+
+/// Wrapper for writing disjoint `[t0..t1)` tile ranges across output `Vec<f64>`s in parallel.
+pub(crate) struct SyncMutPtr(pub(crate) *mut f64);
+// SAFETY: Used only when each Rayon worker writes a strictly disjoint column range `[t0..t1)`.
+unsafe impl Sync for SyncMutPtr {}
+impl SyncMutPtr {
+    #[inline(always)]
+    pub(crate) fn ptr(&self) -> *mut f64 {
+        self.0
+    }
+}
+
 /// Keep both parts of each score until inversion is complete. In
 /// particular a very large surprisal shared by two joint scores
 /// must cancel before either score is rounded for output.
@@ -318,20 +553,90 @@ pub(crate) fn invert_scores<'a, A: Clone, T>(
     mut cumulative: impl FnMut(&'a A) -> Result<Scores, String>,
     array: impl Fn(Vec<f64>) -> T,
 ) -> Result<LocalAtoms<T, A>, String> {
-    let mut atoms = lattice
+    let atoms = lattice
         .atoms
         .iter()
         .map(&mut cumulative)
         .collect::<Result<Vec<_>, _>>()?;
-    for (node, child) in inverse_edges(lattice) {
+    let n_atoms = atoms.len();
+    let n_samples = atoms.first().map_or(0, Vec::len);
+    if n_samples == 0 {
+        return Err("Decomposition requires finite local scores".into());
+    }
+    let edges = inverse_edges(lattice);
+
+    if n_samples >= 256 && n_atoms >= 16 {
+        let n_tiles = n_samples.div_ceil(LATTICE_TILE);
+        let mut out_vecs: Vec<Vec<f64>> = (0..n_atoms)
+            .map(|_| Vec::with_capacity(n_samples))
+            .collect();
+        let ptrs: Vec<SyncMutPtr> = out_vecs
+            .iter_mut()
+            .map(|v| SyncMutPtr(v.as_mut_ptr()))
+            .collect();
+        let mut tile_sums = vec![0.0_f64; n_tiles * n_atoms];
+
+        tile_sums
+            .par_chunks_mut(n_atoms)
+            .enumerate()
+            .try_for_each_init(
+                || vec![[CompensatedSum::default(); LATTICE_TILE]; n_atoms],
+                |cs_buf, (tile_idx, sums_out)| -> Result<(), String> {
+                    let t0 = tile_idx * LATTICE_TILE;
+                    let len = (n_samples - t0).min(LATTICE_TILE);
+                    for a in 0..n_atoms {
+                        cs_buf[a][..len].copy_from_slice(&atoms[a][t0..t0 + len]);
+                    }
+                    for &(node, child) in &edges {
+                        let ch = cs_buf[child];
+                        let dst = &mut cs_buf[node];
+                        for j in 0..len {
+                            dst[j] += -ch[j];
+                        }
+                    }
+                    for a in 0..n_atoms {
+                        let mut acc = CompensatedSum::default();
+                        let dst_ptr = ptrs[a].0;
+                        for j in 0..len {
+                            let v = cs_buf[a][j].total();
+                            if !v.is_finite() {
+                                return Err("Decomposition requires finite local scores".into());
+                            }
+                            acc += v;
+                            // SAFETY: `t0 + j < n_samples` and `[t0..t0+len)` is unique to this tile.
+                            unsafe { dst_ptr.add(t0 + j).write(v) };
+                        }
+                        sums_out[a] = acc.total();
+                    }
+                    Ok(())
+                },
+            )?;
+
+        // SAFETY: Every tile in `0..n_tiles` succeeded and initialized all `0..n_samples` elements.
+        for v in &mut out_vecs {
+            unsafe { v.set_len(n_samples) };
+        }
+        let inv_n = 1.0 / (n_samples as f64);
+        let mut point = Vec::with_capacity(n_atoms);
+        let mut avg = Vec::with_capacity(n_atoms);
+        for (a, (atom, row)) in lattice.atoms.iter().zip(out_vecs).enumerate() {
+            let mean = compensated_sum((0..n_tiles).map(|ti| tile_sums[ti * n_atoms + a])) * inv_n;
+            point.push((atom.clone(), array(row)));
+            avg.push((atom.clone(), mean));
+        }
+        return Ok((point, avg));
+    }
+
+    let mut atoms = atoms;
+    for (node, child) in edges {
         let mut values = std::mem::take(&mut atoms[node]);
         for (v, &x) in values.iter_mut().zip(&atoms[child]) {
             *v += -x;
         }
         atoms[node] = values;
     }
-    let mut point = Vec::with_capacity(atoms.len());
-    let mut avg = Vec::with_capacity(atoms.len());
+    let mut point = Vec::with_capacity(n_atoms);
+    let mut avg = Vec::with_capacity(n_atoms);
     for (atom, values) in lattice.atoms.iter().zip(atoms) {
         let row: Vec<_> = values.into_iter().map(CompensatedSum::total).collect();
         if row.is_empty() || row.iter().any(|v| !v.is_finite()) {
@@ -441,8 +746,12 @@ pub(crate) fn hmin_atoms<T>(
     mut score: impl FnMut(&[usize]) -> Result<HminSource, String>,
     array: impl Fn(Vec<f64>) -> T,
 ) -> Result<LocalAtoms<T>, String> {
-    let lattice = build_single_lattice(ids.len())?;
-    let mut sources = FxHashMap::default();
+    let cached = cached_single_lattice(ids.len())?;
+    let lattice = &cached.lattice;
+    let num_sources = (1usize << ids.len()) - 1;
+    let mut sources_by_mask: Vec<Option<HminSource>> = (0..num_sources).map(|_| None).collect();
+    let mut has_delta = false;
+    let mut n_samples = 0usize;
     for key in powerset_nonempty(&(0..ids.len()).collect::<Vec<_>>()) {
         let mapped: Vec<_> = key.iter().map(|&i| ids[i]).collect();
         let source = score(&mapped)?;
@@ -455,20 +764,56 @@ pub(crate) fn hmin_atoms<T>(
         {
             return Err("Entropy decomposition requires finite local scores".into());
         }
-        sources.insert(key, source);
+        has_delta |= source.delta.is_some();
+        n_samples = source.h.len();
+        let mut mask = 0usize;
+        for &i in &key {
+            mask |= 1usize << i;
+        }
+        sources_by_mask[mask - 1] = Some(source);
     }
+
+    if !has_delta && n_samples >= LATTICE_TILE && lattice.atoms.len() >= 4 {
+        let src_h: Vec<Scores> = sources_by_mask
+            .into_iter()
+            .map(|s| s.unwrap().h)
+            .collect();
+        return invert_hmin_tiled(cached, &src_h, n_samples, array);
+    }
+
+    let sources: Vec<HminSource> = sources_by_mask.into_iter().map(Option::unwrap).collect();
     invert_scores(
-        &lattice,
+        lattice,
         |atom| {
-            let first = &sources[&atom[0]];
-            let mut values = minimum(atom.iter().map(|key| &sources[key].h));
-            if first.delta.is_some() {
+            let mut atom_masks = atom.iter().map(|key| {
+                let mut mask = 0usize;
+                for &i in key {
+                    mask |= 1usize << i;
+                }
+                mask - 1
+            });
+            let first_idx = atom_masks.next().expect("nonempty antichain");
+            let mut values = sources[first_idx].h.clone();
+            for s_idx in atom_masks {
+                let row = &sources[s_idx].h;
+                for (best, &h) in values.iter_mut().zip(row) {
+                    let (a, b) = (h.total(), best.total());
+                    if a < b || (a == b && h.difference(*best) < 0.0) {
+                        *best = h;
+                    }
+                }
+            }
+            if sources[first_idx].delta.is_some() {
                 // For a prior minimum m, m - min(h - d) = max(d - (h - m)).
                 // This remains accurate even when the update d is too small
                 // to affect the rounded surprisal, or the minimizer changes.
                 let mut contrast = vec![CompensatedSum::from(f64::NEG_INFINITY); values.len()];
                 for key in atom {
-                    let source = &sources[key];
+                    let mut mask = 0usize;
+                    for &i in key {
+                        mask |= 1usize << i;
+                    }
+                    let source = &sources[mask - 1];
                     let delta = source.delta.as_ref().ok_or("Missing posterior scores")?;
                     for (i, d) in delta.iter().copied().enumerate() {
                         let mut gap = source.h[i];
@@ -486,6 +831,109 @@ pub(crate) fn hmin_atoms<T>(
         },
         array,
     )
+}
+
+fn invert_hmin_tiled<T>(
+    cached: &CachedSingleLattice,
+    src_h: &[Scores],
+    n_samples: usize,
+    array: impl Fn(Vec<f64>) -> T,
+) -> Result<LocalAtoms<T>, String> {
+    let n_atoms = cached.lattice.atoms.len();
+    let n_sources = src_h.len();
+    let edges = &cached.inverse_edges;
+    let atom_srcs = &cached.atom_source_masks;
+    let n_tiles = n_samples.div_ceil(LATTICE_TILE);
+    let use_avx2 = has_avx2();
+
+    let mut out_vecs: Vec<Vec<f64>> = (0..n_atoms)
+        .map(|_| Vec::with_capacity(n_samples))
+        .collect();
+    let ptrs: Vec<SyncMutPtr> = out_vecs
+        .iter_mut()
+        .map(|v| SyncMutPtr(v.as_mut_ptr()))
+        .collect();
+    let mut tile_sums = vec![0.0_f64; n_tiles * n_atoms];
+
+    tile_sums
+        .par_chunks_mut(n_atoms)
+        .enumerate()
+        .try_for_each_init(
+            || {
+                (
+                    vec![[0.0_f64; LATTICE_TILE]; n_sources],
+                    vec![[0.0_f64; LATTICE_TILE]; n_atoms],
+                    Vec::<[CompensatedSum; LATTICE_TILE]>::new(),
+                    Vec::<[CompensatedSum; LATTICE_TILE]>::new(),
+                )
+            },
+            |(src_f64, atom_buf, src_cs, cs_buf), (tile_idx, sums_out)| -> Result<(), String> {
+                let t0 = tile_idx * LATTICE_TILE;
+                let len = (n_samples - t0).min(LATTICE_TILE);
+                let mut fast_ok = true;
+                for s in 0..n_sources {
+                    let row = &src_h[s][t0..t0 + len];
+                    let dst = &mut src_f64[s];
+                    for j in 0..len {
+                        let v = row[j].total();
+                        if !v.is_finite() {
+                            return Err("Decomposition requires finite local scores".into());
+                        }
+                        if v.abs() > 128.0 || row[j].err().abs() > 1e-13 {
+                            fast_ok = false;
+                        }
+                        dst[j] = v;
+                    }
+                    for j in len..LATTICE_TILE {
+                        dst[j] = 0.0;
+                    }
+                }
+
+                if fast_ok {
+                    invert_tile_f64(atom_srcs, edges, src_f64, atom_buf, use_avx2);
+                } else {
+                    if src_cs.is_empty() {
+                        src_cs.resize(n_sources, [CompensatedSum::default(); LATTICE_TILE]);
+                        cs_buf.resize(n_atoms, [CompensatedSum::default(); LATTICE_TILE]);
+                    }
+                    for s in 0..n_sources {
+                        src_cs[s][..len].copy_from_slice(&src_h[s][t0..t0 + len]);
+                    }
+                    invert_tile_compensated(atom_srcs, edges, src_cs, cs_buf, atom_buf, len)?;
+                }
+
+                for a in 0..n_atoms {
+                    let mut acc = CompensatedSum::default();
+                    let dst_ptr = ptrs[a].0;
+                    let vals = &atom_buf[a];
+                    for j in 0..len {
+                        let v = vals[j];
+                        if !v.is_finite() {
+                            return Err("Decomposition requires finite local scores".into());
+                        }
+                        acc += v;
+                        // SAFETY: `t0 + j < n_samples` and `[t0..t0+len)` is unique to this tile.
+                        unsafe { dst_ptr.add(t0 + j).write(v) };
+                    }
+                    sums_out[a] = acc.total();
+                }
+                Ok(())
+            },
+        )?;
+
+    // SAFETY: Every tile in `0..n_tiles` succeeded and initialized all `0..n_samples` elements.
+    for v in &mut out_vecs {
+        unsafe { v.set_len(n_samples) };
+    }
+    let inv_n = 1.0 / (n_samples as f64);
+    let mut point = Vec::with_capacity(n_atoms);
+    let mut avg = Vec::with_capacity(n_atoms);
+    for (a, (atom, row)) in cached.lattice.atoms.iter().zip(out_vecs).enumerate() {
+        let mean = compensated_sum((0..n_tiles).map(|ti| tile_sums[ti * n_atoms + a])) * inv_n;
+        point.push((atom.clone(), array(row)));
+        avg.push((atom.clone(), mean));
+    }
+    Ok((point, avg))
 }
 
 /// Scalar Möbius inversion over a lattice: given `total_info[i]` for each node `i`,

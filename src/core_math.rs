@@ -447,8 +447,14 @@ impl std::ops::AddAssign<f64> for CompensatedSum {
 }
 
 impl CompensatedSum {
+    #[inline]
     pub(crate) fn total(self) -> f64 {
         self.sum + self.err
+    }
+
+    #[inline]
+    pub(crate) fn err(self) -> f64 {
+        self.err
     }
 
     // Error-free renormalization after cancellation, before multiplying.
@@ -986,13 +992,27 @@ pub fn submatrix_rect(mat: &ArrayView2<f64>, rows: &[usize], cols: &[usize]) -> 
     out
 }
 
+/// Returns true if `idxs` selects every row `0..nrows` in order.
+#[inline]
+pub(crate) fn is_identity_idxs(idxs: &[usize], nrows: usize) -> bool {
+    idxs.len() == nrows && idxs.iter().enumerate().all(|(i, &idx)| i == idx)
+}
+
 /// Extract selected rows from data (n_vars x n_samples).
 pub fn subrows(data: &ArrayView2<f64>, idxs: &[usize]) -> Array2<f64> {
     let n_samples = data.ncols();
     let mut out = Array2::<f64>::zeros((idxs.len(), n_samples));
-    for (r, &ri) in idxs.iter().enumerate() {
-        for t in 0..n_samples {
-            out[[r, t]] = data[[ri, t]];
+    if let Some(out_slice) = out.as_slice_mut() {
+        for (r, &ri) in idxs.iter().enumerate() {
+            let dst = &mut out_slice[r * n_samples..(r + 1) * n_samples];
+            let row = data.row(ri);
+            if let Some(src) = row.as_slice() {
+                dst.copy_from_slice(src);
+            } else {
+                for (d, &v) in dst.iter_mut().zip(row.iter()) {
+                    *d = v;
+                }
+            }
         }
     }
     out

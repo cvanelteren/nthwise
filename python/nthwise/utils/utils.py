@@ -36,7 +36,15 @@ def _real_array(val: object, name: str = "Input") -> np.ndarray:
 
 
 def _f64_2d(data: NDArray[np.floating]) -> NDArray[np.float64]:
-    return np.ascontiguousarray(np.atleast_2d(_real_array(data)), dtype=np.float64)
+    arr = np.atleast_2d(_real_array(data))
+    if (
+        type(arr) is np.ndarray
+        and arr.dtype == np.float64
+        and arr.ndim == 2
+        and (arr.flags.c_contiguous or arr.flags.f_contiguous)
+    ):
+        return arr
+    return np.ascontiguousarray(arr, dtype=np.float64)
 
 
 def _integer_labels(data) -> NDArray[np.int64]:

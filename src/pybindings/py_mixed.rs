@@ -1,7 +1,7 @@
 use crate::gaussian::{ContinuousPhiIdOutput, ContinuousPidOutput};
 use crate::mixed;
 use crate::pybindings::{atom_to_py, err_to_py, idep_to_py, product_atom_to_py};
-use numpy::{PyArray2, PyReadonlyArray2, ToPyArray};
+use numpy::{IntoPyArray, PyArray2, PyReadonlyArray2, ToPyArray};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
@@ -20,7 +20,7 @@ fn shannon_entropy<'py>(
         k,
     )
     .map_err(err_to_py)?;
-    Ok((ptw.to_pyarray(py), avg))
+    Ok((ptw.into_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -40,7 +40,7 @@ fn conditional_entropy<'py>(
         k,
     )
     .map_err(err_to_py)?;
-    Ok((ptw.to_pyarray(py), avg))
+    Ok((ptw.into_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -58,7 +58,7 @@ fn mutual_information<'py>(
         k,
     )
     .map_err(err_to_py)?;
-    Ok((ptw.to_pyarray(py), avg))
+    Ok((ptw.into_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -83,7 +83,7 @@ fn conditional_mutual_information<'py>(
         k,
     )
     .map_err(err_to_py)?;
-    Ok((ptw.to_pyarray(py), avg))
+    Ok((ptw.into_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -293,12 +293,11 @@ fn partial_entropy_decomposition<'py>(
     )
     .map_err(err_to_py)?;
     let ptw_py = PyDict::new(py);
-    for (a, arr) in ptw {
-        ptw_py.set_item(atom_to_py(py, &a)?, arr.to_pyarray(py))?;
-    }
     let avg_py = PyDict::new(py);
-    for (a, v) in avg {
-        avg_py.set_item(atom_to_py(py, &a)?, v)?;
+    for ((a, arr), (_, v)) in ptw.into_iter().zip(avg) {
+        let key = atom_to_py(py, &a)?;
+        ptw_py.set_item(&key, arr.into_pyarray(py))?;
+        avg_py.set_item(&key, v)?;
     }
     Ok((ptw_py, avg_py))
 }
@@ -335,12 +334,11 @@ fn partial_information_decomposition<'py>(
         }
         ContinuousPidOutput::Ipm(ptw, avg) => {
             let ptw_py = PyDict::new(py);
-            for (a, arr) in ptw {
-                ptw_py.set_item(atom_to_py(py, &a)?, arr.to_pyarray(py))?;
-            }
             let avg_py = PyDict::new(py);
-            for (a, v) in avg {
-                avg_py.set_item(atom_to_py(py, &a)?, v)?;
+            for ((a, arr), (_, v)) in ptw.into_iter().zip(avg) {
+                let key = atom_to_py(py, &a)?;
+                ptw_py.set_item(&key, arr.into_pyarray(py))?;
+                avg_py.set_item(&key, v)?;
             }
             Ok(PyTuple::new(py, [ptw_py.into_any(), avg_py.into_any()])?
                 .into_any()
@@ -381,12 +379,11 @@ fn integrated_information_decomposition<'py>(
         }
         ContinuousPhiIdOutput::Ipm(ptw, avg) => {
             let ptw_py = PyDict::new(py);
-            for (a, arr) in ptw {
-                ptw_py.set_item(product_atom_to_py(py, &a)?, arr.to_pyarray(py))?;
-            }
             let avg_py = PyDict::new(py);
-            for (a, v) in avg {
-                avg_py.set_item(product_atom_to_py(py, &a)?, v)?;
+            for ((a, arr), (_, v)) in ptw.into_iter().zip(avg) {
+                let key = product_atom_to_py(py, &a)?;
+                ptw_py.set_item(&key, arr.into_pyarray(py))?;
+                avg_py.set_item(&key, v)?;
             }
             Ok(PyTuple::new(py, [ptw_py.into_any(), avg_py.into_any()])?
                 .into_any()
@@ -418,12 +415,11 @@ fn generalized_information_decomposition<'py>(
     )
     .map_err(err_to_py)?;
     let ptw_py = PyDict::new(py);
-    for (a, arr) in ptw {
-        ptw_py.set_item(atom_to_py(py, &a)?, arr.to_pyarray(py))?;
-    }
     let avg_py = PyDict::new(py);
-    for (a, v) in avg {
-        avg_py.set_item(atom_to_py(py, &a)?, v)?;
+    for ((a, arr), (_, v)) in ptw.into_iter().zip(avg) {
+        let key = atom_to_py(py, &a)?;
+        ptw_py.set_item(&key, arr.into_pyarray(py))?;
+        avg_py.set_item(&key, v)?;
     }
     Ok((ptw_py, avg_py))
 }

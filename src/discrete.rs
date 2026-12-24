@@ -3183,12 +3183,66 @@ fn lz78_rate(count: usize, n: usize) -> f64 {
     c * c.log2() / n as f64
 }
 
+fn lz78_count_fast(seq: &[u64]) -> usize {
+    let n = seq.len();
+    if n == 0 {
+        return 0;
+    }
+    let mut max_sym = 0u64;
+    for &s in seq {
+        if s > max_sym {
+            max_sym = s;
+        }
+    }
+    if max_sym < 64 {
+        let alpha = (max_sym as usize) + 1;
+        // Flat dense transition table: 0 means empty, node_id >= 1 means child node.
+        let est_nodes = (n / 4).max(16);
+        let mut table: Vec<u32> = Vec::with_capacity(est_nodes * alpha);
+        table.resize(alpha, 0);
+        let mut n_nodes = 1usize;
+        let mut node = 0usize;
+        for &sym in seq {
+            let slot = node * alpha + (sym as usize);
+            let next = table[slot];
+            if next != 0 {
+                node = next as usize;
+            } else {
+                let new_id = n_nodes;
+                table[slot] = new_id as u32;
+                n_nodes += 1;
+                table.resize(n_nodes * alpha, 0);
+                node = 0;
+            }
+        }
+        return n_nodes - 1;
+    }
+    let mut edges: FxHashMap<(u32, u64), u32> =
+        FxHashMap::with_capacity_and_hasher((n / 3).max(16), Default::default());
+    let mut n_nodes = 1u32;
+    let mut node = 0u32;
+    for &sym in seq {
+        if let Some(&next) = edges.get(&(node, sym)) {
+            node = next;
+        } else {
+            let new_id = n_nodes;
+            edges.insert((node, sym), new_id);
+            n_nodes += 1;
+            node = 0;
+        }
+    }
+    (n_nodes - 1) as usize
+}
+
 pub fn lempel_ziv_complexity(seq: &[u64], return_dict: bool) -> (f64, Option<Vec<Vec<u64>>>) {
     let n = seq.len();
+    if !return_dict {
+        return (lz78_rate(lz78_count_fast(seq), n), None);
+    }
     // Trie: each node has transitions symbol -> child_node_id.
     // Root is node 0 (empty phrase). Every non-root node represents a unique phrase in dictionary.
     let mut children: Vec<FxHashMap<u64, usize>> = vec![FxHashMap::default()];
-    let mut phrases = return_dict.then(Vec::new);
+    let mut phrases = Some(Vec::new());
     extend_lz78(seq, &mut children, phrases.as_mut());
     (lz78_rate(children.len() - 1, n), phrases)
 }
@@ -3224,38 +3278,109 @@ pub fn conditional_lempel_ziv_complexity(x: &[u64], y: &[u64]) -> f64 {
 
 fn encode_columns(data: &ArrayView2<i64>, rows: &[usize]) -> Vec<u64> {
     let n_samples = data.ncols();
-    let mut map: FxHashMap<Vec<i64>, u64> = FxHashMap::default();
-    let mut out = Vec::with_capacity(n_samples);
-    let mut buf = Vec::with_capacity(rows.len());
-    for t in 0..n_samples {
-        buf.clear();
-        for &r in rows {
-            buf.push(data[[r, t]]);
+    match rows.len() {
+        1 => {
+            let r0 = rows[0];
+            let mut out = Vec::with_capacity(n_samples);
+            let mut min_v = i64::MAX;
+            let mut max_v = i64::MIN;
+            for t in 0..n_samples {
+                let v = data[[r0, t]];
+                if v < min_v { min_v = v; }
+                if v > max_v { max_v = v; }
+            }
+            if n_samples > 0 && min_v >= 0 && max_v < 64 {
+                for t in 0..n_samples {
+                    out.push(data[[r0, t]] as u64);
+                }
+                return out;
+            }
+            let mut map: FxHashMap<i64, u64> = FxHashMap::default();
+            for t in 0..n_samples {
+                let v = data[[r0, t]];
+                let next_id = map.len() as u64;
+                let id = *map.entry(v).or_insert(next_id);
+                out.push(id);
+            }
+            out
         }
-        if let Some(&id) = map.get(&buf) {
-            out.push(id);
-        } else {
-            let id = map.len() as u64;
-            map.insert(buf.clone(), id);
-            out.push(id);
+        2 => {
+            let (r0, r1) = (rows[0], rows[1]);
+            let mut map: FxHashMap<[i64; 2], u64> = FxHashMap::default();
+            let mut out = Vec::with_capacity(n_samples);
+            for t in 0..n_samples {
+                let key = [data[[r0, t]], data[[r1, t]]];
+                let next_id = map.len() as u64;
+                let id = *map.entry(key).or_insert(next_id);
+                out.push(id);
+            }
+            out
+        }
+        3 => {
+            let (r0, r1, r2) = (rows[0], rows[1], rows[2]);
+            let mut out = Vec::with_capacity(n_samples);
+            let mut small = true;
+            for t in 0..n_samples {
+                let (v0, v1, v2) = (data[[r0, t]], data[[r1, t]], data[[r2, t]]);
+                if (v0 as u64) >= 4 || (v1 as u64) >= 4 || (v2 as u64) >= 4 {
+                    small = false;
+                    break;
+                }
+                out.push((v0 as u64) | ((v1 as u64) << 2) | ((v2 as u64) << 4));
+            }
+            if small {
+                return out;
+            }
+            out.clear();
+            let mut map: FxHashMap<[i64; 3], u64> = FxHashMap::default();
+            for t in 0..n_samples {
+                let key = [data[[r0, t]], data[[r1, t]], data[[r2, t]]];
+                let next_id = map.len() as u64;
+                let id = *map.entry(key).or_insert(next_id);
+                out.push(id);
+            }
+            out
+        }
+        _ => {
+            let mut map: FxHashMap<Vec<i64>, u64> = FxHashMap::default();
+            let mut out = Vec::with_capacity(n_samples);
+            let mut buf = Vec::with_capacity(rows.len());
+            for t in 0..n_samples {
+                buf.clear();
+                for &r in rows {
+                    buf.push(data[[r, t]]);
+                }
+                if let Some(&id) = map.get(&buf) {
+                    out.push(id);
+                } else {
+                    let id = map.len() as u64;
+                    map.insert(buf.clone(), id);
+                    out.push(id);
+                }
+            }
+            out
         }
     }
-    out
 }
 
 pub fn lempel_ziv_total_correlation(data: &ArrayView2<i64>) -> f64 {
+    use rayon::prelude::*;
     let n_vars = data.nrows();
     if n_vars <= 1 {
         return 0.0;
     }
-    let mut sum_marginals = 0.0;
-    for i in 0..n_vars {
-        let row_enc = encode_columns(data, &[i]);
-        sum_marginals += lempel_ziv_complexity(&row_enc, false).0;
-    }
     let all_rows: Vec<usize> = (0..n_vars).collect();
-    let joint_enc = encode_columns(data, &all_rows);
-    sum_marginals - lempel_ziv_complexity(&joint_enc, false).0
+    let (sum_marginals, joint_lz) = rayon::join(
+        || {
+            let margs: Vec<f64> = (0..n_vars)
+                .into_par_iter()
+                .map(|i| lempel_ziv_complexity(&encode_columns(data, &[i]), false).0)
+                .collect();
+            margs.into_iter().sum::<f64>()
+        },
+        || lempel_ziv_complexity(&encode_columns(data, &all_rows), false).0,
+    );
+    sum_marginals - joint_lz
 }
 
 pub fn lempel_ziv_delta_k(k: i64, data: &ArrayView2<i64>) -> f64 {

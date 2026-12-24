@@ -21,6 +21,13 @@ def _f64_2d(arr: NDArray[np.floating]) -> NDArray[np.float64]:
     a = np.asarray(_real_array(arr, "Mixed continuous input"), dtype=np.float64)
     if a.ndim == 1:
         a = a[None, :]
+    if (
+        type(a) is np.ndarray
+        and a.dtype == np.float64
+        and a.ndim == 2
+        and (a.flags.c_contiguous or a.flags.f_contiguous)
+    ):
+        return a
     return np.ascontiguousarray(a, dtype=np.float64)
 
 

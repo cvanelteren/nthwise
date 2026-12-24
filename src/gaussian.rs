@@ -9,14 +9,16 @@ pub(crate) use quadratic::extended_sources;
 
 use crate::core_math::CompensatedSum;
 use crate::core_math::{
-    LN_TWO_PI_E, TWO_PI, combinations, cov_matrix, covariance_cholesky, invert_matrix,
-    logpdf_in_units, norm_ppf, powerset_nonempty, rankdata_average, row_center, submatrix, subrows,
-    tse_subsets,
+    LN_TWO_PI, LN_TWO_PI_E, TWO_PI, combinations, compensated_sum,
+    conservative_covariance_cholesky, cov_matrix, covariance_cholesky, invert_matrix,
+    logpdf_in_units, norm_ppf, powerset_nonempty, rankdata_average, refine_residuals, row_center,
+    submatrix, subrows, tse_subsets,
 };
 use crate::discrete::IDepResult;
 use crate::lattices::{
-    Atom, HminSource, Lattice, LocalAtoms, ProductAtom, atom_row, build_product_lattice,
-    build_single_lattice, hmin_atoms, mobius_inversion_scalar, ratio_ipm,
+    Atom, HminSource, LATTICE_TILE, Lattice, LocalAtoms, ProductAtom, SyncMutPtr, atom_row,
+    build_product_lattice, build_single_lattice, cached_single_lattice, hmin_atoms,
+    invert_tile_compensated, invert_tile_f64, mobius_inversion_scalar, ratio_ipm,
 };
 use crate::spectra::Scores;
 use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, CowArray, Ix2};
@@ -3182,6 +3184,312 @@ pub fn ipm_differential_redundancy_phiid(
         .collect()
 }
 
+struct FastGaussianSource {
+    k: usize,
+    vars: [usize; 4],
+    l: [[f64; 4]; 4],
+    const_term: f64,
+    shift: f64,
+    fast_const_ok: bool,
+}
+
+fn prepare_fast_ped(
+    model: &LocalGaussian<'_>,
+    idxs: &[usize],
+) -> Result<Option<(Vec<FastGaussianSource>, Array2<f64>)>, String> {
+    let n = idxs.len();
+    let n_samples = model.data.ncols();
+    let num_sources = (1usize << n) - 1;
+    let mut sources = Vec::with_capacity(num_sources);
+    let mut sub_ids = Vec::with_capacity(n);
+    for mask in 1..=(num_sources) {
+        sub_ids.clear();
+        let mut vars = [0usize; 4];
+        let mut k = 0usize;
+        for i in 0..n {
+            if (mask & (1usize << i)) != 0 {
+                vars[k] = i;
+                sub_ids.push(idxs[i]);
+                k += 1;
+            }
+        }
+        let c = submatrix(&model.cov.view(), &sub_ids);
+        let factor = if model.fitted && k >= 2 {
+            conservative_covariance_cholesky(&c.view())
+        } else {
+            covariance_cholesky(&c.view())
+        };
+        let Ok(chol) = factor else {
+            return Ok(None);
+        };
+        if k >= 2 && refine_residuals(&c.view(), &chol) {
+            return Ok(None);
+        }
+        let mut l = [[0.0_f64; 4]; 4];
+        let mut logdet = 0.0_f64;
+        for i in 0..k {
+            logdet += chol[[i, i]].ln();
+            for j in 0..=i {
+                l[i][j] = chol[[i, j]];
+            }
+        }
+        logdet *= 2.0;
+        let const_term = 0.5 * ((k as f64) * LN_TWO_PI + logdet);
+        let shift = model.log_units(&sub_ids);
+        if !const_term.is_finite() || !shift.is_finite() {
+            return Ok(None);
+        }
+        let fast_const_ok = const_term.abs() <= 64.0 && shift.abs() <= 64.0;
+        sources.push(FastGaussianSource {
+            k,
+            vars,
+            l,
+            const_term,
+            shift,
+            fast_const_ok,
+        });
+    }
+
+    // Extract and center the n <= 4 selected rows in parallel (one pass per row).
+    let data = model.data.view();
+    let mut x_vec = vec![0.0_f64; n * n_samples];
+    let ok: bool = x_vec
+        .par_chunks_mut(n_samples)
+        .enumerate()
+        .map(|(r, dst)| {
+            let row = data.row(idxs[r]);
+            if let Some(src) = row.as_slice() {
+                dst.copy_from_slice(src);
+            } else {
+                for (d, &v) in dst.iter_mut().zip(row.iter()) {
+                    *d = v;
+                }
+            }
+            let (origin, shift) = row_center(ArrayView1::from(&*dst));
+            let mut all_ok = true;
+            for v in dst.iter_mut() {
+                let c = (*v - origin) - shift;
+                if !c.is_finite() {
+                    all_ok = false;
+                }
+                *v = c;
+            }
+            all_ok
+        })
+        .reduce(|| true, |a, b| a && b);
+    if !ok {
+        return Ok(None);
+    }
+    let x_sub = Array2::from_shape_vec((n, n_samples), x_vec).expect("n x n_samples");
+    Ok(Some((sources, x_sub)))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_ped_tile(
+    sources: &[FastGaussianSource],
+    x_slice: &[f64],
+    n_samples: usize,
+    t0: usize,
+    len: usize,
+    atom_srcs: &[Vec<usize>],
+    edges: &[(usize, usize)],
+    use_avx2: bool,
+    src_f64: &mut [[f64; LATTICE_TILE]],
+    atom_buf: &mut [[f64; LATTICE_TILE]],
+    src_cs: &mut Vec<[CompensatedSum; LATTICE_TILE]>,
+    cs_buf: &mut Vec<[CompensatedSum; LATTICE_TILE]>,
+    rev_chunk: &mut [bool],
+) -> Result<(), String> {
+    let num_sources = sources.len();
+    let n_atoms = atom_srcs.len();
+    let mut fast_ok = true;
+    let mut any_revisit = false;
+
+    for (s_idx, src) in sources.iter().enumerate() {
+        let dst = &mut src_f64[s_idx];
+        if !src.fast_const_ok {
+            fast_ok = false;
+        }
+        let base_c = src.const_term + src.shift;
+        let k = src.k;
+        for j in 0..len {
+            let t = t0 + j;
+            let mut z = [0.0_f64; 4];
+            let mut h = base_c;
+            for i in 0..k {
+                let mut val = x_slice[src.vars[i] * n_samples + t];
+                for jj in 0..i {
+                    val -= src.l[i][jj] * z[jj];
+                }
+                let zi = val / src.l[i][i];
+                z[i] = zi;
+                h += (0.5 * zi) * zi;
+            }
+            if !h.is_finite() || h.abs() > 65536.0 {
+                rev_chunk[j] = true;
+                any_revisit = true;
+                fast_ok = false;
+                dst[j] = 0.0;
+            } else {
+                if h.abs() > 128.0 {
+                    fast_ok = false;
+                }
+                dst[j] = h;
+            }
+        }
+        for j in len..LATTICE_TILE {
+            dst[j] = 0.0;
+        }
+    }
+
+    if fast_ok && !any_revisit {
+        invert_tile_f64(atom_srcs, edges, src_f64, atom_buf, use_avx2);
+        Ok(())
+    } else {
+        if src_cs.is_empty() {
+            src_cs.resize(num_sources, [CompensatedSum::default(); LATTICE_TILE]);
+            cs_buf.resize(n_atoms, [CompensatedSum::default(); LATTICE_TILE]);
+        }
+        for (s_idx, src) in sources.iter().enumerate() {
+            let dst = &mut src_cs[s_idx];
+            let k = src.k;
+            for j in 0..len {
+                let t = t0 + j;
+                let mut z = [0.0_f64; 4];
+                let mut cs = CompensatedSum::from(-src.const_term);
+                for i in 0..k {
+                    let mut val = x_slice[src.vars[i] * n_samples + t];
+                    for jj in 0..i {
+                        val -= src.l[i][jj] * z[jj];
+                    }
+                    let zi = val / src.l[i][i];
+                    z[i] = zi;
+                    cs += (-0.5 * zi) * zi;
+                }
+                cs = -cs;
+                cs += src.shift;
+                if !cs.total().is_finite() || cs.total().abs() > 65536.0 {
+                    rev_chunk[j] = true;
+                    cs = CompensatedSum::default();
+                }
+                dst[j] = cs;
+            }
+        }
+        invert_tile_compensated(atom_srcs, edges, src_cs, cs_buf, atom_buf, len)
+    }
+}
+
+fn try_fast_ped(
+    model: &LocalGaussian<'_>,
+    idxs: &[usize],
+) -> Result<Option<(LocalAtoms<Array2<f64>>, Vec<bool>)>, String> {
+    let n = idxs.len();
+    let n_samples = model.data.ncols();
+    if n_samples < LATTICE_TILE {
+        return Ok(None);
+    }
+    let Some((sources, x_sub)) = prepare_fast_ped(model, idxs)? else {
+        return Ok(None);
+    };
+
+    let cached = cached_single_lattice(n)?;
+    let n_atoms = cached.lattice.atoms.len();
+    let num_sources = sources.len();
+    let edges = &cached.inverse_edges;
+    let atom_srcs = &cached.atom_source_masks;
+    let use_avx2 = {
+        #[cfg(target_arch = "x86_64")]
+        {
+            std::arch::is_x86_feature_detected!("avx2")
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            false
+        }
+    };
+
+    const MACRO_TILE: usize = LATTICE_TILE * 2; // 128 samples (~79 balanced chunks for 10k)
+    let n_chunks = n_samples.div_ceil(MACRO_TILE);
+    let mut out_vecs: Vec<Vec<f64>> = (0..n_atoms)
+        .map(|_| Vec::with_capacity(n_samples))
+        .collect();
+    let ptrs: Vec<SyncMutPtr> = out_vecs
+        .iter_mut()
+        .map(|v| SyncMutPtr(v.as_mut_ptr()))
+        .collect();
+    let mut chunk_sums = vec![0.0_f64; n_chunks * n_atoms];
+    let mut revisit = vec![false; n_samples];
+    let x_slice = x_sub.as_slice().expect("x_sub is C-contiguous");
+
+    chunk_sums
+        .par_chunks_mut(n_atoms)
+        .zip(revisit.par_chunks_mut(MACRO_TILE))
+        .enumerate()
+        .try_for_each_init(
+            || {
+                (
+                    vec![[0.0_f64; LATTICE_TILE]; num_sources],
+                    vec![[0.0_f64; LATTICE_TILE]; n_atoms],
+                    Vec::<[CompensatedSum; LATTICE_TILE]>::new(),
+                    Vec::<[CompensatedSum; LATTICE_TILE]>::new(),
+                    vec![CompensatedSum::default(); n_atoms],
+                )
+            },
+            |(src_f64, atom_buf, src_cs, cs_buf, accs),
+             (chunk_idx, (sums_out, rev_macro))|
+             -> Result<(), String> {
+                let macro_t0 = chunk_idx * MACRO_TILE;
+                let macro_len = rev_macro.len();
+                for acc in accs.iter_mut() {
+                    *acc = CompensatedSum::default();
+                }
+                let mut offset = 0usize;
+                while offset < macro_len {
+                    let t0 = macro_t0 + offset;
+                    let len = (macro_len - offset).min(LATTICE_TILE);
+                    let rev_chunk = &mut rev_macro[offset..offset + len];
+                    eval_ped_tile(
+                        &sources, x_slice, n_samples, t0, len, atom_srcs, edges, use_avx2,
+                        src_f64, atom_buf, src_cs, cs_buf, rev_chunk,
+                    )?;
+                    for a in 0..n_atoms {
+                        let dst_ptr = ptrs[a].ptr();
+                        let vals = &atom_buf[a];
+                        let acc = &mut accs[a];
+                        for j in 0..len {
+                            let v = vals[j];
+                            if !v.is_finite() {
+                                return Err("Decomposition requires finite local scores".into());
+                            }
+                            *acc += v;
+                            // SAFETY: `[t0..t0+len)` lies inside this worker's disjoint macro-tile.
+                            unsafe { dst_ptr.add(t0 + j).write(v) };
+                        }
+                    }
+                    offset += len;
+                }
+                for a in 0..n_atoms {
+                    sums_out[a] = accs[a].total();
+                }
+                Ok(())
+            },
+        )?;
+
+    // SAFETY: Every macro-tile succeeded and initialized all `0..n_samples` elements of every buffer.
+    for v in &mut out_vecs {
+        unsafe { v.set_len(n_samples) };
+    }
+    let inv_n = 1.0 / (n_samples as f64);
+    let mut point = Vec::with_capacity(n_atoms);
+    let mut avg = Vec::with_capacity(n_atoms);
+    for (a, (atom, row)) in cached.lattice.atoms.iter().zip(out_vecs).enumerate() {
+        let mean = compensated_sum((0..n_chunks).map(|ci| chunk_sums[ci * n_atoms + a])) * inv_n;
+        point.push((atom.clone(), atom_row(row)));
+        avg.push((atom.clone(), mean));
+    }
+    Ok(Some(((point, avg), revisit)))
+}
+
 pub fn partial_entropy_decomposition(
     data: &ArrayView2<f64>,
     inputs: Option<&[usize]>,
@@ -3195,6 +3503,10 @@ pub fn partial_entropy_decomposition(
     let model = LocalGaussian::new(data, cov)?;
     crate::core_math::check_indices(data.nrows(), &[&idxs])?;
     model.validate(&idxs)?;
+    if let Some((mut result, revisit)) = try_fast_ped(&model, &idxs)? {
+        quadratic::hmin(&model, None, &idxs, &revisit, &mut result)?;
+        return Ok(result);
+    }
     let mut revisit = vec![false; data.ncols()];
     let mut result = hmin_atoms(
         &idxs,

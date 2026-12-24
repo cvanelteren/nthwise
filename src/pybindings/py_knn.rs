@@ -2,7 +2,7 @@ use crate::gaussian::{ContinuousPhiIdOutput, ContinuousPidOutput};
 use crate::kdtree::KdTree;
 use crate::knn;
 use crate::pybindings::{atom_to_py, err_to_py, idep_to_py, product_atom_to_py};
-use numpy::{PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, ToPyArray};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2, ToPyArray};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
@@ -81,12 +81,17 @@ fn differential_entropy<'py>(
     noise_level: f64,
     seed: u64,
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
-    check_knn(&data, k, p, &[idxs.as_deref().unwrap_or_default()])?;
     if !noise_level.is_finite() || noise_level < 0.0 {
         return Err(err_to_py(
             "noise_level must be finite and nonnegative".into(),
         ));
     }
+    if idxs.is_none() && noise_level == 0.0 {
+        let (ptw, avg) =
+            knn::differential_entropy_checked_all(&data.as_array(), k, p).map_err(err_to_py)?;
+        return Ok((ptw.into_pyarray(py), avg));
+    }
+    check_knn(&data, k, p, &[idxs.as_deref().unwrap_or_default()])?;
     let (ptw, avg) =
         knn::differential_entropy(&data.as_array(), k, idxs.as_deref(), p, noise_level, seed);
     if !avg.is_finite() {
@@ -94,7 +99,7 @@ fn differential_entropy<'py>(
             "Entropy requires positive finite k-th neighbor radii".into(),
         ));
     }
-    Ok((ptw.to_pyarray(py), avg))
+    Ok((ptw.into_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -113,7 +118,7 @@ fn conditional_entropy<'py>(
             "Conditional entropy requires positive finite k-th neighbor radii".into(),
         ));
     }
-    Ok((ptw.to_pyarray(py), avg))
+    Ok((ptw.into_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -128,7 +133,7 @@ fn mutual_information<'py>(
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
     let (ptw, avg) = knn::mutual_information(&idxs_x, &idxs_y, k, &data.as_array(), algorithm, p)
         .map_err(err_to_py)?;
-    Ok((ptw.to_pyarray(py), avg))
+    Ok((ptw.into_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -145,7 +150,7 @@ fn conditional_mutual_information<'py>(
     let (ptw, avg) =
         knn::conditional_mutual_information(&idxs_x, &idxs_y, &idxs_z, k, &data.as_array(), p);
     knn::require_finite(avg).map_err(err_to_py)?;
-    Ok((ptw.to_pyarray(py), avg))
+    Ok((ptw.into_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -156,11 +161,14 @@ fn kullback_leibler_divergence<'py>(
     k: usize,
     p: f64,
 ) -> PyResult<(Bound<'py, PyArray1<f64>>, f64)> {
-    check_knn(&posterior_data, k, p, &[])?;
-    check_prior(&posterior_data, &prior_data, k)?;
-    let (ptw, avg) =
-        knn::kullback_leibler_divergence(&posterior_data.as_array(), &prior_data.as_array(), k, p)
-            .map_err(err_to_py)?;
+    let post = posterior_data.as_array();
+    let prior = prior_data.as_array();
+    if post.nrows() == 0 {
+        return Err(err_to_py(
+            "KNN requires finite data with at least one variable".into(),
+        ));
+    }
+    let (ptw, avg) = knn::kullback_leibler_divergence(&post, &prior, k, p).map_err(err_to_py)?;
     Ok((PyArray1::from_vec(py, ptw), avg))
 }
 
@@ -174,7 +182,7 @@ fn total_correlation<'py>(
 ) -> PyResult<(Bound<'py, PyArray2<f64>>, f64)> {
     let (ptw, avg) =
         knn::total_correlation(&data.as_array(), k, idxs.as_deref(), algorithm).map_err(err_to_py)?;
-    Ok((ptw.to_pyarray(py), avg))
+    Ok((ptw.into_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -192,7 +200,7 @@ fn dual_total_correlation<'py>(
     )?;
     let (ptw, avg) = knn::dual_total_correlation(&data.as_array(), k, idxs.as_deref());
     knn::require_finite(avg).map_err(err_to_py)?;
-    Ok((ptw.to_pyarray(py), avg))
+    Ok((ptw.into_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -210,7 +218,7 @@ fn s_information<'py>(
     )?;
     let (ptw, avg) = knn::s_information(&data.as_array(), k, idxs.as_deref());
     knn::require_finite(avg).map_err(err_to_py)?;
-    Ok((ptw.to_pyarray(py), avg))
+    Ok((ptw.into_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -228,7 +236,7 @@ fn o_information<'py>(
     )?;
     let (ptw, avg) = knn::o_information(&data.as_array(), k, idxs.as_deref());
     knn::require_finite(avg).map_err(err_to_py)?;
-    Ok((ptw.to_pyarray(py), avg))
+    Ok((ptw.into_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -251,7 +259,7 @@ fn description_complexity<'py>(
     }
     let (ptw, avg) = knn::description_complexity(&data.as_array(), k, idxs.as_deref());
     knn::require_finite(avg).map_err(err_to_py)?;
-    Ok((ptw.to_pyarray(py), avg))
+    Ok((ptw.into_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -270,7 +278,7 @@ fn co_information<'py>(
     check_knn(&data, k, p, &[idxs.as_deref().unwrap_or_default()])?;
     let (ptw, avg) = knn::co_information(&data.as_array(), k, idxs.as_deref(), p);
     knn::require_finite(avg).map_err(err_to_py)?;
-    Ok((ptw.to_pyarray(py), avg))
+    Ok((ptw.into_pyarray(py), avg))
 }
 
 #[pyfunction]
@@ -316,7 +324,7 @@ fn local_precompute_sources<'py>(
     let map = knn::checked_local_sources(&data.as_array(), k, p).map_err(err_to_py)?;
     let out = PyDict::new(py);
     for (s, v) in map {
-        out.set_item(PyTuple::new(py, s.iter().copied())?, v.to_pyarray(py))?;
+        out.set_item(PyTuple::new(py, s.iter().copied())?, v.into_pyarray(py))?;
     }
     Ok(out)
 }
@@ -334,12 +342,11 @@ fn partial_entropy_decomposition<'py>(
         knn::partial_entropy_decomposition(&data.as_array(), k, inputs.as_deref(), p)
             .map_err(err_to_py)?;
     let ptw_py = PyDict::new(py);
-    for (a, arr) in ptw {
-        ptw_py.set_item(atom_to_py(py, &a)?, arr.to_pyarray(py))?;
-    }
     let avg_py = PyDict::new(py);
-    for (a, v) in avg {
-        avg_py.set_item(atom_to_py(py, &a)?, v)?;
+    for ((a, arr), (_, v)) in ptw.into_iter().zip(avg) {
+        let key = atom_to_py(py, &a)?;
+        ptw_py.set_item(&key, arr.into_pyarray(py))?;
+        avg_py.set_item(&key, v)?;
     }
     Ok((ptw_py, avg_py))
 }
@@ -377,12 +384,11 @@ fn partial_information_decomposition<'py>(
         }
         ContinuousPidOutput::Ipm(ptw, avg) => {
             let ptw_py = PyDict::new(py);
-            for (a, arr) in ptw {
-                ptw_py.set_item(atom_to_py(py, &a)?, arr.to_pyarray(py))?;
-            }
             let avg_py = PyDict::new(py);
-            for (a, v) in avg {
-                avg_py.set_item(atom_to_py(py, &a)?, v)?;
+            for ((a, arr), (_, v)) in ptw.into_iter().zip(avg) {
+                let key = atom_to_py(py, &a)?;
+                ptw_py.set_item(&key, arr.into_pyarray(py))?;
+                avg_py.set_item(&key, v)?;
             }
             Ok(PyTuple::new(py, [ptw_py.into_any(), avg_py.into_any()])?
                 .into_any()
@@ -424,12 +430,11 @@ fn integrated_information_decomposition<'py>(
         }
         ContinuousPhiIdOutput::Ipm(ptw, avg) => {
             let ptw_py = PyDict::new(py);
-            for (a, arr) in ptw {
-                ptw_py.set_item(product_atom_to_py(py, &a)?, arr.to_pyarray(py))?;
-            }
             let avg_py = PyDict::new(py);
-            for (a, v) in avg {
-                avg_py.set_item(product_atom_to_py(py, &a)?, v)?;
+            for ((a, arr), (_, v)) in ptw.into_iter().zip(avg) {
+                let key = product_atom_to_py(py, &a)?;
+                ptw_py.set_item(&key, arr.into_pyarray(py))?;
+                avg_py.set_item(&key, v)?;
             }
             Ok(PyTuple::new(py, [ptw_py.into_any(), avg_py.into_any()])?
                 .into_any()
@@ -458,12 +463,11 @@ fn generalized_information_decomposition<'py>(
     )
     .map_err(err_to_py)?;
     let ptw_py = PyDict::new(py);
-    for (a, arr) in ptw {
-        ptw_py.set_item(atom_to_py(py, &a)?, arr.to_pyarray(py))?;
-    }
     let avg_py = PyDict::new(py);
-    for (a, v) in avg {
-        avg_py.set_item(atom_to_py(py, &a)?, v)?;
+    for ((a, arr), (_, v)) in ptw.into_iter().zip(avg) {
+        let key = atom_to_py(py, &a)?;
+        ptw_py.set_item(&key, arr.into_pyarray(py))?;
+        avg_py.set_item(&key, v)?;
     }
     Ok((ptw_py, avg_py))
 }

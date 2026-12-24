@@ -19,6 +19,7 @@ use ndarray::{Array2, ArrayView2};
 use rand::SeedableRng;
 use rand::seq::SliceRandom;
 use rand_chacha::ChaCha8Rng;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 fn validate_estimator(est: &str) -> Result<(), String> {
@@ -30,17 +31,216 @@ fn validate_estimator(est: &str) -> Result<(), String> {
 
 fn group_discrete_states(discrete_vars: &ArrayView2<i64>) -> Vec<(Vec<i64>, Vec<usize>)> {
     let (n_d, n_samples) = discrete_vars.dim();
-    let mut map: FxHashMap<Vec<i64>, Vec<usize>> = FxHashMap::default();
-    for t in 0..n_samples {
-        let mut s = Vec::with_capacity(n_d);
-        for v in 0..n_d {
-            s.push(discrete_vars[[v, t]]);
+    match n_d {
+        0 => vec![(Vec::new(), (0..n_samples).collect())],
+        1 => {
+            let mut map: FxHashMap<i64, Vec<usize>> = FxHashMap::default();
+            if let Some(row) = discrete_vars.row(0).as_slice() {
+                for (t, &v) in row.iter().enumerate() {
+                    map.entry(v).or_default().push(t);
+                }
+            } else {
+                for t in 0..n_samples {
+                    map.entry(discrete_vars[[0, t]]).or_default().push(t);
+                }
+            }
+            let mut pairs: Vec<(i64, Vec<usize>)> = map.into_iter().collect();
+            pairs.sort_unstable_by_key(|&(k, _)| k);
+            pairs.into_iter().map(|(k, v)| (vec![k], v)).collect()
         }
-        map.entry(s).or_default().push(t);
+        2 => {
+            let mut map: FxHashMap<[i64; 2], Vec<usize>> = FxHashMap::default();
+            for t in 0..n_samples {
+                let key = [discrete_vars[[0, t]], discrete_vars[[1, t]]];
+                map.entry(key).or_default().push(t);
+            }
+            let mut pairs: Vec<([i64; 2], Vec<usize>)> = map.into_iter().collect();
+            pairs.sort_unstable_by_key(|&(k, _)| k);
+            pairs.into_iter().map(|(k, v)| (k.to_vec(), v)).collect()
+        }
+        3 => {
+            let mut map: FxHashMap<[i64; 3], Vec<usize>> = FxHashMap::default();
+            for t in 0..n_samples {
+                let key = [
+                    discrete_vars[[0, t]],
+                    discrete_vars[[1, t]],
+                    discrete_vars[[2, t]],
+                ];
+                map.entry(key).or_default().push(t);
+            }
+            let mut pairs: Vec<([i64; 3], Vec<usize>)> = map.into_iter().collect();
+            pairs.sort_unstable_by_key(|&(k, _)| k);
+            pairs.into_iter().map(|(k, v)| (k.to_vec(), v)).collect()
+        }
+        _ => {
+            let mut map: FxHashMap<Vec<i64>, Vec<usize>> = FxHashMap::default();
+            let mut buf = vec![0i64; n_d];
+            for t in 0..n_samples {
+                for v in 0..n_d {
+                    buf[v] = discrete_vars[[v, t]];
+                }
+                if let Some(cols) = map.get_mut(&buf) {
+                    cols.push(t);
+                } else {
+                    map.insert(buf.clone(), vec![t]);
+                }
+            }
+            let mut groups: Vec<(Vec<i64>, Vec<usize>)> = map.into_iter().collect();
+            groups.sort_by(|a, b| a.0.cmp(&b.0));
+            groups
+        }
     }
-    let mut groups: Vec<(Vec<i64>, Vec<usize>)> = map.into_iter().collect();
-    groups.sort_by(|a, b| a.0.cmp(&b.0));
-    groups
+}
+
+fn group_discrete_indices(discrete_vars: &ArrayView2<i64>) -> Vec<Vec<usize>> {
+    let (n_d, n_samples) = discrete_vars.dim();
+    match n_d {
+        0 => vec![(0..n_samples).collect()],
+        1 => {
+            let mut map: FxHashMap<i64, Vec<usize>> = FxHashMap::default();
+            if let Some(row) = discrete_vars.row(0).as_slice() {
+                for (t, &v) in row.iter().enumerate() {
+                    map.entry(v).or_default().push(t);
+                }
+            } else {
+                for t in 0..n_samples {
+                    map.entry(discrete_vars[[0, t]]).or_default().push(t);
+                }
+            }
+            let mut pairs: Vec<(i64, Vec<usize>)> = map.into_iter().collect();
+            pairs.sort_unstable_by_key(|&(k, _)| k);
+            pairs.into_iter().map(|(_, v)| v).collect()
+        }
+        2 => {
+            let mut map: FxHashMap<[i64; 2], Vec<usize>> = FxHashMap::default();
+            for t in 0..n_samples {
+                let key = [discrete_vars[[0, t]], discrete_vars[[1, t]]];
+                map.entry(key).or_default().push(t);
+            }
+            let mut pairs: Vec<([i64; 2], Vec<usize>)> = map.into_iter().collect();
+            pairs.sort_unstable_by_key(|&(k, _)| k);
+            pairs.into_iter().map(|(_, v)| v).collect()
+        }
+        3 => {
+            let mut map: FxHashMap<[i64; 3], Vec<usize>> = FxHashMap::default();
+            for t in 0..n_samples {
+                let key = [
+                    discrete_vars[[0, t]],
+                    discrete_vars[[1, t]],
+                    discrete_vars[[2, t]],
+                ];
+                map.entry(key).or_default().push(t);
+            }
+            let mut pairs: Vec<([i64; 3], Vec<usize>)> = map.into_iter().collect();
+            pairs.sort_unstable_by_key(|&(k, _)| k);
+            pairs.into_iter().map(|(_, v)| v).collect()
+        }
+        _ => group_discrete_states(discrete_vars)
+            .into_iter()
+            .map(|(_, cols)| cols)
+            .collect(),
+    }
+}
+
+fn gather_row_major(c: &ArrayView2<f64>, cols: &[usize]) -> Vec<f64> {
+    let dim = c.nrows();
+    let n = cols.len();
+    let mut pts = vec![0.0_f64; n * dim];
+    match dim {
+        1 => {
+            if let Some(r0) = c.row(0).as_slice() {
+                for (i, &col) in cols.iter().enumerate() {
+                    pts[i] = r0[col];
+                }
+            } else {
+                for (i, &col) in cols.iter().enumerate() {
+                    pts[i] = c[[0, col]];
+                }
+            }
+        }
+        2 => {
+            if let (Some(r0), Some(r1)) = (c.row(0).as_slice(), c.row(1).as_slice()) {
+                for (i, &col) in cols.iter().enumerate() {
+                    pts[i * 2] = r0[col];
+                    pts[i * 2 + 1] = r1[col];
+                }
+            } else {
+                for (i, &col) in cols.iter().enumerate() {
+                    pts[i * 2] = c[[0, col]];
+                    pts[i * 2 + 1] = c[[1, col]];
+                }
+            }
+        }
+        3 => {
+            if let (Some(r0), Some(r1), Some(r2)) = (
+                c.row(0).as_slice(),
+                c.row(1).as_slice(),
+                c.row(2).as_slice(),
+            ) {
+                for (i, &col) in cols.iter().enumerate() {
+                    let base = i * 3;
+                    pts[base] = r0[col];
+                    pts[base + 1] = r1[col];
+                    pts[base + 2] = r2[col];
+                }
+            } else {
+                for (i, &col) in cols.iter().enumerate() {
+                    let base = i * 3;
+                    pts[base] = c[[0, col]];
+                    pts[base + 1] = c[[1, col]];
+                    pts[base + 2] = c[[2, col]];
+                }
+            }
+        }
+        _ => {
+            for (i, &col) in cols.iter().enumerate() {
+                let base = i * dim;
+                for d in 0..dim {
+                    pts[base + d] = c[[d, col]];
+                }
+            }
+        }
+    }
+    pts
+}
+
+fn knn_diff_ent_from_tree(tree: &KdTree, k: usize) -> Result<(Vec<f64>, f64), String> {
+    let n = tree.n_points();
+    let dim = tree.dim();
+    if dim == 0 {
+        return Ok((vec![0.0; n], 0.0));
+    }
+    if n < 2 {
+        return Err("Each discrete state needs at least two continuous observations".into());
+    }
+    if k == 0 {
+        return Err("k must be positive".into());
+    }
+    let k_eff = k.min(n - 1);
+    let dists = tree.kth_distances_in_tree_order(tree, k_eff + 1, f64::INFINITY);
+    let orig = tree.orig_indices();
+    let df = dim as f64;
+    let shift = -digamma(k_eff as f64) + digamma(n as f64) + df * LOG_2;
+    let mut ptw = vec![0.0_f64; n];
+    let mut sum = 0.0_f64;
+    if n >= 8192 {
+        let vals: Vec<f64> = dists.par_iter().map(|&r| shift + df * r.ln()).collect();
+        for (&idx, &val) in orig.iter().zip(&vals) {
+            ptw[idx] = val;
+            sum += val;
+        }
+    } else {
+        for (&idx, &r) in orig.iter().zip(&dists) {
+            let val = shift + df * r.ln();
+            ptw[idx] = val;
+            sum += val;
+        }
+    }
+    let avg = sum / (n as f64);
+    if !avg.is_finite() {
+        return Err("KNN entropy requires positive, finite neighbor radii in every state".into());
+    }
+    Ok((ptw, avg))
 }
 
 fn select_discrete_rows(d: &ArrayView2<i64>, idxs: &[usize]) -> Array2<i64> {
@@ -326,13 +526,65 @@ pub fn shannon_entropy(
 
     let n_samples = continuous_vars.ncols();
     let nf = n_samples as f64;
-    let groups = group_discrete_states(discrete_vars);
+    let groups = group_discrete_indices(discrete_vars);
+
+    if continuous_estimator == "knn" {
+        if continuous_vars.nrows() == 0 {
+            let mut ptw = vec![0.0_f64; n_samples];
+            let mut avg = 0.0;
+            for cols in groups {
+                let prob = (cols.len() as f64) / nf;
+                let neg_log_p = -prob.ln();
+                avg += prob * neg_log_p;
+                for col in cols {
+                    ptw[col] = neg_log_p;
+                }
+            }
+            return Ok((
+                Array2::from_shape_vec((1, n_samples), ptw).expect("1 x n shape"),
+                avg,
+            ));
+        }
+        if k == 0 {
+            return Err("k must be positive".into());
+        }
+        if groups.iter().any(|g| g.len() < 2) {
+            return Err("Each discrete state needs at least two continuous observations".into());
+        }
+        let n_c = continuous_vars.nrows();
+        let group_results: Vec<(Vec<f64>, f64)> = groups
+            .par_iter()
+            .map(|cols| {
+                let pts = gather_row_major(continuous_vars, cols);
+                let tree = KdTree::from_row_major(pts, cols.len(), n_c);
+                knn_diff_ent_from_tree(&tree, k)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+
+        let mut ptw = vec![0.0_f64; n_samples];
+        let mut avg = 0.0;
+        let mut cond_ent = 0.0;
+        for (cols, (ptw_cond, avg_cond)) in groups.into_iter().zip(group_results) {
+            let prob = (cols.len() as f64) / nf;
+            let neg_log_p = -prob.ln();
+            avg += prob * neg_log_p;
+            cond_ent += prob * avg_cond;
+            for (&col, &hc) in cols.iter().zip(&ptw_cond) {
+                ptw[col] = neg_log_p + hc;
+            }
+        }
+        avg += cond_ent;
+        return Ok((
+            Array2::from_shape_vec((1, n_samples), ptw).expect("1 x n shape"),
+            avg,
+        ));
+    }
 
     let mut ptw = Array2::<f64>::zeros((1, n_samples));
     let mut avg = 0.0;
     let mut cond_ent = 0.0;
 
-    for (_, cols) in groups {
+    for cols in groups {
         let prob = (cols.len() as f64) / nf;
         let neg_log_p = -prob.ln();
         avg += prob * neg_log_p;
@@ -396,6 +648,9 @@ pub fn mutual_information(
     continuous_estimator: &str,
     k: usize,
 ) -> Result<(Array2<f64>, f64), String> {
+    if continuous_estimator == "knn" {
+        return knn_mutual_information_dc(discrete_vars, continuous_vars, k);
+    }
     let nd = discrete_vars.nrows();
     let d: Vec<_> = (0..nd).collect();
     let c: Vec<_> = (nd..nd + continuous_vars.nrows()).collect();
@@ -407,6 +662,74 @@ pub fn mutual_information(
         continuous_estimator,
         k,
     )
+}
+
+/// Fast direct `I(D; C) = H(C) - H(C | D)` for KNN mixed mutual information.
+/// Avoids computing/cancelling `H(D)`, skips redundant `subrows`/`Array2` copies,
+/// groups discrete states without per-sample `Vec<i64>` allocations, and runs
+/// `H(C)` in parallel with all conditional `H(C | D = d)` trees via Rayon.
+fn knn_mutual_information_dc(
+    discrete_vars: &ArrayView2<i64>,
+    continuous_vars: &ArrayView2<f64>,
+    k: usize,
+) -> Result<(Array2<f64>, f64), String> {
+    let n_d = discrete_vars.nrows();
+    let n_c = continuous_vars.nrows();
+    let n_samples = continuous_vars.ncols();
+    if n_samples == 0 || discrete_vars.ncols() != n_samples {
+        return Err("Supply the same positive sample count in both arrays".into());
+    }
+    if k == 0 {
+        return Err("k must be positive".into());
+    }
+    if n_d == 0 || n_c == 0 {
+        return Ok((Array2::zeros((1, n_samples)), 0.0));
+    }
+
+    let groups = group_discrete_indices(discrete_vars);
+    if groups.iter().any(|g| g.len() < 2) {
+        if continuous_vars.iter().any(|v| !v.is_finite()) {
+            return Err("Continuous observations must be finite.".into());
+        }
+        return Err("Each discrete state needs at least two continuous observations".into());
+    }
+
+    let (res_c, res_groups) = rayon::join(
+        || {
+            let tree = KdTree::from_cols(continuous_vars);
+            if !tree.all_finite() {
+                return Err("Continuous observations must be finite.".into());
+            }
+            knn_diff_ent_from_tree(&tree, k)
+        },
+        || {
+            groups
+                .par_iter()
+                .map(|cols| {
+                    let pts = gather_row_major(continuous_vars, cols);
+                    let tree = KdTree::from_row_major(pts, cols.len(), n_c);
+                    if !tree.all_finite() {
+                        return Err("Continuous observations must be finite.".into());
+                    }
+                    knn_diff_ent_from_tree(&tree, k)
+                })
+                .collect::<Result<Vec<_>, String>>()
+        },
+    );
+
+    let (mut ptw_c, avg_c) = res_c?;
+    let group_entropies = res_groups?;
+    let nf = n_samples as f64;
+    let mut cond_ent = 0.0_f64;
+    for (cols, (ptw_cond, avg_cond)) in groups.iter().zip(group_entropies) {
+        let prob = (cols.len() as f64) / nf;
+        cond_ent += prob * avg_cond;
+        for (&col, &hc) in cols.iter().zip(&ptw_cond) {
+            ptw_c[col] -= hc;
+        }
+    }
+    let ptw = Array2::from_shape_vec((1, n_samples), ptw_c).expect("1 x n shape");
+    Ok((ptw, avg_c - cond_ent))
 }
 
 /// NEW: Mutual information between arbitrary unified subsets `idxs_x` and `idxs_y`
@@ -491,6 +814,26 @@ pub fn conditional_mutual_information(
             idxs_z,
             continuous_estimator == "gaussian_mixture",
         );
+    }
+
+    if continuous_estimator == "knn" && idxs_z.is_empty() {
+        let n_d = discrete_vars.nrows();
+        let x_all_d = idxs_x.iter().all(|&i| i < n_d);
+        let y_all_c = idxs_y.iter().all(|&i| i >= n_d);
+        let x_all_c = idxs_x.iter().all(|&i| i >= n_d);
+        let y_all_d = idxs_y.iter().all(|&i| i < n_d);
+        if (x_all_d && y_all_c) || (x_all_c && y_all_d) {
+            let (d_sel, c_sel) = if x_all_d {
+                (idxs_x, idxs_y)
+            } else {
+                (idxs_y, idxs_x)
+            };
+            let (d_idxs, _) = split_coordinates(d_sel, n_d);
+            let (_, c_idxs) = split_coordinates(c_sel, n_d);
+            let d_sub = select_discrete_rows(discrete_vars, &d_idxs);
+            let c_sub = subrows(continuous_vars, &c_idxs);
+            return knn_mutual_information_dc(&d_sub.view(), &c_sub.view(), k);
+        }
     }
 
     let (hxz_p, hxz_a) = subset_entropy(&xz, discrete_vars, continuous_vars, continuous_estimator, k)?;

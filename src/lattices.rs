@@ -12,6 +12,11 @@ pub(crate) struct CachedSingleLattice {
     pub(crate) inverse_edges: Vec<(usize, usize)>,
     /// For each atom, source indices in `0..((1 << n) - 1)` where index = bitmask - 1.
     pub(crate) atom_source_masks: Vec<Vec<usize>>,
+    /// For each atom, a `u16` bitmask over equality masks `m in 0..(1 << n)`:
+    /// bit `m` is set iff at least one source `s` in the atom satisfies `(m & s) == s`.
+    pub(crate) atom_union_masks: Vec<u16>,
+    /// Precomputed `(node, child, direct)` inverse edges for discrete PED (`prior.is_none()`).
+    pub(crate) ped_inverse_edges: Vec<(usize, usize, bool)>,
 }
 
 static SINGLE_LATTICES: [OnceLock<CachedSingleLattice>; 4] = [const { OnceLock::new() }; 4];
@@ -26,7 +31,7 @@ pub(crate) fn cached_single_lattice(num_inputs: usize) -> Result<&'static Cached
     Ok(SINGLE_LATTICES[num_inputs - 1].get_or_init(|| {
         let lattice = build_single_lattice_uncached(num_inputs).expect("valid num_inputs 1..=4");
         let edges = inverse_edges(&lattice);
-        let atom_source_masks = lattice
+        let atom_source_masks: Vec<Vec<usize>> = lattice
             .atoms
             .iter()
             .map(|atom| {
@@ -41,10 +46,37 @@ pub(crate) fn cached_single_lattice(num_inputs: usize) -> Result<&'static Cached
                     .collect()
             })
             .collect();
+        let n_eq = 1usize << num_inputs;
+        let atom_union_masks: Vec<u16> = atom_source_masks
+            .iter()
+            .map(|srcs| {
+                let mut u = 0u16;
+                for m in 0..n_eq {
+                    if srcs.iter().any(|&s_idx| {
+                        let sm = s_idx + 1;
+                        (m & sm) == sm
+                    }) {
+                        u |= 1u16 << m;
+                    }
+                }
+                u
+            })
+            .collect();
+        let mut unmodified = vec![true; lattice.atoms.len()];
+        let ped_inverse_edges: Vec<(usize, usize, bool)> = edges
+            .iter()
+            .map(|&(i, j)| {
+                let direct = unmodified[i] && unmodified[j];
+                unmodified[i] = false;
+                (i, j, direct)
+            })
+            .collect();
         CachedSingleLattice {
             lattice,
             inverse_edges: edges,
             atom_source_masks,
+            atom_union_masks,
+            ped_inverse_edges,
         }
     }))
 }

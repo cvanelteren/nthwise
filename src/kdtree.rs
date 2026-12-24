@@ -564,6 +564,52 @@ fn has_avx2_fma() -> bool {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn count_max_norm_soa_avx2_fixed<const D: usize, const STRICT: bool>(
+    soa: &[f64],
+    len: usize,
+    q: &[f64],
+    radius: f64,
+) -> usize {
+    use std::arch::x86_64::*;
+    let q_arr: &[f64; D] = q.try_into().unwrap();
+    let sign_mask = _mm256_set1_pd(-0.0);
+    let rv = _mm256_set1_pd(radius);
+    let mut qv = [_mm256_setzero_pd(); D];
+    for d in 0..D {
+        qv[d] = _mm256_set1_pd(q_arr[d]);
+    }
+    let base = soa.as_ptr();
+    let mut total = 0usize;
+    let mut i = 0usize;
+    while i + 4 <= len {
+        let mut mask = _mm256_castsi256_pd(_mm256_set1_epi64x(-1));
+        for d in 0..D {
+            let v = unsafe { _mm256_loadu_pd(base.add(d * len + i)) };
+            let diff = _mm256_andnot_pd(sign_mask, _mm256_sub_pd(qv[d], v));
+            let cmp = if STRICT {
+                _mm256_cmp_pd::<_CMP_LT_OQ>(diff, rv)
+            } else {
+                _mm256_cmp_pd::<_CMP_LE_OQ>(diff, rv)
+            };
+            mask = _mm256_and_pd(mask, cmp);
+        }
+        total += (_mm256_movemask_pd(mask) as u32).count_ones() as usize;
+        i += 4;
+    }
+    while i < len {
+        let mut inside = true;
+        for d in 0..D {
+            let diff = (q_arr[d] - soa[d * len + i]).abs();
+            inside &= if STRICT { diff < radius } else { diff <= radius };
+        }
+        total += usize::from(inside);
+        i += 1;
+    }
+    total
+}
+
 /// Vectorized SoA max-norm (Chebyshev) ball count for fixed small dimensions.
 /// Axis-major layout allows contiguous 4-wide (`f64x4` AVX2 / `2 x f64x2` SSE2)
 /// loads and branchless mask accumulation with zero register spills.
@@ -574,6 +620,11 @@ fn count_max_norm_soa_fixed<const D: usize, const STRICT: bool>(
     q: &[f64],
     radius: f64,
 ) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: AVX2 checked (and inside `avx2` target_feature functions this folds away).
+        return unsafe { count_max_norm_soa_avx2_fixed::<D, STRICT>(soa, len, q, radius) };
+    }
     const W: usize = 4;
     let q: &[f64; D] = q.try_into().unwrap();
     let mut total = 0usize;
@@ -3397,11 +3448,212 @@ impl KdTree {
         let tree =
             Self::build_internal(pts, points.ncols(), points.nrows(), leaf_size, all_finite, eager_soa);
         if p.is_infinite() {
+            if tree.all_finite {
+                return tree.marginal_cheb_fast(eps, strict);
+            }
             tree.marginal_by(eps, strict, Chebyshev, true)
         } else if p == 2.0 {
             tree.marginal_by(eps, strict, Euclidean, true)
         } else {
             tree.marginal_by(eps, strict, Lp(p), false)
+        }
+    }
+
+    fn marginal_cheb_fast(&self, eps: &[f64], strict: bool) -> Vec<usize> {
+        let use_avx2 = has_avx2_fma();
+        let leaf_soa = self.leaf_soa();
+        let dim = self.dim;
+        let counts: Vec<usize> = (0..self.n_points)
+            .into_par_iter()
+            .map(|pos| {
+                let r = eps[self.orig_indices[pos]];
+                if r.is_nan() || r < 0.0 || (strict && r == 0.0) {
+                    return 0;
+                }
+                if r.is_infinite() && r > 0.0 {
+                    return self.n_points.saturating_sub(1);
+                }
+                let q = &self.coords[pos * dim..(pos + 1) * dim];
+                let cnt = if strict {
+                    self.count_ball_cheb_dispatch::<true>(q, r, use_avx2, leaf_soa)
+                } else {
+                    self.count_ball_cheb_dispatch::<false>(q, r, use_avx2, leaf_soa)
+                };
+                cnt.saturating_sub(1)
+            })
+            .collect();
+        self.original_order(&counts)
+    }
+
+    #[inline]
+    fn count_ball_cheb_dispatch<const STRICT: bool>(
+        &self,
+        q: &[f64],
+        radius: f64,
+        use_avx2: bool,
+        leaf_soa: &[f64],
+    ) -> usize {
+        #[cfg(target_arch = "x86_64")]
+        if use_avx2 {
+            // SAFETY: caller checked `has_avx2_fma()`.
+            return unsafe { self.count_ball_cheb_iter_avx2::<STRICT>(q, radius, leaf_soa) };
+        }
+        let _ = use_avx2;
+        self.count_ball_cheb_iter::<STRICT>(q, radius, leaf_soa)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    unsafe fn count_ball_cheb_iter_avx2<const STRICT: bool>(
+        &self,
+        q: &[f64],
+        radius: f64,
+        leaf_soa: &[f64],
+    ) -> usize {
+        self.count_ball_cheb_iter_inner::<STRICT, true>(q, radius, leaf_soa)
+    }
+
+    fn count_ball_cheb_iter<const STRICT: bool>(
+        &self,
+        q: &[f64],
+        radius: f64,
+        leaf_soa: &[f64],
+    ) -> usize {
+        self.count_ball_cheb_iter_inner::<STRICT, false>(q, radius, leaf_soa)
+    }
+
+    #[inline(always)]
+    fn count_ball_cheb_iter_inner<const STRICT: bool, const AVX2: bool>(
+        &self,
+        q: &[f64],
+        radius: f64,
+        leaf_soa: &[f64],
+    ) -> usize {
+        use std::mem::MaybeUninit;
+        let mut stack: [MaybeUninit<u32>; 64] = [MaybeUninit::uninit(); 64];
+        let mut overflow: Vec<u32> = Vec::new();
+        let mut sp = 0usize;
+        let mut cur = self.root;
+        let dim = self.dim;
+        let mut total = 0usize;
+
+        loop {
+            let node = self.nodes[cur];
+            if node.is_leaf() {
+                let start = node.start();
+                let end = node.end();
+                let len = end - start;
+                if node.repeated() {
+                    let pt = &self.coords[start * dim..(start + 1) * dim];
+                    let d = Chebyshev.distance(q, pt);
+                    if if STRICT { d < radius } else { d <= radius } {
+                        total += len;
+                    }
+                } else {
+                    let soa = &leaf_soa[start * dim..end * dim];
+                    #[cfg(target_arch = "x86_64")]
+                    if AVX2 {
+                        // SAFETY: `AVX2 == true` only when called from `count_ball_cheb_iter_avx2`.
+                        total += unsafe {
+                            match dim {
+                                1 => count_max_norm_soa_avx2_fixed::<1, STRICT>(soa, len, q, radius),
+                                2 => count_max_norm_soa_avx2_fixed::<2, STRICT>(soa, len, q, radius),
+                                3 => count_max_norm_soa_avx2_fixed::<3, STRICT>(soa, len, q, radius),
+                                4 => count_max_norm_soa_avx2_fixed::<4, STRICT>(soa, len, q, radius),
+                                _ => count_max_norm_soa_general::<STRICT>(soa, len, q, radius),
+                            }
+                        };
+                    } else {
+                        total += match dim {
+                            1 => count_max_norm_soa_fixed::<1, STRICT>(soa, len, q, radius),
+                            2 => count_max_norm_soa_fixed::<2, STRICT>(soa, len, q, radius),
+                            3 => count_max_norm_soa_fixed::<3, STRICT>(soa, len, q, radius),
+                            4 => count_max_norm_soa_fixed::<4, STRICT>(soa, len, q, radius),
+                            _ => count_max_norm_soa_general::<STRICT>(soa, len, q, radius),
+                        };
+                    }
+                    #[cfg(not(target_arch = "x86_64"))]
+                    {
+                        let _ = AVX2;
+                        total += match dim {
+                            1 => count_max_norm_soa_fixed::<1, STRICT>(soa, len, q, radius),
+                            2 => count_max_norm_soa_fixed::<2, STRICT>(soa, len, q, radius),
+                            3 => count_max_norm_soa_fixed::<3, STRICT>(soa, len, q, radius),
+                            4 => count_max_norm_soa_fixed::<4, STRICT>(soa, len, q, radius),
+                            _ => count_max_norm_soa_general::<STRICT>(soa, len, q, radius),
+                        };
+                    }
+                }
+            } else {
+                let bbox_idx = node.bbox_idx();
+                let off = bbox_idx * 2 * dim;
+                let bmin = &self.bboxes[off..off + dim];
+                let bmax = &self.bboxes[off + dim..off + 2 * dim];
+                let mut min_d = 0.0_f64;
+                let mut max_d = 0.0_f64;
+                match dim {
+                    2 => {
+                        let q0 = q[0];
+                        let q1 = q[1];
+                        let g0 = (bmin[0] - q0).max(q0 - bmax[0]);
+                        let g1 = (bmin[1] - q1).max(q1 - bmax[1]);
+                        min_d = g0.max(g1).max(0.0);
+                        let f0 = (q0 - bmin[0]).max(bmax[0] - q0);
+                        let f1 = (q1 - bmin[1]).max(bmax[1] - q1);
+                        max_d = f0.max(f1);
+                    }
+                    3 => {
+                        let (q0, q1, q2) = (q[0], q[1], q[2]);
+                        let g0 = (bmin[0] - q0).max(q0 - bmax[0]);
+                        let g1 = (bmin[1] - q1).max(q1 - bmax[1]);
+                        let g2 = (bmin[2] - q2).max(q2 - bmax[2]);
+                        min_d = g0.max(g1).max(g2).max(0.0);
+                        let f0 = (q0 - bmin[0]).max(bmax[0] - q0);
+                        let f1 = (q1 - bmin[1]).max(bmax[1] - q1);
+                        let f2 = (q2 - bmin[2]).max(bmax[2] - q2);
+                        max_d = f0.max(f1).max(f2);
+                    }
+                    _ => {
+                        for d in 0..dim {
+                            let qd = q[d];
+                            let g = (bmin[d] - qd).max(qd - bmax[d]);
+                            if g > min_d {
+                                min_d = g;
+                            }
+                            let f = (qd - bmin[d]).max(bmax[d] - qd);
+                            if f > max_d {
+                                max_d = f;
+                            }
+                        }
+                    }
+                }
+                let ok_min = if STRICT { min_d < radius } else { min_d <= radius };
+                if ok_min {
+                    let ok_max = if STRICT { max_d < radius } else { max_d <= radius };
+                    if ok_max {
+                        total += self.internal_counts[bbox_idx] as usize;
+                    } else {
+                        let right = node.right() as u32;
+                        if sp < stack.len() {
+                            stack[sp].write(right);
+                            sp += 1;
+                        } else {
+                            overflow.push(right);
+                        }
+                        cur = node.left();
+                        continue;
+                    }
+                }
+            }
+            if !overflow.is_empty() {
+                cur = overflow.pop().unwrap() as usize;
+            } else if sp > 0 {
+                sp -= 1;
+                // SAFETY: `stack[sp]` was written when `sp` was incremented.
+                cur = unsafe { stack[sp].assume_init() } as usize;
+            } else {
+                return total;
+            }
         }
     }
 

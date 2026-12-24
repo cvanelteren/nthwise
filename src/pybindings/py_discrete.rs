@@ -215,19 +215,23 @@ fn partial_entropy_decomposition<'py>(
     redundancy_function: &str,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
     let dist = dist_from_vecs(states, probs)?;
-    let (ptw, avg) =
-        discrete::partial_entropy_decomposition(&dist, redundancy_function).map_err(err_to_py)?;
+    let (ptw, atoms, avg) =
+        discrete::partial_entropy_decomposition_indexed(&dist, redundancy_function)
+            .map_err(err_to_py)?;
+    let avg_py = PyDict::new(py);
+    let mut keys = Vec::with_capacity(atoms.len());
+    for (a, v) in atoms.iter().zip(avg) {
+        let key = atom_to_py(py, a)?;
+        avg_py.set_item(&key, v)?;
+        keys.push(key);
+    }
     let ptw_py = PyDict::new(py);
-    for (s, atom_vals) in ptw {
+    for (s, vals) in ptw {
         let inner = PyDict::new(py);
-        for (a, v) in atom_vals {
-            inner.set_item(atom_to_py(py, &a)?, v)?;
+        for (key, v) in keys.iter().zip(vals) {
+            inner.set_item(key, v)?;
         }
         ptw_py.set_item(state_to_py(py, &s)?, inner)?;
-    }
-    let avg_py = PyDict::new(py);
-    for (a, v) in avg {
-        avg_py.set_item(atom_to_py(py, &a)?, v)?;
     }
     Ok((ptw_py, avg_py))
 }
@@ -291,14 +295,21 @@ fn integrated_information_decomposition<'py>(
         redundancy_function,
     )
     .map_err(err_to_py)?;
+    let avg_py = PyDict::new(py);
+    let mut keys = Vec::with_capacity(avg.len());
+    for (a, v) in avg {
+        let key = product_atom_to_py(py, &a)?;
+        avg_py.set_item(&key, v)?;
+        keys.push(key);
+    }
     let ptw_py = match ptw_opt {
         None => None,
         Some(ptw) => {
             let d = PyDict::new(py);
             for ((si, st), atom_vals) in ptw {
                 let inner = PyDict::new(py);
-                for (a, v) in atom_vals {
-                    inner.set_item(product_atom_to_py(py, &a)?, v)?;
+                for (key, (_, v)) in keys.iter().zip(atom_vals) {
+                    inner.set_item(key, v)?;
                 }
                 let key = PyTuple::new(py, [state_to_py(py, &si)?, state_to_py(py, &st)?])?;
                 d.set_item(key, inner)?;
@@ -306,10 +317,6 @@ fn integrated_information_decomposition<'py>(
             Some(d)
         }
     };
-    let avg_py = PyDict::new(py);
-    for (a, v) in avg {
-        avg_py.set_item(product_atom_to_py(py, &a)?, v)?;
-    }
     Ok((ptw_py, avg_py))
 }
 
@@ -327,17 +334,20 @@ fn generalized_information_decomposition<'py>(
     let (ptw, avg) =
         discrete::generalized_information_decomposition(&post, &prior, redundancy_function)
             .map_err(err_to_py)?;
+    let avg_py = PyDict::new(py);
+    let mut keys = Vec::with_capacity(avg.len());
+    for (a, v) in avg {
+        let key = atom_to_py(py, &a)?;
+        avg_py.set_item(&key, v)?;
+        keys.push(key);
+    }
     let ptw_py = PyDict::new(py);
     for (s, atom_vals) in ptw {
         let inner = PyDict::new(py);
-        for (a, v) in atom_vals {
-            inner.set_item(atom_to_py(py, &a)?, v)?;
+        for (key, (_, v)) in keys.iter().zip(atom_vals) {
+            inner.set_item(key, v)?;
         }
         ptw_py.set_item(state_to_py(py, &s)?, inner)?;
-    }
-    let avg_py = PyDict::new(py);
-    for (a, v) in avg {
-        avg_py.set_item(atom_to_py(py, &a)?, v)?;
     }
     Ok((ptw_py, avg_py))
 }

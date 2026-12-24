@@ -4205,6 +4205,38 @@ pub fn construct_csd_tensor(
     (s, omega)
 }
 
+#[inline]
+fn fast_segment_center(seg: &[f64]) -> (f64, f64) {
+    let m = seg.len();
+    if m == 0 {
+        return (0.0, 0.0);
+    }
+    let origin = seg[0];
+    if origin.is_finite() && origin.abs() <= 1e6 {
+        let mut diff_sum = 0.0_f64;
+        let mut diff_abs = 0.0_f64;
+        for &v in seg {
+            let d = v - origin;
+            diff_sum += d;
+            diff_abs += d.abs();
+        }
+        let shift = diff_sum / (m as f64);
+        let mean = origin + shift;
+        if diff_abs.is_finite()
+            && mean.is_finite()
+            && diff_abs <= 1e6 * (m as f64)
+            && (diff_abs == 0.0
+                || diff_sum.abs() >= 1e-4 * diff_abs
+                || diff_abs <= 1e-4 * origin.abs() * (m as f64))
+            && mean.abs() >= 1e-4 * origin.abs()
+        {
+            let z = mean - origin;
+            return (mean, (origin - (mean - z)) + (shift - z));
+        }
+    }
+    row_center(ArrayView1::from(seg))
+}
+
 // Work in cycles per sample. This is fs times the density per Hz, so
 // the sampling frequency cancels exactly, including for entropy rates.
 // Only the public CSD needs physical units. Dependence ratios are
@@ -4215,15 +4247,83 @@ fn per_sample_spectrum(
     fs: f64,
     nperseg: usize,
 ) -> (Array3<Complex64>, Vec<f64>) {
-    let (data, units): (CowArray<'_, f64, Ix2>, _) = match crate::core_math::covariance_units(data)
-    {
-        Some(u) => (
-            crate::core_math::in_units(data, &u).into(),
-            idxs.iter().map(|&i| u[i]).collect(),
-        ),
-        None => ((*data).into(), vec![1.0; idxs.len()]),
+    // Single parallel pass over selected channels for both finiteness and scaling units.
+    let (n_rows_data, n_samples_data) = data.dim();
+    let strides = data.strides();
+    let is_f_order = n_rows_data > 1
+        && n_samples_data > 0
+        && strides[0] == 1
+        && strides[1] == n_rows_data as isize;
+    let row_stats: Vec<(bool, f64)> = if is_f_order && n_samples_data >= 16384 {
+        let src = data.as_slice_memory_order().expect("F-order contiguous");
+        let n_ch = idxs.len();
+        src.par_chunks(8192 * n_rows_data)
+            .map(|chunk| {
+                let mut local = vec![(true, 0.0_f64); n_ch];
+                for col in chunk.chunks_exact(n_rows_data) {
+                    for (ci, &r) in idxs.iter().enumerate() {
+                        let v = col[r];
+                        local[ci].0 &= v.is_finite();
+                        let av = v.abs();
+                        if av > local[ci].1 {
+                            local[ci].1 = av;
+                        }
+                    }
+                }
+                local
+            })
+            .reduce(
+                || vec![(true, 0.0_f64); n_ch],
+                |mut a, b| {
+                    for (x, y) in a.iter_mut().zip(b) {
+                        x.0 &= y.0;
+                        if y.1 > x.1 {
+                            x.1 = y.1;
+                        }
+                    }
+                    a
+                },
+            )
+    } else {
+        idxs.par_iter()
+            .map(|&r| {
+                let row = data.row(r);
+                let mut finite = true;
+                let mut max_abs = 0.0_f64;
+                for &v in row.iter() {
+                    finite &= v.is_finite();
+                    let av = v.abs();
+                    if av > max_abs {
+                        max_abs = av;
+                    }
+                }
+                (finite, max_abs)
+            })
+            .collect()
     };
-    let n_ch = idxs.len();
+    let all_finite = row_stats.iter().all(|&(f, _)| f);
+    let needs_units = row_stats
+        .iter()
+        .any(|&(_, m)| m > 0.0 && m.is_finite() && !(1e-130..=1e130).contains(&m));
+
+    let (data, units, sel_idxs): (CowArray<'_, f64, Ix2>, Vec<f64>, Vec<usize>) = if needs_units {
+        let u: Vec<f64> = row_stats
+            .iter()
+            .map(|&(_, m)| {
+                if m > 0.0 && m.is_finite() && !(1e-130..=1e130).contains(&m) {
+                    crate::core_math::binary_unit(m)
+                } else {
+                    1.0
+                }
+            })
+            .collect();
+        let sub = subrows(data, idxs);
+        let scaled = crate::core_math::in_units(&sub.view(), &u);
+        (scaled.into(), u, (0..idxs.len()).collect())
+    } else {
+        ((*data).into(), vec![1.0; idxs.len()], idxs.to_vec())
+    };
+    let n_ch = sel_idxs.len();
     let n_samples = data.ncols();
     let m = nperseg.min(n_samples);
     let noverlap = m / 2;
@@ -4239,49 +4339,185 @@ fn per_sample_spectrum(
         .map(|k| 0.5 - 0.5 * (TWO_PI * (k as f64) / (m as f64)).cos())
         .collect();
     let win_energy: f64 = window.iter().map(|w| w * w).sum();
-    let all_finite = idxs
-        .iter()
-        .all(|&r| data.row(r).iter().all(|v| v.is_finite()));
     let scale = if all_finite && fs.is_finite() && fs > 0.0 {
         1.0 / (win_energy * n_segs as f64)
     } else {
         f64::NAN
     };
 
+    let half_len = m / 2 + 1;
+    let even_m = m >= 2 && m % 2 == 0;
     let mut planner = FftPlanner::<f64>::new();
-    let fft = planner.plan_fft_forward(m);
+    let fft_full = planner.plan_fft_forward(m);
+    let fft_half = if even_m {
+        Some(planner.plan_fft_forward(m / 2))
+    } else {
+        None
+    };
+    let twiddles: Vec<Complex64> = if fft_half.is_some() {
+        let h = m / 2;
+        (0..h)
+            .map(|f| {
+                let angle = -TWO_PI * (f as f64) / (m as f64);
+                Complex64::new(angle.cos(), angle.sin())
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    // Only pack two real channels into one complex FFT when their magnitudes are
+    // comparable; otherwise a huge channel would swamp a tiny one in butterfly sums.
+    let eff_max: Vec<f64> = row_stats
+        .iter()
+        .zip(&units)
+        .map(|(&(_, mx), &u)| mx / u)
+        .collect();
+    let can_pack = |a: usize, b: usize| -> bool {
+        let (ma, mb) = (eff_max[a], eff_max[b]);
+        ma > 0.0 && mb > 0.0 && ma <= 16.0 * mb && mb <= 16.0 * ma
+    };
 
     // Fixed chunks and a fixed merge order make the result independent
     // of Rayon scheduling. Bound the scratch space for large spectra.
     let half_shift = m.div_ceil(2);
     let n_pairs = n_ch * (n_ch + 1) / 2;
-    let chunks = (1_048_576 / (n_pairs * m).max(1)).clamp(1, 16).min(n_segs);
+    let chunks = (1_048_576 / (n_pairs * half_len).max(1))
+        .clamp(1, 16)
+        .min(n_segs);
+    let data_f_slice: Option<(&[f64], usize)> = {
+        let s = data.strides();
+        let nr = data.nrows();
+        if nr > 1 && n_samples > 0 && s[0] == 1 && s[1] == nr as isize {
+            data.as_slice_memory_order().map(|sl| (sl, nr))
+        } else {
+            None
+        }
+    };
     let partials: Vec<_> = (0..chunks)
         .into_par_iter()
         .map(|chunk| {
-            let mut acc = vec![Complex64::default(); n_pairs * m];
+            let mut acc = vec![Complex64::default(); n_pairs * half_len];
+            let mut ch_ffts = vec![vec![Complex64::default(); half_len]; n_ch];
+            let mut seg_bufs = vec![vec![0.0_f64; m]; n_ch];
+            let mut buf_full = vec![Complex64::default(); m];
+            let mut scratch_full = vec![Complex64::default(); fft_full.get_inplace_scratch_len()];
+            let mut buf_half = if fft_half.is_some() {
+                vec![Complex64::default(); m / 2]
+            } else {
+                Vec::new()
+            };
+            let mut scratch_half = match &fft_half {
+                Some(fh) => vec![Complex64::default(); fh.get_inplace_scratch_len()],
+                None => Vec::new(),
+            };
+
             for seg in (chunk * n_segs / chunks)..((chunk + 1) * n_segs / chunks) {
                 let start = seg * step;
-                let mut ch_ffts: Vec<Vec<Complex64>> = Vec::with_capacity(n_ch);
-                for &ch in idxs {
-                    let segment = data.slice(ndarray::s![ch, start..start + m]);
-                    let (origin, shift) = row_center(segment);
-                    let mut buf: Vec<Complex64> = (0..m)
-                        .map(|k| Complex64::new(((segment[k] - origin) - shift) * window[k], 0.0))
-                        .collect();
-                    fft.process(&mut buf);
-                    ch_ffts.push(buf);
+
+                // Extract all selected channels for this segment once sequentially.
+                if let Some((f_src, nr)) = data_f_slice {
+                    let base = start * nr;
+                    for k in 0..m {
+                        let col = &f_src[base + k * nr..base + (k + 1) * nr];
+                        for ci in 0..n_ch {
+                            seg_bufs[ci][k] = col[sel_idxs[ci]];
+                        }
+                    }
+                } else {
+                    for ci in 0..n_ch {
+                        let s = data.slice(ndarray::s![sel_idxs[ci], start..start + m]);
+                        if let Some(sl) = s.as_slice() {
+                            seg_bufs[ci].copy_from_slice(sl);
+                        } else {
+                            for k in 0..m {
+                                seg_bufs[ci][k] = s[k];
+                            }
+                        }
+                    }
                 }
 
+                // Pack comparable-scale pairs of real channels into one complex FFT;
+                // run mismatched or odd channels individually (half-size real FFT if even m).
+                let mut ch = 0usize;
+                while ch < n_ch {
+                    if ch + 1 < n_ch && can_pack(ch, ch + 1) {
+                        let s0 = &seg_bufs[ch];
+                        let s1 = &seg_bufs[ch + 1];
+                        let (o0, sh0) = fast_segment_center(s0);
+                        let (o1, sh1) = fast_segment_center(s1);
+                        for k in 0..m {
+                            let w = window[k];
+                            buf_full[k] = Complex64::new(
+                                ((s0[k] - o0) - sh0) * w,
+                                ((s1[k] - o1) - sh1) * w,
+                            );
+                        }
+                        fft_full.process_with_scratch(&mut buf_full, &mut scratch_full);
+
+                        let (first_slice, second_slice) = ch_ffts.split_at_mut(ch + 1);
+                        let f0 = &mut first_slice[ch];
+                        let f1 = &mut second_slice[0];
+                        f0[0] = Complex64::new(buf_full[0].re, 0.0);
+                        f1[0] = Complex64::new(buf_full[0].im, 0.0);
+                        for f in 1..half_len {
+                            let z1 = buf_full[f];
+                            let z2 = buf_full[m - f];
+                            f0[f] = Complex64::new(0.5 * (z1.re + z2.re), 0.5 * (z1.im - z2.im));
+                            f1[f] = Complex64::new(0.5 * (z1.im + z2.im), 0.5 * (z2.re - z1.re));
+                        }
+                        ch += 2;
+                    } else {
+                        let s = &seg_bufs[ch];
+                        let (o, sh) = fast_segment_center(s);
+                        let fc = &mut ch_ffts[ch];
+                        if let Some(ref fh) = fft_half {
+                            let h = m / 2;
+                            for k in 0..h {
+                                let re = ((s[2 * k] - o) - sh) * window[2 * k];
+                                let im = ((s[2 * k + 1] - o) - sh) * window[2 * k + 1];
+                                buf_half[k] = Complex64::new(re, im);
+                            }
+                            fh.process_with_scratch(&mut buf_half, &mut scratch_half);
+                            let z0 = buf_half[0];
+                            fc[0] = Complex64::new(z0.re + z0.im, 0.0);
+                            fc[h] = Complex64::new(z0.re - z0.im, 0.0);
+                            for f in 1..h {
+                                let z1 = buf_half[f];
+                                let z2 = buf_half[h - f];
+                                let even =
+                                    Complex64::new(0.5 * (z1.re + z2.re), 0.5 * (z1.im - z2.im));
+                                let odd =
+                                    Complex64::new(0.5 * (z1.im + z2.im), 0.5 * (z2.re - z1.re));
+                                fc[f] = even + twiddles[f] * odd;
+                            }
+                        } else {
+                            for k in 0..m {
+                                buf_full[k] = Complex64::new(((s[k] - o) - sh) * window[k], 0.0);
+                            }
+                            fft_full.process_with_scratch(&mut buf_full, &mut scratch_full);
+                            fc[..half_len].copy_from_slice(&buf_full[..half_len]);
+                        }
+                        ch += 1;
+                    }
+                }
+
+                // Accumulate only non-redundant frequencies 0..=m/2 (Hermitian symmetry).
                 let mut pair_idx = 0;
                 for i in 0..n_ch {
+                    let fi = &ch_ffts[i];
                     for j in 0..=i {
-                        let base = pair_idx * m;
-                        let fi = &ch_ffts[i];
+                        let base = pair_idx * half_len;
                         let fj = &ch_ffts[j];
-                        for f in 0..m {
-                            // scipy.signal.csd(x_i, x_j): conj(FFT(x_i)) * FFT(x_j)
-                            acc[base + f] += fi[f].conj() * fj[f];
+                        let dst = &mut acc[base..base + half_len];
+                        if i == j {
+                            for f in 0..half_len {
+                                let v = fi[f];
+                                dst[f].re += v.re * v.re + v.im * v.im;
+                            }
+                        } else {
+                            for f in 0..half_len {
+                                dst[f] += fi[f].conj() * fj[f];
+                            }
                         }
                         pair_idx += 1;
                     }
@@ -4304,14 +4540,16 @@ fn per_sample_spectrum(
     let mut pair_idx = 0;
     for i in 0..n_ch {
         for j in 0..=i {
-            let base = pair_idx * m;
+            let base = pair_idx * half_len;
             for f in 0..m {
                 // fftshift mapping: src index in unshifted FFT -> dst index in shifted array
-                // For even m: src (f + m/2) % m goes to dst f
-                // In general, numpy.fft.fftshift puts [half_shift..m] at 0..(m-half_shift)
-                // and [0..half_shift] at (m-half_shift)..m.
                 let src = (f + half_shift) % m;
-                let val = csd_accum[base + src] * scale;
+                let raw = if src < half_len {
+                    csd_accum[base + src]
+                } else {
+                    csd_accum[base + (m - src)].conj()
+                };
+                let val = raw * scale;
                 if i == j {
                     s_tensor[[f, i, i]] = Complex64::new(val.re, 0.0);
                 } else {

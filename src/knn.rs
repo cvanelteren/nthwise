@@ -1475,6 +1475,291 @@ pub fn partial_information_spectra(
 // Temporal: Sample Entropy, Cross Sample Entropy + NEW KSG Information Rates
 // =========================================================================
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_sampen_m2_block4_avx2(
+    s1: &[f64],
+    s2: &[f64],
+    q1: [f64; 4],
+    q2: [f64; 4],
+    r: f64,
+) -> (u64, u64) {
+    use std::arch::x86_64::*;
+    let len = s1.len();
+    let mut j = 0usize;
+    let mut cm = 0u64;
+    let mut cm1 = 0u64;
+    let sign_mask = _mm256_set1_pd(-0.0);
+    let rv = _mm256_set1_pd(r);
+    let q1_0 = _mm256_set1_pd(q1[0]);
+    let q1_1 = _mm256_set1_pd(q1[1]);
+    let q1_2 = _mm256_set1_pd(q1[2]);
+    let q1_3 = _mm256_set1_pd(q1[3]);
+    let q2_0 = _mm256_set1_pd(q2[0]);
+    let q2_1 = _mm256_set1_pd(q2[1]);
+    let q2_2 = _mm256_set1_pd(q2[2]);
+    let q2_3 = _mm256_set1_pd(q2[3]);
+    let p1 = s1.as_ptr();
+    let p2 = s2.as_ptr();
+    while j + 4 <= len {
+        let v1 = unsafe { _mm256_loadu_pd(p1.add(j)) };
+        let v2 = unsafe { _mm256_loadu_pd(p2.add(j)) };
+
+        let b1_0 = _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_LE_OQ>(
+            _mm256_andnot_pd(sign_mask, _mm256_sub_pd(q1_0, v1)),
+            rv,
+        )) as u32;
+        let b2_0 = _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_LE_OQ>(
+            _mm256_andnot_pd(sign_mask, _mm256_sub_pd(q2_0, v2)),
+            rv,
+        )) as u32;
+        let b1_1 = _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_LE_OQ>(
+            _mm256_andnot_pd(sign_mask, _mm256_sub_pd(q1_1, v1)),
+            rv,
+        )) as u32;
+        let b2_1 = _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_LE_OQ>(
+            _mm256_andnot_pd(sign_mask, _mm256_sub_pd(q2_1, v2)),
+            rv,
+        )) as u32;
+        let b1_2 = _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_LE_OQ>(
+            _mm256_andnot_pd(sign_mask, _mm256_sub_pd(q1_2, v1)),
+            rv,
+        )) as u32;
+        let b2_2 = _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_LE_OQ>(
+            _mm256_andnot_pd(sign_mask, _mm256_sub_pd(q2_2, v2)),
+            rv,
+        )) as u32;
+        let b1_3 = _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_LE_OQ>(
+            _mm256_andnot_pd(sign_mask, _mm256_sub_pd(q1_3, v1)),
+            rv,
+        )) as u32;
+        let b2_3 = _mm256_movemask_pd(_mm256_cmp_pd::<_CMP_LE_OQ>(
+            _mm256_andnot_pd(sign_mask, _mm256_sub_pd(q2_3, v2)),
+            rv,
+        )) as u32;
+
+        let m_pack = b1_0 | (b1_1 << 4) | (b1_2 << 8) | (b1_3 << 12);
+        let m1_pack = (b1_0 & b2_0)
+            | ((b1_1 & b2_1) << 4)
+            | ((b1_2 & b2_2) << 8)
+            | ((b1_3 & b2_3) << 12);
+        cm += m_pack.count_ones() as u64;
+        cm1 += m1_pack.count_ones() as u64;
+        j += 4;
+    }
+    while j < len {
+        let v1 = s1[j];
+        let v2 = s2[j];
+        for lane in 0..4 {
+            if (q1[lane] - v1).abs() <= r {
+                cm += 1;
+                if (q2[lane] - v2).abs() <= r {
+                    cm1 += 1;
+                }
+            }
+        }
+        j += 1;
+    }
+    (cm, cm1)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_sampen_m2_avx2(
+    s1: &[f64],
+    s2: &[f64],
+    q1: f64,
+    q2: f64,
+    r: f64,
+) -> (u64, u64) {
+    use std::arch::x86_64::*;
+    let len = s1.len();
+    let mut i = 0usize;
+    let mut cm = 0u64;
+    let mut cm1 = 0u64;
+    let sign_mask = _mm256_set1_pd(-0.0);
+    let q1v = _mm256_set1_pd(q1);
+    let q2v = _mm256_set1_pd(q2);
+    let rv = _mm256_set1_pd(r);
+    let p1 = s1.as_ptr();
+    let p2 = s2.as_ptr();
+    while i + 4 <= len {
+        let v1 = unsafe { _mm256_loadu_pd(p1.add(i)) };
+        let v2 = unsafe { _mm256_loadu_pd(p2.add(i)) };
+        let d1 = _mm256_andnot_pd(sign_mask, _mm256_sub_pd(q1v, v1));
+        let d2 = _mm256_andnot_pd(sign_mask, _mm256_sub_pd(q2v, v2));
+        let m1 = _mm256_cmp_pd::<_CMP_LE_OQ>(d1, rv);
+        let m2 = _mm256_cmp_pd::<_CMP_LE_OQ>(d2, rv);
+        let bits1 = _mm256_movemask_pd(m1) as u32;
+        let bits2 = _mm256_movemask_pd(m2) as u32;
+        cm += bits1.count_ones() as u64;
+        cm1 += (bits1 & bits2).count_ones() as u64;
+        i += 4;
+    }
+    while i < len {
+        if (q1 - s1[i]).abs() <= r {
+            cm += 1;
+            if (q2 - s2[i]).abs() <= r {
+                cm1 += 1;
+            }
+        }
+        i += 1;
+    }
+    (cm, cm1)
+}
+
+fn scan_sampen_m2_scalar(s1: &[f64], s2: &[f64], q1: f64, q2: f64, r: f64) -> (u64, u64) {
+    let mut cm = 0u64;
+    let mut cm1 = 0u64;
+    for i in 0..s1.len() {
+        if (q1 - s1[i]).abs() <= r {
+            cm += 1;
+            if (q2 - s2[i]).abs() <= r {
+                cm1 += 1;
+            }
+        }
+    }
+    (cm, cm1)
+}
+
+/// Exact sorted-1D sliding-window counter for Chebyshev (`L_inf`) Sample Entropy with `m == 2`.
+/// Exploits symmetry (`j > i` halves pair count) and linear AVX2 memory streaming.
+/// Returns `None` on heavily degenerate/clustered inputs so the KD-tree handles repeated leaves.
+fn sample_entropy_cheb_m2_window(series: &[f64], n: usize, r: f64) -> Option<(u64, u64)> {
+    if n < 256 || !r.is_finite() || r < 0.0 {
+        return None;
+    }
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    order.par_sort_unstable_by(|&a, &b| series[a as usize].total_cmp(&series[b as usize]));
+
+    let mut s0 = Vec::with_capacity(n);
+    let mut s1 = Vec::with_capacity(n);
+    let mut s2 = Vec::with_capacity(n);
+    for &idx in &order {
+        let i = idx as usize;
+        s0.push(series[i]);
+        s1.push(series[i + 1]);
+        s2.push(series[i + 2]);
+    }
+
+    // Probe average window size on 16 quantiles; fall back to KD-tree if overly dense.
+    let mut probe_sum = 0usize;
+    for p in 0..16 {
+        let i = p * n / 16;
+        let x0 = s0[i];
+        let hi = i + s0[i..].partition_point(|&v| v - x0 <= r);
+        probe_sum += hi - i;
+    }
+    if probe_sum / 16 > (n / 3).max(4096) {
+        return None;
+    }
+
+    let use_avx2 = {
+        #[cfg(target_arch = "x86_64")]
+        {
+            std::arch::is_x86_feature_detected!("avx2")
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            false
+        }
+    };
+
+    const CHUNK: usize = 64;
+    let n_chunks = n.div_ceil(CHUNK);
+    let (half_m, half_m1) = (0..n_chunks)
+        .into_par_iter()
+        .map(|ci| {
+            let start = ci * CHUNK;
+            let end = (start + CHUNK).min(n);
+            let mut hi = start + s0[start..].partition_point(|&v| v - s0[start] <= r);
+            let mut cm = 0u64;
+            let mut cm1 = 0u64;
+            let mut i = start;
+            #[cfg(target_arch = "x86_64")]
+            if use_avx2 {
+                while i + 4 <= end {
+                    // `hi0` is the common right bound for all 4 rows `i..i+4` (since s0 is sorted).
+                    while hi < n && s0[hi] - s0[i] <= r {
+                        hi += 1;
+                    }
+                    let hi0 = hi;
+                    // Intra-block pairs `(a, b)` with `i <= a < b < i + 4`.
+                    for a in i..i + 4 {
+                        for b in (a + 1)..(i + 4) {
+                            if s0[b] - s0[a] <= r && (s1[a] - s1[b]).abs() <= r {
+                                cm += 1;
+                                if (s2[a] - s2[b]).abs() <= r {
+                                    cm1 += 1;
+                                }
+                            }
+                        }
+                    }
+                    // Shared window `[i + 4 .. hi0)` scanned once for all 4 rows (4x less L2 traffic).
+                    let common_lo = i + 4;
+                    if common_lo < hi0 {
+                        let q1 = [s1[i], s1[i + 1], s1[i + 2], s1[i + 3]];
+                        let q2 = [s2[i], s2[i + 1], s2[i + 2], s2[i + 3]];
+                        // SAFETY: `is_x86_feature_detected!("avx2")` verified above.
+                        let (dm, dm1) = unsafe {
+                            scan_sampen_m2_block4_avx2(&s1[common_lo..hi0], &s2[common_lo..hi0], q1, q2, r)
+                        };
+                        cm += dm;
+                        cm1 += dm1;
+                    }
+                    // Tail extensions `[hi0 .. hi_k)` for rows `i+1, i+2, i+3`.
+                    let mut hi_k = hi0;
+                    for a in (i + 1)..(i + 4) {
+                        let xa = s0[a];
+                        while hi_k < n && s0[hi_k] - xa <= r {
+                            hi_k += 1;
+                        }
+                        let tail_lo = hi0.max(i + 4);
+                        if tail_lo < hi_k {
+                            // SAFETY: `is_x86_feature_detected!("avx2")` verified above.
+                            let (dm, dm1) = unsafe {
+                                scan_sampen_m2_avx2(&s1[tail_lo..hi_k], &s2[tail_lo..hi_k], s1[a], s2[a], r)
+                            };
+                            cm += dm;
+                            cm1 += dm1;
+                        }
+                    }
+                    hi = hi_k;
+                    i += 4;
+                }
+            }
+            while i < end {
+                let x0 = s0[i];
+                while hi < n && s0[hi] - x0 <= r {
+                    hi += 1;
+                }
+                let lo = i + 1;
+                if lo < hi {
+                    let (dm, dm1) = {
+                        #[cfg(target_arch = "x86_64")]
+                        if use_avx2 {
+                            // SAFETY: `is_x86_feature_detected!("avx2")` verified above.
+                            unsafe { scan_sampen_m2_avx2(&s1[lo..hi], &s2[lo..hi], s1[i], s2[i], r) }
+                        } else {
+                            scan_sampen_m2_scalar(&s1[lo..hi], &s2[lo..hi], s1[i], s2[i], r)
+                        }
+                        #[cfg(not(target_arch = "x86_64"))]
+                        {
+                            scan_sampen_m2_scalar(&s1[lo..hi], &s2[lo..hi], s1[i], s2[i], r)
+                        }
+                    };
+                    cm += dm;
+                    cm1 += dm1;
+                }
+                i += 1;
+            }
+            (cm, cm1)
+        })
+        .reduce(|| (0u64, 0u64), |(a0, a1), (b0, b1)| (a0 + b0, a1 + b1));
+
+    Some((half_m * 2, half_m1 * 2))
+}
+
 /// Sample entropy of one row, in nats. Invalid row indices, a zero
 /// template length, an invalid norm or nonfinite observations return
 /// NaN. No matching templates gives positive infinity.
@@ -1503,6 +1788,16 @@ pub fn sample_entropy(
     } else {
         r
     };
+
+    if norm.is_infinite() && m == 2 {
+        if let Some((counts_small, counts_big)) = sample_entropy_cheb_m2_window(&series, n, r) {
+            return if counts_big == 0 || counts_small == 0 {
+                f64::INFINITY
+            } else {
+                (-((counts_big as f64) / (counts_small as f64)).ln()).max(0.0)
+            };
+        }
+    }
 
     let mut embed_small = Vec::with_capacity(n * m);
     for i in 0..n {

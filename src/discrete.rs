@@ -1816,6 +1816,14 @@ impl std::ops::AddAssign<f64> for EventMass {
     }
 }
 
+impl std::ops::AddAssign<EventMass> for EventMass {
+    #[inline]
+    fn add_assign(&mut self, rhs: EventMass) {
+        self.bulk += rhs.bulk;
+        self.tail += rhs.tail;
+    }
+}
+
 impl EventMass {
     fn total(self) -> f64 {
         let mut sum = self.bulk;
@@ -2005,6 +2013,121 @@ pub fn isx_discrete_redundancy_phiid(
 
 pub type DiscreteEntropyResult = (FxHashMap<State, Vec<(Atom, f64)>>, Vec<(Atom, f64)>);
 
+/// Fast indexed discrete PED for PyO3: avoids cloning `n_states * n_atoms` `Atom`
+/// trees when the caller maps each atom position once to a shared Python tuple key.
+#[cfg(feature = "python")]
+pub(crate) fn partial_entropy_decomposition_indexed(
+    posterior: &DiscreteDist,
+    redundancy_function: &str,
+) -> Result<(Vec<(State, Vec<f64>)>, &'static [Atom], Vec<f64>), String> {
+    if !(2..=4).contains(&posterior.n_vars) {
+        return Err("PED and GID require 2, 3 or 4 variables.".into());
+    }
+    let union = match redundancy_function {
+        "hsx" => true,
+        "hmin" => false,
+        _ => {
+            return Err(
+                "The available redundancy functions are Varley's h_sx and Finn and Lizier's h_min."
+                    .into(),
+            );
+        }
+    };
+    let cached = crate::lattices::cached_single_lattice(posterior.n_vars)?;
+    let n_vars = posterior.n_vars;
+    let n_atoms = cached.lattice.atoms.len();
+    let n_masks = 1usize << n_vars;
+    let p_total = EventMass::sum(posterior);
+    let p_total_val = p_total.total();
+    let edges = &cached.ped_inverse_edges;
+    let mut unit = EventMass::default();
+    unit += 1.0;
+
+    let mut avg = vec![CompensatedSum::default(); n_atoms];
+    let mut ptw = Vec::with_capacity(posterior.states.len());
+    let mut masses = vec![EventMass::default(); n_atoms];
+    let mut scores = vec![CompensatedSum::default(); n_atoms];
+
+    for (state, &prob) in posterior.states.iter().zip(&posterior.probs) {
+        if prob == 0.0 {
+            continue;
+        }
+        let mut mask_mass = [EventMass::default(); 16];
+        for (s, &ps) in posterior.states.iter().zip(&posterior.probs) {
+            let mut eq = 0usize;
+            for k in 0..n_vars {
+                if s[k] == state[k] {
+                    eq |= 1usize << k;
+                }
+            }
+            mask_mass[eq] += ps;
+        }
+
+        if union {
+            for (a, &u_mask) in cached.atom_union_masks.iter().enumerate() {
+                let mut m_acc = EventMass::default();
+                let mut bits = u_mask;
+                while bits != 0 {
+                    let idx = bits.trailing_zeros() as usize;
+                    m_acc += mask_mass[idx];
+                    bits &= bits - 1;
+                }
+                masses[a] = m_acc;
+                let v = m_acc.total();
+                scores[a] = if v > 0.5 {
+                    CompensatedSum::from(-(-p_total.difference(m_acc) / p_total_val).ln_1p() / LOG_2)
+                } else {
+                    CompensatedSum::from(-v.log2())
+                };
+            }
+        } else {
+            let mut src_mass = [EventMass::default(); 16];
+            for sm in 1..n_masks {
+                let mut acc = EventMass::default();
+                for eq in 0..n_masks {
+                    if (eq & sm) == sm {
+                        acc += mask_mass[eq];
+                    }
+                }
+                src_mass[sm] = acc;
+            }
+            for (a, srcs) in cached.atom_source_masks.iter().enumerate() {
+                let mut best = src_mass[srcs[0] + 1];
+                for &s_idx in &srcs[1..] {
+                    let cand = src_mass[s_idx + 1];
+                    if cand.difference(best) > 0.0 {
+                        best = cand;
+                    }
+                }
+                masses[a] = best;
+                let v = best.total();
+                scores[a] = if v > 0.5 {
+                    CompensatedSum::from(-(-p_total.difference(best) / p_total_val).ln_1p() / LOG_2)
+                } else {
+                    CompensatedSum::from(-v.log2())
+                };
+            }
+        }
+
+        for &(i, j, direct) in edges {
+            let below = scores[j];
+            if direct && (scores[i].total() - below.total()).abs() < 1e-3 {
+                scores[i] =
+                    CompensatedSum::from(event_contrast(masses[j], unit, masses[i], unit).bits());
+            } else {
+                scores[i] += -below;
+            }
+        }
+        let prob_cs = CompensatedSum::from(prob);
+        for (mean, &v) in avg.iter_mut().zip(&scores) {
+            *mean += v.times(prob_cs);
+        }
+        ptw.push((state.clone(), scores.iter().map(|v| v.total()).collect()));
+    }
+    let avg_out: Vec<f64> = avg.into_iter().map(CompensatedSum::total).collect();
+    Ok((ptw, cached.lattice.atoms.as_slice(), avg_out))
+}
+
 pub fn partial_entropy_decomposition(
     dist: &DiscreteDist,
     redundancy_function: &str,
@@ -2093,21 +2216,128 @@ fn entropy_atoms(
                     .into(),
             ),
         };
-    let lattice = build_single_lattice(posterior.n_vars)?;
+    let cached = crate::lattices::cached_single_lattice(posterior.n_vars)?;
+    let lattice = &cached.lattice;
+    let mut unit = EventMass::default();
+    unit += 1.0;
+
+    // Fast path for discrete PED (`prior.is_none()`): avoid building 15 marginal
+    // HashMaps and O(S * 166 * |atom|) scans by grouping state probabilities by
+    // their `n_vars`-bit equality mask (<= 16 buckets) and using precomputed
+    // `atom_union_masks` / `atom_source_masks` from `CachedSingleLattice`.
+    if prior.is_none() {
+        let n_vars = posterior.n_vars;
+        let n_atoms = lattice.atoms.len();
+        let n_masks = 1usize << n_vars;
+        let p_total = EventMass::sum(posterior);
+        let p_total_val = p_total.total();
+        let edges = &cached.ped_inverse_edges;
+
+        let mut avg = vec![CompensatedSum::default(); n_atoms];
+        let mut ptw = FxHashMap::with_capacity_and_hasher(posterior.states.len(), Default::default());
+        let mut masses = vec![EventMass::default(); n_atoms];
+        let mut scores = vec![CompensatedSum::default(); n_atoms];
+
+        for (state, &prob) in posterior.states.iter().zip(&posterior.probs) {
+            if prob == 0.0 {
+                continue;
+            }
+            let mut mask_mass = [EventMass::default(); 16];
+            for (s, &ps) in posterior.states.iter().zip(&posterior.probs) {
+                let mut eq = 0usize;
+                for k in 0..n_vars {
+                    if s[k] == state[k] {
+                        eq |= 1usize << k;
+                    }
+                }
+                mask_mass[eq] += ps;
+            }
+
+            if union {
+                for (a, &u_mask) in cached.atom_union_masks.iter().enumerate() {
+                    let mut m_acc = EventMass::default();
+                    let mut bits = u_mask;
+                    while bits != 0 {
+                        let idx = bits.trailing_zeros() as usize;
+                        m_acc += mask_mass[idx];
+                        bits &= bits - 1;
+                    }
+                    masses[a] = m_acc;
+                    let v = m_acc.total();
+                    scores[a] = if v > 0.5 {
+                        CompensatedSum::from(-(-p_total.difference(m_acc) / p_total_val).ln_1p() / LOG_2)
+                    } else {
+                        CompensatedSum::from(-v.log2())
+                    };
+                }
+            } else {
+                // Precompute all 2^n - 1 source marginal masses for this state via superset sum.
+                let mut src_mass = [EventMass::default(); 16];
+                for sm in 1..n_masks {
+                    let mut acc = EventMass::default();
+                    for eq in 0..n_masks {
+                        if (eq & sm) == sm {
+                            acc += mask_mass[eq];
+                        }
+                    }
+                    src_mass[sm] = acc;
+                }
+                for (a, srcs) in cached.atom_source_masks.iter().enumerate() {
+                    let mut best = src_mass[srcs[0] + 1];
+                    for &s_idx in &srcs[1..] {
+                        let cand = src_mass[s_idx + 1];
+                        if cand.difference(best) > 0.0 {
+                            best = cand;
+                        }
+                    }
+                    masses[a] = best;
+                    let v = best.total();
+                    scores[a] = if v > 0.5 {
+                        CompensatedSum::from(-(-p_total.difference(best) / p_total_val).ln_1p() / LOG_2)
+                    } else {
+                        CompensatedSum::from(-v.log2())
+                    };
+                }
+            }
+
+            for &(i, j, direct) in edges {
+                let below = scores[j];
+                if direct && (scores[i].total() - below.total()).abs() < 1e-3 {
+                    scores[i] =
+                        CompensatedSum::from(event_contrast(masses[j], unit, masses[i], unit).bits());
+                } else {
+                    scores[i] += -below;
+                }
+            }
+            let prob_cs = CompensatedSum::from(prob);
+            for (mean, &v) in avg.iter_mut().zip(&scores) {
+                *mean += v.times(prob_cs);
+            }
+            let row: Vec<(Atom, f64)> = lattice
+                .atoms
+                .iter()
+                .cloned()
+                .zip(scores.iter().map(|v| v.total()))
+                .collect();
+            ptw.insert(state.clone(), row);
+        }
+        let avg_out: Vec<(Atom, f64)> = lattice
+            .atoms
+            .iter()
+            .cloned()
+            .zip(avg.into_iter().map(CompensatedSum::total))
+            .collect();
+        return Ok((ptw, avg_out));
+    }
+
     // Before the first subtraction on a pair of nodes, the two
     // cumulative PED values are log probabilities. A rare cell can
     // distinguish the events even when the rounded entropies tie.
-    let mut unmodified = vec![true; lattice.atoms.len()];
-    let edges: Vec<_> = crate::lattices::inverse_edges(&lattice)
-        .into_iter()
-        .map(|(i, j)| {
-            let direct = prior.is_none() && unmodified[i] && unmodified[j];
-            unmodified[i] = false;
-            (i, j, direct)
-        })
+    let edges: Vec<_> = cached
+        .inverse_edges
+        .iter()
+        .map(|&(i, j)| (i, j, false))
         .collect();
-    let mut unit = EventMass::default();
-    unit += 1.0;
     let p = EntropyEvents::new(posterior);
     let q = prior.map(EntropyEvents::new);
     let mut avg = vec![CompensatedSum::default(); lattice.atoms.len()];

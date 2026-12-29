@@ -44,6 +44,7 @@ from .alpha_synergy import (
     partial_information_spectra,
 )
 from .temporal import (
+    TransferEntropyResult,
     sample_entropy,
     cross_sample_entropy,
     differential_entropy_rate,
@@ -55,9 +56,11 @@ from .temporal import (
     information_decay,
     information_impact,
     asymptotic_information,
+    transfer_entropy,
 )
 
 __all__ = [
+    "TransferEntropyResult",
     "differential_entropy",
     "conditional_entropy",
     "mutual_information",
@@ -98,6 +101,7 @@ __all__ = [
     "information_decay",
     "information_impact",
     "asymptotic_information",
+    "transfer_entropy",
 ]
 
 

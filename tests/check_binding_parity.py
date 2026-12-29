@@ -514,8 +514,50 @@ NAME_MAP: dict[tuple[str, str], tuple[str, str, str]] = {
     ),
 }
 
-# Explicitly documented Python-only utilities (none across the 8 estimator domains).
-PYTHON_ONLY: dict[tuple[str, str], str] = {}
+# Explicitly documented Python-only utilities (Python-first v1 trajectory diagnostics
+# reusing existing Rust KSG / mixed kernels without new compiled kernels).
+PYTHON_ONLY: dict[tuple[str, str], str] = {
+    (
+        "knn",
+        "TransferEntropyResult",
+    ): "Python-first dataclass for within-path KSG transfer entropy (v1)",
+    (
+        "knn",
+        "transfer_entropy",
+    ): "Python-first within-path transfer entropy reusing Rust KSG CMI kernel (v1)",
+    (
+        "impact",
+        "DiagnosticProvenance",
+    ): "Python-first provenance metadata binding readout, horizon, units, and selector (v1)",
+    (
+        "impact",
+        "MesoscaleDriversResult",
+    ): "Python-first dataclass for trajectory-aware mesoscale driver curves (v1)",
+    (
+        "impact",
+        "BarrierSliceMetrics",
+    ): "Python-first dataclass for per-slice barrier association and covariance metrics (v1)",
+    (
+        "impact",
+        "BarrierDiagnosticResult",
+    ): "Python-first dataclass for paired unconditional vs barrier diagnostics (v1)",
+    (
+        "impact",
+        "ScreenAndRankResult",
+    ): "Python-first dataclass for dispute-aware screening and perturbation ranking (v1)",
+    (
+        "impact",
+        "mesoscale_drivers",
+    ): "Python-first within-path mesoscale driver diagnostic reusing Rust KSG kernels (v1)",
+    (
+        "impact",
+        "barrier_diagnostic",
+    ): "Python-first barrier collider-trap diagnostic with trajectory block bootstrap (v1)",
+    (
+        "impact",
+        "screen_and_rank",
+    ): "Python-first calibrated screening and perturbation prioritization (v1)",
+}
 
 
 def parse_python_exports() -> dict[str, list[str]]:

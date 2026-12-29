@@ -24,6 +24,16 @@ from .. import _core
 from .._typing import NDArray
 from ..utils.utils import _integer_labels, _integer_lags, _real_array
 from ..discrete.utils import encode_2d_array
+from .mesoscale import (
+    BarrierDiagnosticResult,
+    BarrierSliceMetrics,
+    DiagnosticProvenance,
+    MesoscaleDriversResult,
+    ScreenAndRankResult,
+    barrier_diagnostic,
+    mesoscale_drivers,
+    screen_and_rank,
+)
 
 
 def _f64_1d(arr: Sequence[float] | NDArray[np.floating]) -> NDArray[np.float64]:
@@ -625,4 +635,12 @@ __all__ = [
     "hellinger_distance",
     "causal_impact",
     "information_impact_from_conditional",
+    "DiagnosticProvenance",
+    "MesoscaleDriversResult",
+    "BarrierSliceMetrics",
+    "BarrierDiagnosticResult",
+    "ScreenAndRankResult",
+    "mesoscale_drivers",
+    "barrier_diagnostic",
+    "screen_and_rank",
 ]

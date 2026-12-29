@@ -207,13 +207,15 @@ def test_transfer_entropy_units_unclipped_and_degenerate_guards():
             break
     assert neg_seen, "Expected at least one negative raw KSG TE on independent Gaussians"
 
-    # Constant source column -> graceful NaN + warning, never crash or silent zero.
+    # Constant source column -> graceful NaN + warning, NaN-aligned pointwise, never crash.
     x_const = x.copy()
     x_const[:, :, 0] = 3.14
     r_const = transfer_entropy(x_const, source=0, target=1, k=5, jitter=1e-5, seed=0)
     assert not r_const.valid
     assert np.isnan(r_const.value)
     assert np.isnan(r_const.value_clipped)
+    assert r_const.pointwise.shape == (r_const.n_effective,)
+    assert np.all(np.isnan(r_const.pointwise))
     assert any("constant_source" in w for w in r_const.warnings)
 
     # Constant conditioning column is dropped cleanly with warning rather than crashing.
@@ -222,10 +224,22 @@ def test_transfer_entropy_units_unclipped_and_degenerate_guards():
     assert r_cc.valid
     assert any("constant_conditioning_columns" in w for w in r_cc.warnings)
 
-    # Insufficient samples (n_effective <= k) -> graceful NaN + warning.
-    r_short = transfer_entropy(x[:1, :4, :], source=0, target=1, history=1, lag=1, k=10)
+    # Insufficient samples (n_effective <= k) still counts ties and returns NaN-aligned pointwise.
+    x_dup = np.zeros((1, 21, 2), dtype=np.float64)
+    x_dup[0, 0, :] = [1.0, 2.0]
+    x_dup[0, 1, :] = [3.0, 4.0]
+    # 20 transitions total: transitions t=0 (1,2->3,4) and t=1 (3,4->0,0) are distinct;
+    # transitions t=2..19 are all identical (0,0->0,0) => 17 duplicate transitions (or 18 if t=1 matches).
+    # Make exact 18 duplicates out of 20 transitions: t=0 -> (1,2;0,0), t=1..19 -> all (0,0;0,0).
+    x_dup = np.zeros((1, 21, 2), dtype=np.float64)
+    x_dup[0, 0, :] = [1.0, 2.0]
+    r_short = transfer_entropy(x_dup, source=0, target=1, history=1, lag=1, k=20)
     assert not r_short.valid
     assert np.isnan(r_short.value)
+    assert r_short.n_effective == 20
+    assert r_short.tie_count == 18
+    assert r_short.pointwise.shape == (20,)
+    assert np.all(np.isnan(r_short.pointwise))
     assert any("insufficient_samples" in w for w in r_short.warnings)
 
     # Coincident zero-radius observations without jitter -> graceful NaN + warning + tie_count.
@@ -236,7 +250,81 @@ def test_transfer_entropy_units_unclipped_and_degenerate_guards():
     assert not r_tied.valid
     assert np.isnan(r_tied.value)
     assert r_tied.tie_count > 0
+    assert r_tied.pointwise.shape == (r_tied.n_effective,)
+    assert np.all(np.isnan(r_tied.pointwise))
     assert any("ksg_estimation_failed" in w for w in r_tied.warnings)
+
+
+def test_transfer_entropy_matches_independent_cmi_oracle_multistep_history():
+    """Independent direct-CMI oracle for history=3, lag=3, condition=(2,) kills history truncation."""
+    rng = np.random.default_rng(2027)
+    n_paths, n_time = 12, 16
+    x = rng.normal(size=(n_paths, n_time, 3))
+    # Confounder at target(t-2) drives both source(t) and target(t+3):
+    # history=1 misses target(t-2) (spurious high TE), while history=3 conditions on it!
+    for t in range(2, n_time - 3):
+        x[:, t, 0] = 0.85 * x[:, t - 2, 1] + 0.30 * rng.normal(size=n_paths)
+        x[:, t + 3, 1] = (
+            0.85 * x[:, t - 2, 1]
+            + 0.35 * x[:, t, 2]
+            + 0.25 * rng.normal(size=n_paths)
+        )
+
+    history, lag, k = 3, 3, 5
+    res = transfer_entropy(
+        x,
+        source=0,
+        target=1,
+        condition=(2,),
+        history=history,
+        lag=lag,
+        k=k,
+        units="bits",
+        jitter=0.0,
+    )
+    assert res.valid
+
+    # Independently assemble the 6-row CMI matrix:
+    # [source(t), target(t+3), target(t), target(t-1), target(t-2), cond(t)]
+    cols = []
+    expected_pids = []
+    expected_tids = []
+    for p in range(n_paths):
+        for t in range(history - 1, n_time - lag):
+            cols.append(
+                [
+                    x[p, t, 0],
+                    x[p, t + lag, 1],
+                    x[p, t, 1],
+                    x[p, t - 1, 1],
+                    x[p, t - 2, 1],
+                    x[p, t, 2],
+                ]
+            )
+            expected_pids.append(p)
+            expected_tids.append(t)
+    mat = np.asarray(cols, dtype=np.float64).T
+    ptw_nats, avg_nats = nw.knn.conditional_mutual_information(
+        (0,), (1,), (2, 3, 4, 5), k=k, data=mat
+    )
+    scale = 1.0 / np.log(2.0)
+
+    assert res.n_effective == mat.shape[1]
+    np.testing.assert_array_equal(res.anchor_path_ids, np.asarray(expected_pids))
+    np.testing.assert_array_equal(res.anchor_time_ids, np.asarray(expected_tids))
+    np.testing.assert_array_equal(
+        res.target_time_ids, np.asarray(expected_tids) + lag
+    )
+    assert res.value == pytest.approx(float(avg_nats) * scale, abs=1e-13)
+    np.testing.assert_allclose(
+        res.pointwise, np.ravel(ptw_nats) * scale, atol=1e-13
+    )
+
+    # Verify history=1 produces a much higher spurious TE so truncating history to 1 fails.
+    res_h1 = transfer_entropy(
+        x, source=0, target=1, condition=(2,), history=1, lag=lag, k=k, units="bits"
+    )
+    assert res_h1.value - res.value > 0.20
 
 
 def test_transfer_entropy_input_validation():

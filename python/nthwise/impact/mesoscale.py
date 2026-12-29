@@ -17,6 +17,7 @@ Provides Python-first diagnostics built on existing ``nthwise.knn`` and
 
 from __future__ import annotations
 
+import hashlib
 import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -30,7 +31,67 @@ from ..utils.utils import _integer_labels, _integer_lags, _real_array
 
 _NATS_TO_BITS = 1.0 / float(np.log(2.0))
 _BITS_TO_NATS = float(np.log(2.0))
-_TRAPZ = getattr(np, "trapezoid", np.trapz)
+
+
+def _trapezoid(y: NDArray[np.float64], x: NDArray[np.float64]) -> float:
+    """Lazy NumPy 1.x / 2.x trapezoidal integrator (safe on NumPy 2.4+ where trapz is removed)."""
+    fn = getattr(np, "trapezoid", None)
+    if fn is None:
+        fn = np.trapz
+    return float(fn(y, x=x))
+
+
+def _is_constant_1d(x: NDArray[np.float64]) -> bool:
+    """Exact constant-array check performed before centering to avoid float roundoff."""
+    if x.size <= 1:
+        return True
+    return bool(np.all(x == x[0])) or float(np.ptp(x)) == 0.0
+
+
+def _is_constant_columns(X: NDArray[np.float64]) -> NDArray[np.bool_]:
+    """Exact per-column constant check performed before centering."""
+    if X.shape[0] <= 1:
+        return np.ones(X.shape[1], dtype=np.bool_)
+    return np.all(X == X[0:1, :], axis=0) | (np.ptp(X, axis=0) == 0.0)
+
+
+def _validate_bool_mask(
+    mask: Any, expected_shape: tuple[int, ...], name: str = "mask"
+) -> NDArray[np.bool_]:
+    """Validate boolean (or exact 0/1 integer) mask without silently coercing NaNs to True."""
+    raw = np.asarray(mask)
+    if raw.shape != expected_shape:
+        raise ValueError(
+            f"{name} must have shape {expected_shape}, got {raw.shape}"
+        )
+    if raw.dtype == np.bool_:
+        return raw.copy()
+    if raw.dtype.kind in "iu":
+        if not bool(np.all((raw == 0) | (raw == 1))):
+            raise ValueError(f"{name} integer entries must be 0 or 1")
+        return raw.astype(np.bool_)
+    raise ValueError(
+        f"{name} must be a boolean array (or exact 0/1 integers) without NaNs, "
+        f"got dtype {raw.dtype}"
+    )
+
+
+def _validate_aux_1d(
+    value: Any,
+    n_groups: int,
+    name: str,
+    *,
+    is_bool: bool = False,
+) -> NDArray[Any]:
+    """Require strict 1D shape (n_groups,) for auxiliary screening vectors."""
+    if is_bool:
+        return _validate_bool_mask(value, (n_groups,), name=name)
+    arr = np.asarray(_real_array(value, name), dtype=np.float64)
+    if arr.ndim != 1 or arr.shape != (n_groups,):
+        raise ValueError(
+            f"{name} must be a 1D array of shape ({n_groups},), got shape {arr.shape}"
+        )
+    return arr
 
 
 @dataclass(frozen=True)
@@ -56,6 +117,7 @@ class DiagnosticProvenance:
         other: DiagnosticProvenance,
         *,
         allow_candidate_varying: bool = False,
+        allow_different_selector: bool = False,
     ) -> None:
         """Raise ``ValueError`` if two diagnostics do not share a compatible target."""
         if not allow_candidate_varying and (
@@ -72,8 +134,14 @@ class DiagnosticProvenance:
             mismatches.append(f"horizon ({self.horizon!r} vs {other.horizon!r})")
         if self.units != other.units:
             mismatches.append(f"units ({self.units!r} vs {other.units!r})")
+        if self.estimator != other.estimator:
+            mismatches.append(f"estimator ({self.estimator!r} vs {other.estimator!r})")
         if self.fate_name != other.fate_name:
             mismatches.append(f"fate_name ({self.fate_name!r} vs {other.fate_name!r})")
+        if not allow_different_selector and self.selector_name != other.selector_name:
+            mismatches.append(
+                f"selector_name ({self.selector_name!r} vs {other.selector_name!r})"
+            )
         if self.action_spec != other.action_spec:
             mismatches.append(
                 f"action_spec ({self.action_spec!r} vs {other.action_spec!r})"
@@ -106,6 +174,7 @@ class MesoscaleDriversResult:
     tie_counts: NDArray[np.int64]
     valid_mask: NDArray[np.bool_]
     constant_groups: NDArray[np.bool_]
+    readout_member_groups: NDArray[np.bool_]
     jitter_sensitivity: NDArray[np.float64]
     jitter_sensitivity_max: NDArray[np.float64]
     selected: tuple[int, ...]
@@ -138,6 +207,8 @@ class BarrierSliceMetrics:
     group_sd: NDArray[np.float64]
     slice_covariance: NDArray[np.float64]
     occupied_bins: NDArray[np.int64]
+    effective_k: NDArray[np.int64]
+    estimator_valid: NDArray[np.bool_]
     class_support: tuple[int, int] | None
     group_warnings: tuple[tuple[str, ...], ...]
 
@@ -168,6 +239,9 @@ class BarrierDiagnosticResult:
     covariance_distortion: NDArray[np.float64]
     boot_uncond_ranks: NDArray[np.float64]
     boot_slice_ranks: NDArray[np.float64]
+    boot_uncond_n_valid: NDArray[np.int64]
+    boot_slice_n_valid: NDArray[np.int64]
+    boot_rank_shift_n_valid: NDArray[np.int64]
     boot_uncond_mi_ci: NDArray[np.float64]
     boot_slice_mi_ci: NDArray[np.float64]
     boot_slice_r_ci: NDArray[np.float64]
@@ -197,6 +271,8 @@ class ScreenAndRankResult:
     rank_instability: NDArray[np.float64]
     p_values: NDArray[np.float64] | None
     p_values_max_stat: NDArray[np.float64] | None
+    n_null_valid: NDArray[np.int64] | None
+    n_null_complete_rows: int | None
     associated_flags: NDArray[np.bool_] | None
     rank_flip_dispute: NDArray[np.bool_]
     collider_decoy_warning: NDArray[np.bool_]
@@ -323,11 +399,7 @@ def _flatten_trajectories(
         if mask is None:
             m_flat = np.ones(n_paths * n_time, dtype=np.bool_)
         else:
-            m_arr = np.asarray(mask, dtype=np.bool_)
-            if m_arr.shape != (n_paths, n_time):
-                raise ValueError(
-                    f"mask for 3D X must have shape {(n_paths, n_time)}, got {m_arr.shape}"
-                )
+            m_arr = _validate_bool_mask(mask, (n_paths, n_time), name="mask")
             m_flat = m_arr.reshape(-1)
 
         x_flat = np.ascontiguousarray(
@@ -378,12 +450,7 @@ def _flatten_trajectories(
         if mask is None:
             m_flat = np.ones(n_obs, dtype=np.bool_)
         else:
-            m_arr = np.asarray(mask, dtype=np.bool_)
-            if m_arr.shape != (n_obs,):
-                raise ValueError(
-                    f"mask for 2D X must have shape {(n_obs,)}, got {m_arr.shape}"
-                )
-            m_flat = m_arr
+            m_flat = _validate_bool_mask(mask, (n_obs,), name="mask")
 
         x_flat = np.ascontiguousarray(arr, dtype=np.float64)
         return x_flat, p_flat, t_flat, m_flat, (n_obs,)
@@ -476,9 +543,9 @@ def _ksg_mi_pair(
         return float("nan"), f"insufficient_samples ({x.shape[0]} <= k={k})"
     if not (np.isfinite(x).all() and np.isfinite(y).all()):
         return float("nan"), "non_finite_values"
-    if float(np.ptp(x)) == 0.0:
+    if _is_constant_1d(x):
         return float("nan"), "constant_source_column"
-    if float(np.ptp(y)) == 0.0:
+    if _is_constant_1d(y):
         return float("nan"), "constant_target_column"
 
     xy = np.vstack((x, y))
@@ -508,14 +575,16 @@ def _ksg_cmi_triple(
         return float("nan"), f"insufficient_samples ({x.shape[0]} <= k={k})"
     if not (np.isfinite(x).all() and np.isfinite(y).all() and np.isfinite(z).all()):
         return float("nan"), "non_finite_values"
-    if float(np.ptp(x)) == 0.0:
+    if _is_constant_1d(x):
         return float("nan"), "constant_source_column"
-    if float(np.ptp(y)) == 0.0:
+    if _is_constant_1d(y):
         return float("nan"), "constant_target_column"
 
     # Drop zero-variance conditioning columns so they do not create singular ties.
     z_2d = np.atleast_2d(z)
-    keep = np.ptp(z_2d, axis=1) > 0.0
+    keep = ~(
+        np.all(z_2d == z_2d[:, :1], axis=1) | (np.ptp(z_2d, axis=1) == 0.0)
+    )
     z_use = z_2d[keep]
     if z_use.shape[0] > 0:
         mat = np.vstack((x[None, :], y[None, :], z_use))
@@ -558,7 +627,7 @@ def _finite_horizon_area(
     for g in range(n_groups):
         vals = curves[g, pos_mask]
         if np.all(np.isfinite(vals)):
-            areas[g] = float(_TRAPZ(vals, x=pos_lags))
+            areas[g] = _trapezoid(vals, x=pos_lags)
     return areas, note
 
 
@@ -578,6 +647,7 @@ def mesoscale_drivers(
     time_id: Sequence[int] | NDArray[np.integer] | None = None,
     mask: NDArray[np.bool_] | None = None,
     group_names: Sequence[str] | None = None,
+    readout_label: str | None = None,
     action_spec: str | None = None,
     jitter_check_seed_offset: int = 9973,
 ) -> MesoscaleDriversResult:
@@ -585,8 +655,11 @@ def mesoscale_drivers(
 
     Enforces strict within-path lag pairing so lag pairs never cross trajectory
     boundaries. Evaluates raw unclipped KSG estimates (plus non-negative clipped
-    views), finite-horizon trapezoidal areas over positive lags, tie counts, and
-    two-seed jitter sensitivity.
+    views), finite-horizon trapezoidal areas over positive lags (using a warned
+    unit-width rectangle when only a single positive lag is supplied, and ``NaN``
+    when no positive lag is supplied), tie counts, and two-seed jitter sensitivity.
+    Lag-zero pairs where a source coincides with the readout are masked to ``NaN``
+    to prevent singular continuous ``I(X; X)`` leakage.
 
     Parameters
     ----------
@@ -616,16 +689,21 @@ def mesoscale_drivers(
     remainder_mode : str, default="fixed_readout"
         ``"fixed_readout"`` uses the exact same readout series for every group.
         ``"exclude_self"`` uses an exploratory candidate-varying remainder
-        excluding each focal group ``g``, sets ``candidate_varying_target=True``,
-        and emits a warning.
+        excluding each focal group ``g`` from the group-index ``readout``, sets
+        ``candidate_varying_target=True``, and emits a warning.
     path_id : Sequence[int] or NDArray[np.integer] or None, default=None
         Trajectory identifiers (required for 2D ragged ``X``).
     time_id : Sequence[int] or NDArray[np.integer] or None, default=None
         Optional integer timestamps for exact within-path lag alignment.
     mask : NDArray[np.bool_] or None, default=None
-        Optional boolean mask matching ``(n_paths, n_time)`` or ``(n_obs,)``.
+        Optional boolean (or 0/1 integer) mask matching ``(n_paths, n_time)`` or
+        ``(n_obs,)``. Floats or ``NaN`` entries are rejected.
     group_names : Sequence[str] or None, default=None
         Optional display names for the ``n_groups`` candidate groups.
+    readout_label : str or None, default=None
+        Optional provenance label for an external readout array. When omitted for
+        an external array, a deterministic SHA-256 content digest is recorded so
+        different external arrays cannot pass provenance compatibility checks.
     action_spec : str or None, default=None
         Optional action/dose provenance tag bound to the returned result.
     jitter_check_seed_offset : int, default=9973
@@ -670,10 +748,11 @@ def mesoscale_drivers(
         selected, n_groups, "selected", allow_empty=True
     )
 
-    # Resolve readout specification.
+    # Resolve readout specification and distinct provenance identifier.
     readout_idxs: tuple[int, ...] | None = None
     readout_flat: NDArray[np.float64] | None = None
     readout_prov: tuple[int, ...] | str
+    is_external_array = False
     if isinstance(readout, (int, np.integer)) and not isinstance(
         readout, (bool, np.bool_)
     ):
@@ -689,7 +768,14 @@ def mesoscale_drivers(
                 f"External readout array must have shape {time_shape}, got {r_arr.shape}"
             )
         readout_flat = np.ascontiguousarray(r_arr.reshape(-1), dtype=np.float64)
-        readout_prov = "external_array"
+        is_external_array = True
+        if readout_label is not None:
+            readout_prov = f"external:{readout_label}"
+        else:
+            digest = hashlib.sha256(
+                readout_flat.tobytes() + repr(time_shape).encode("ascii")
+            ).hexdigest()[:16]
+            readout_prov = f"external_sha256:{digest}"
     else:
         readout_idxs = _normalize_group_indices(readout, n_groups, "readout")
         readout_flat = np.mean(x_flat[:, list(readout_idxs)], axis=1)
@@ -698,6 +784,11 @@ def mesoscale_drivers(
     warn_list: list[str] = []
     candidate_varying = remainder_mode == "exclude_self"
     if candidate_varying:
+        if is_external_array:
+            raise ValueError(
+                "remainder_mode='exclude_self' requires group-index readout, "
+                "not an external readout array."
+            )
         msg = (
             "remainder_mode='exclude_self' defines a candidate-varying target "
             "and does not correspond to a fixed set function; use "
@@ -705,6 +796,25 @@ def mesoscale_drivers(
         )
         warn_list.append(msg)
         warnings.warn(msg, UserWarning, stacklevel=2)
+
+    # Identify groups belonging to (or identical to) the fixed readout.
+    readout_member_groups = np.zeros(n_groups, dtype=np.bool_)
+    if not candidate_varying:
+        if readout_idxs is not None:
+            for r_idx in readout_idxs:
+                readout_member_groups[r_idx] = True
+        elif readout_flat is not None:
+            for g in range(n_groups):
+                if np.array_equal(x_flat[:, g], readout_flat):
+                    readout_member_groups[g] = True
+        if np.any(readout_member_groups) and any(lag > 0 for lag in lag_list):
+            member_names = [
+                names[g] for g in np.flatnonzero(readout_member_groups)
+            ]
+            warn_list.append(
+                f"readout_member_groups: {', '.join(member_names)} belong to the readout; "
+                "positive-lag external MI reflects readout self-persistence"
+            )
 
     src_by_lag, dst_by_lag, pid_by_lag, tid_by_lag = _build_within_path_pairs(
         p_flat, t_flat, m_flat, lag_list, anchor_set
@@ -730,32 +840,31 @@ def mesoscale_drivers(
         d_rows = dst_by_lag[l_idx]
         if s_rows.size > 0:
             all_used_pids.append(pid_by_lag[l_idx])
-        if s_rows.size <= k_i:
+
+        insufficient_lag = s_rows.size <= k_i
+        if insufficient_lag:
             warn_list.append(
                 f"lag {lag}: insufficient within-path pairs ({s_rows.size} <= k={k_i})"
             )
-            continue
 
         z_sel = (
             x_flat[s_rows][:, list(selected_tuple)].T
-            if selected_tuple
+            if (selected_tuple and not insufficient_lag)
             else np.empty((0, s_rows.size), dtype=np.float64)
         )
 
         for g in range(n_groups):
+            if s_rows.size == 0:
+                continue
             x_src = x_flat[s_rows, g]
             y_self = x_flat[d_rows, g]
 
             if candidate_varying:
-                if readout_idxs is not None:
-                    other_cols = [idx for idx in readout_idxs if idx != g]
-                    if not other_cols:
-                        other_cols = [h for h in range(n_groups) if h != g]
-                else:
-                    other_cols = [h for h in range(n_groups) if h != g]
+                assert readout_idxs is not None
+                other_cols = [idx for idx in readout_idxs if idx != g]
                 if not other_cols:
                     warn_list.append(
-                        f"group {names[g]} lag {lag}: exclude_self leaves empty remainder"
+                        f"group {names[g]} lag {lag}: exclude_self leaves empty remainder within readout"
                     )
                     continue
                 y_ext = np.mean(x_flat[d_rows][:, other_cols], axis=1)
@@ -769,14 +878,33 @@ def mesoscale_drivers(
                 )
                 continue
 
-            if float(np.ptp(x_src)) == 0.0:
+            # Always count ties before early returns so diagnostics stay accurate.
+            tie_counts[g, l_idx] = _count_2d_ties(x_src, y_ext)
+
+            if insufficient_lag:
+                continue
+
+            if _is_constant_1d(x_src):
                 constant_groups[g] = True
                 warn_list.append(
                     f"group {names[g]} lag {lag}: constant/zero-variance source column"
                 )
                 continue
 
-            tie_counts[g, l_idx] = _count_2d_ties(x_src, y_ext)
+            # Guard lag-zero I(X; X) leakage when source coincides with readout.
+            coincides_at_lag0 = lag == 0 and (
+                (not candidate_varying and readout_idxs == (g,))
+                or np.array_equal(x_src, y_ext)
+            )
+            if coincides_at_lag0:
+                warn_list.append(
+                    f"group {names[g]} lag 0: source coincides with readout "
+                    "(singular continuous I(X; X) undefined)"
+                )
+                mi_ext[g, l_idx] = float("nan")
+                cmi_cond[g, l_idx] = float("nan")
+                mi_self[g, l_idx] = float("nan")
+                continue
 
             seed_1 = int(seed) + 1009 * g + 31 * l_idx
             val_ext, err_ext = _ksg_mi_pair(
@@ -903,6 +1031,7 @@ def mesoscale_drivers(
         tie_counts=tie_counts,
         valid_mask=valid_mask,
         constant_groups=constant_groups,
+        readout_member_groups=readout_member_groups,
         jitter_sensitivity=jitter_sens,
         jitter_sensitivity_max=jitter_sens_max,
         selected=selected_tuple,
@@ -926,9 +1055,16 @@ def _discrete_mi_binary_1d(
 ) -> tuple[float, float, int, tuple[int, int], tuple[str, ...]]:
     """Miller-Madow bias-corrected discrete MI between x and binary y_bin.
 
-    Matches the 8-quantile unique-edge occupied-cell bias correction while
-    preserving exact discrete binning when x has at most ``n_bins`` unique values
-    and returning unclipped raw MI alongside non-negative clipped MI.
+    Follows the E5 occupied-cell convention:
+
+    - When ``2 <= len(unique(x)) <= n_bins``, exact distinct values define the
+      discrete categories without quantile edge collapse.
+    - Otherwise, ``n_bins`` quantile edges are deduplicated before digitizing.
+    - The finite-sample bias term ``max(0, k_xy - k_x - k_y + 1) / (2 * N * ln 2)``
+      is floored at zero (matching E5 Table 2, so perfectly balanced deterministic
+      binary data at finite ``N`` yields ``1.0`` bit rather than ``1 + 1/(2 N ln 2)``).
+    - Both the raw unclipped estimate (which can be negative in finite samples)
+      and the non-negative clipped view are returned.
     """
     n = int(x.shape[0])
     n1 = int(np.sum(y_bin == 1))
@@ -943,16 +1079,16 @@ def _discrete_mi_binary_1d(
             ("degenerate_fate_single_class",),
         )
 
-    uniq = np.unique(x)
-    if uniq.size < 2:
+    if _is_constant_1d(x):
         return (
             float("nan"),
             float("nan"),
-            int(uniq.size),
+            1,
             support,
             ("constant_column",),
         )
 
+    uniq = np.unique(x)
     if uniq.size <= n_bins:
         bx = np.searchsorted(uniq, x)
         nb = int(uniq.size)
@@ -1004,7 +1140,7 @@ def _mixed_knn_mi_1d(
     jitter: float,
     seed: int,
     units: str,
-) -> tuple[float, float, tuple[int, int], tuple[str, ...]]:
+) -> tuple[float, float, int, tuple[int, int], tuple[str, ...]]:
     from ..mixed.shannon import mutual_information as mixed_mi
 
     n = int(x.shape[0])
@@ -1015,32 +1151,37 @@ def _mixed_knn_mi_1d(
         return (
             float("nan"),
             float("nan"),
+            -1,
             support,
             (f"insufficient_class_support: n0={n0}, n1={n1}",),
         )
-    if float(np.ptp(x)) == 0.0:
-        return float("nan"), float("nan"), support, ("constant_column",)
+    if _is_constant_1d(x):
+        return float("nan"), float("nan"), -1, support, ("constant_column",)
 
     x_use = x.copy()
     if jitter > 0.0:
         rng = np.random.default_rng(seed)
         x_use = x_use + rng.normal(0.0, jitter, size=x_use.shape)
     k_eff = min(k, min(n0, n1) - 1)
+    warns: list[str] = []
+    if k_eff < k:
+        warns.append(f"mixed_knn_reduced_k: effective_k={k_eff} < requested k={k}")
     try:
         _, avg_nats = mixed_mi(
             y_bin[None, :], x_use[None, :], continuous_estimator="knn", k=k_eff
         )
     except ValueError as exc:
-        return float("nan"), float("nan"), support, (f"mixed_knn_failed: {exc}",)
+        warns.append(f"mixed_knn_failed: {exc}")
+        return float("nan"), float("nan"), k_eff, support, tuple(warns)
     scale = _NATS_TO_BITS if units == "bits" else 1.0
     raw = float(avg_nats) * scale
-    return raw, max(0.0, raw), support, ()
+    return raw, max(0.0, raw), k_eff, support, tuple(warns)
 
 
 def _rank_desc(values: NDArray[np.float64]) -> NDArray[np.float64]:
-    """1-based descending average ranks; NaNs receive rank len(values)."""
+    """1-based descending average ranks over finite entries; nonfinite entries stay NaN."""
     n = values.shape[0]
-    ranks = np.full(n, float(n), dtype=np.float64)
+    ranks = np.full(n, np.nan, dtype=np.float64)
     finite = np.isfinite(values)
     idx_fin = np.flatnonzero(finite)
     if idx_fin.size == 0:
@@ -1068,6 +1209,19 @@ def _corr_from_cov(cov: NDArray[np.float64]) -> NDArray[np.float64]:
     return corr
 
 
+def _exact_cov_and_sd(
+    X_slice: NDArray[np.float64], const_cols: NDArray[np.bool_]
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Compute sample covariance and SD with exact zero rows/cols for constant columns."""
+    cov_mat = np.atleast_2d(np.cov(X_slice, rowvar=False, ddof=1)).astype(np.float64)
+    if np.any(const_cols):
+        cov_mat[const_cols, :] = 0.0
+        cov_mat[:, const_cols] = 0.0
+    sd_vec = np.sqrt(np.maximum(np.diag(cov_mat), 0.0))
+    sd_vec[const_cols] = 0.0
+    return cov_mat, sd_vec
+
+
 def _evaluate_barrier_slice(
     X_slice: NDArray[np.float64],
     fate_slice: NDArray[np.float64],
@@ -1089,6 +1243,8 @@ def _evaluate_barrier_slice(
     nan_g = np.full(n_groups, np.nan, dtype=np.float64)
     nan_cov = np.full((n_groups, n_groups), np.nan, dtype=np.float64)
     neg_bins = np.full(n_groups, -1, dtype=np.int64)
+    neg_k = np.full(n_groups, -1, dtype=np.int64)
+    false_g = np.zeros(n_groups, dtype=np.bool_)
 
     class_support: tuple[int, int] | None = None
     if fate_bin_slice is not None:
@@ -1113,9 +1269,14 @@ def _evaluate_barrier_slice(
             group_sd=nan_g.copy(),
             slice_covariance=nan_cov,
             occupied_bins=neg_bins,
+            effective_k=neg_k,
+            estimator_valid=false_g,
             class_support=class_support,
             group_warnings=tuple((reason,) for _ in range(n_groups)),
         )
+
+    const_cols = _is_constant_columns(X_slice)
+    cov_mat, sd_vec = _exact_cov_and_sd(X_slice, const_cols)
 
     if (
         fate_bin_slice is not None
@@ -1123,10 +1284,6 @@ def _evaluate_barrier_slice(
         and (class_support[0] == 0 or class_support[1] == 0)
     ):
         reason = f"degenerate_fate_single_class: class_support={class_support}"
-        cov_mat = np.atleast_2d(np.cov(X_slice, rowvar=False, ddof=1)).astype(
-            np.float64
-        )
-        sd_vec = np.sqrt(np.maximum(np.diag(cov_mat), 0.0))
         return BarrierSliceMetrics(
             label=label,
             width=width,
@@ -1143,16 +1300,14 @@ def _evaluate_barrier_slice(
             group_sd=sd_vec,
             slice_covariance=cov_mat,
             occupied_bins=neg_bins,
+            effective_k=neg_k,
+            estimator_valid=false_g,
             class_support=class_support,
             group_warnings=tuple((reason,) for _ in range(n_groups)),
         )
 
-    if float(np.ptp(fate_slice)) == 0.0:
+    if _is_constant_1d(fate_slice):
         reason = "degenerate_constant_fate"
-        cov_mat = np.atleast_2d(np.cov(X_slice, rowvar=False, ddof=1)).astype(
-            np.float64
-        )
-        sd_vec = np.sqrt(np.maximum(np.diag(cov_mat), 0.0))
         return BarrierSliceMetrics(
             label=label,
             width=width,
@@ -1169,14 +1324,13 @@ def _evaluate_barrier_slice(
             group_sd=sd_vec,
             slice_covariance=cov_mat,
             occupied_bins=neg_bins,
+            effective_k=neg_k,
+            estimator_valid=false_g,
             class_support=class_support,
             group_warnings=tuple((reason,) for _ in range(n_groups)),
         )
 
-    cov_mat = np.atleast_2d(np.cov(X_slice, rowvar=False, ddof=1)).astype(np.float64)
-    sd_vec = np.sqrt(np.maximum(np.diag(cov_mat), 0.0))
-
-    # Vectorized Pearson r and univariate OLS slope across all groups.
+    # Vectorized Pearson r and univariate OLS slope; exact constant columns stay NaN.
     x_mean = np.mean(X_slice, axis=0)
     y_mean = float(np.mean(fate_slice))
     xc = X_slice - x_mean[None, :]
@@ -1188,7 +1342,7 @@ def _evaluate_barrier_slice(
     pearson_r = np.full(n_groups, np.nan, dtype=np.float64)
     ols_slope = np.full(n_groups, np.nan, dtype=np.float64)
     if var_y > 0.0:
-        good_x = var_x > 0.0
+        good_x = (~const_cols) & (var_x > 0.0)
         pearson_r[good_x] = cov_xy[good_x] / np.sqrt(var_x[good_x] * var_y)
         ols_slope[good_x] = cov_xy[good_x] / var_x[good_x]
 
@@ -1196,6 +1350,8 @@ def _evaluate_barrier_slice(
     mi_uc = np.full(n_groups, np.nan, dtype=np.float64)
     mi_s = np.full(n_groups, np.nan, dtype=np.float64)
     occ_bins = np.full(n_groups, -1, dtype=np.int64)
+    eff_k = np.full(n_groups, -1, dtype=np.int64)
+    est_valid = np.zeros(n_groups, dtype=np.bool_)
     g_warns: list[tuple[str, ...]] = []
     scale = _NATS_TO_BITS if units == "bits" else 1.0
 
@@ -1212,7 +1368,7 @@ def _evaluate_barrier_slice(
             g_warns.append(w)
         elif estimator == "mixed_knn":
             assert fate_bin_slice is not None
-            raw, clipped, _, w = _mixed_knn_mi_1d(
+            raw, clipped, k_eff_g, _, w = _mixed_knn_mi_1d(
                 xg,
                 fate_bin_slice,
                 k=k,
@@ -1222,6 +1378,7 @@ def _evaluate_barrier_slice(
             )
             mi_u[g] = raw
             mi_uc[g] = clipped
+            eff_k[g] = k_eff_g
             g_warns.append(w)
         else:
             raw, err = _ksg_mi_pair(
@@ -1234,10 +1391,19 @@ def _evaluate_barrier_slice(
             )
             mi_u[g] = raw
             mi_uc[g] = max(0.0, raw) if np.isfinite(raw) else float("nan")
+            eff_k[g] = k if (n_samples > k and err is None) else -1
             g_warns.append((err,) if err is not None else ())
 
-        if np.isfinite(mi_u[g]) and np.isfinite(pearson_r[g]):
-            mi_s[g] = float(np.sign(pearson_r[g])) * mi_u[g]
+        if np.isfinite(mi_u[g]):
+            est_valid[g] = True
+            if np.isfinite(pearson_r[g]):
+                mi_s[g] = float(np.sign(pearson_r[g])) * mi_u[g]
+
+    slice_valid = bool(np.any(est_valid))
+    slice_reason: str | None = None
+    if not slice_valid:
+        first_warn = next((w[0] for w in g_warns if w), "estimator_failed")
+        slice_reason = f"all_group_estimators_failed: {first_warn}"
 
     return BarrierSliceMetrics(
         label=label,
@@ -1245,8 +1411,8 @@ def _evaluate_barrier_slice(
         mask=mask,
         count=n_samples,
         n_paths=n_paths,
-        valid=True,
-        reason=None,
+        valid=slice_valid,
+        reason=slice_reason,
         mi_unsigned=mi_u,
         mi_unsigned_clipped=mi_uc,
         mi_signed=mi_s,
@@ -1255,6 +1421,8 @@ def _evaluate_barrier_slice(
         group_sd=sd_vec,
         slice_covariance=cov_mat,
         occupied_bins=occ_bins,
+        effective_k=eff_k,
+        estimator_valid=est_valid,
         class_support=class_support,
         group_warnings=tuple(g_warns),
     )
@@ -1282,9 +1450,10 @@ def _quick_slice_mi_and_r(
         n1 = int(np.sum(fate_bin_slice == 1))
         if n1 == 0 or n1 == n_samples:
             return nan_g, nan_g.copy()
-    elif float(np.ptp(fate_slice)) == 0.0:
+    elif _is_constant_1d(fate_slice):
         return nan_g, nan_g.copy()
 
+    const_cols = _is_constant_columns(X_slice)
     xc = X_slice - np.mean(X_slice, axis=0, keepdims=True)
     yc = fate_slice - float(np.mean(fate_slice))
     var_x = np.mean(xc * xc, axis=0)
@@ -1292,12 +1461,14 @@ def _quick_slice_mi_and_r(
     cov_xy = np.mean(xc * yc[:, None], axis=0)
     r_vec = np.full(n_groups, np.nan, dtype=np.float64)
     if var_y > 0.0:
-        good_x = var_x > 0.0
+        good_x = (~const_cols) & (var_x > 0.0)
         r_vec[good_x] = cov_xy[good_x] / np.sqrt(var_x[good_x] * var_y)
 
     mi_vec = np.full(n_groups, np.nan, dtype=np.float64)
     scale = _NATS_TO_BITS if units == "bits" else 1.0
     for g in range(n_groups):
+        if const_cols[g]:
+            continue
         xg = X_slice[:, g]
         if estimator == "binary_bins":
             assert fate_bin_slice is not None
@@ -1307,7 +1478,7 @@ def _quick_slice_mi_and_r(
             mi_vec[g] = raw
         elif estimator == "mixed_knn":
             assert fate_bin_slice is not None
-            raw, _, _, _ = _mixed_knn_mi_1d(
+            raw, _, _, _, _ = _mixed_knn_mi_1d(
                 xg,
                 fate_bin_slice,
                 k=k,
@@ -1393,8 +1564,10 @@ def barrier_diagnostic(
     q_widths : Sequence[float] or None, default=None
         Positive half-widths for ``q_select`` bands (defaults to ``widths``).
     estimator : str, default="binary_bins"
-        Score estimator: ``"binary_bins"`` (Miller-Madow quantile-binned discrete
-        MI), ``"mixed_knn"`` (via ``nthwise.mixed``), or ``"knn"`` (continuous
+        Score estimator: ``"binary_bins"`` (E5 occupied-cell Miller-Madow
+        discrete MI with exact-category binning when unique values <= ``n_bins``,
+        quantile unique-edge binning otherwise, and bias term floored at zero),
+        ``"mixed_knn"`` (via ``nthwise.mixed``), or ``"knn"`` (continuous
         KSG via ``nthwise.knn``).
     n_bins : int, default=8
         Number of quantile bins for ``estimator="binary_bins"``.
@@ -1515,7 +1688,10 @@ def barrier_diagnostic(
 
     q_arr: NDArray[np.float64] | None = None
     q_widths_arr: NDArray[np.float64] | None = None
+    q_center_f = float(q_center)
     if q_select is not None:
+        if not np.isfinite(q_center_f):
+            raise ValueError(f"q_center must be finite, got {q_center!r}")
         q_arr = np.asarray(_real_array(q_select, "q_select"), dtype=np.float64)
         if q_arr.ndim != 1 or q_arr.shape[0] != n_samples:
             raise ValueError(
@@ -1690,6 +1866,12 @@ def barrier_diagnostic(
         n_unique_paths = len(path_row_groups)
         rng = np.random.default_rng(seed)
 
+        uncond_supported = uncond.valid & np.isfinite(uncond.mi_unsigned)
+        slice_supported = np.array(
+            [sl.valid & np.isfinite(sl.mi_unsigned) for sl in slices_list],
+            dtype=np.bool_,
+        )
+
         for b in range(n_boot_i):
             drawn = rng.integers(0, n_unique_paths, size=n_unique_paths)
             b_rows = np.concatenate([path_row_groups[int(p)] for p in drawn])
@@ -1710,9 +1892,11 @@ def barrier_diagnostic(
                 jitter=jit,
                 seed=int(seed) + 7919 + 31 * b,
             )
+            # Mask groups unsupported at the point estimate before ranking.
+            mi_u_masked = np.where(uncond_supported, mi_u_b, np.nan)
             boot_uncond_mi[b] = mi_u_b
-            if np.any(np.isfinite(mi_u_b)):
-                boot_uncond_ranks[b] = _rank_desc(mi_u_b)
+            if np.any(np.isfinite(mi_u_masked)):
+                boot_uncond_ranks[b] = _rank_desc(mi_u_masked)
 
             for w_idx, w_val in enumerate(widths_arr.tolist()):
                 mw = dev_b <= w_val
@@ -1730,21 +1914,33 @@ def barrier_diagnostic(
                 )
                 boot_slice_mi[w_idx, b] = mi_w_b
                 boot_slice_r[w_idx, b] = r_w_b
-                if np.any(np.isfinite(mi_w_b)):
-                    boot_slice_ranks[w_idx, b] = _rank_desc(mi_w_b)
+                mi_w_masked = np.where(slice_supported[w_idx], mi_w_b, np.nan)
+                if np.any(np.isfinite(mi_w_masked)):
+                    boot_slice_ranks[w_idx, b] = _rank_desc(mi_w_masked)
 
-    def _safe_ci(samples_2d: NDArray[np.float64]) -> NDArray[np.float64]:
+    boot_uncond_n_valid = np.sum(np.isfinite(boot_uncond_mi), axis=0).astype(np.int64)
+    boot_slice_n_valid = np.sum(np.isfinite(boot_slice_mi), axis=1).astype(np.int64)
+    boot_rank_shift_n_valid = np.zeros((n_widths, n_groups), dtype=np.int64)
+
+    def _safe_ci_supported(
+        samples_2d: NDArray[np.float64],
+        supported_mask: NDArray[np.bool_],
+    ) -> NDArray[np.float64]:
+        """Compute 95% quantile CI only for point-supported groups with >= 2 valid draws."""
         out = np.full((2, samples_2d.shape[1]), np.nan, dtype=np.float64)
-        if samples_2d.shape[0] == 0:
+        if samples_2d.shape[0] < 2:
             return out
         for g in range(samples_2d.shape[1]):
+            if not supported_mask[g]:
+                continue
             col = samples_2d[:, g]
             fin = col[np.isfinite(col)]
-            if fin.size > 0:
+            if fin.size >= 2:
                 out[:, g] = np.quantile(fin, [0.025, 0.975])
         return out
 
-    boot_uncond_mi_ci = _safe_ci(boot_uncond_mi)
+    uncond_supp_mask = uncond.valid & np.isfinite(uncond.mi_unsigned)
+    boot_uncond_mi_ci = _safe_ci_supported(boot_uncond_mi, uncond_supp_mask)
     boot_slice_mi_ci = np.full((n_widths, 2, n_groups), np.nan, dtype=np.float64)
     boot_slice_r_ci = np.full((n_widths, 2, n_groups), np.nan, dtype=np.float64)
     boot_rank_mean = np.full((n_widths, n_groups), np.nan, dtype=np.float64)
@@ -1753,26 +1949,27 @@ def barrier_diagnostic(
     boot_rank_shift_mean = np.full((n_widths, n_groups), np.nan, dtype=np.float64)
     boot_rank_shift_se = np.full((n_widths, n_groups), np.nan, dtype=np.float64)
 
-    for w_idx in range(n_widths):
-        boot_slice_mi_ci[w_idx] = _safe_ci(boot_slice_mi[w_idx])
-        boot_slice_r_ci[w_idx] = _safe_ci(boot_slice_r[w_idx])
-        boot_rank_ci[w_idx] = _safe_ci(boot_slice_ranks[w_idx])
+    for w_idx, sl in enumerate(slices_list):
+        sl_mi_supp = sl.valid & np.isfinite(sl.mi_unsigned)
+        sl_r_supp = sl.valid & np.isfinite(sl.pearson_r)
+        boot_slice_mi_ci[w_idx] = _safe_ci_supported(boot_slice_mi[w_idx], sl_mi_supp)
+        boot_slice_r_ci[w_idx] = _safe_ci_supported(boot_slice_r[w_idx], sl_r_supp)
+        boot_rank_ci[w_idx] = _safe_ci_supported(boot_slice_ranks[w_idx], sl_mi_supp)
         rank_shifts = boot_uncond_ranks - boot_slice_ranks[w_idx]
         for g in range(n_groups):
-            rk_fin = boot_slice_ranks[w_idx, :, g]
-            rk_fin = rk_fin[np.isfinite(rk_fin)]
-            if rk_fin.size > 0:
-                boot_rank_mean[w_idx, g] = float(np.mean(rk_fin))
-                boot_rank_std[w_idx, g] = float(
-                    np.std(rk_fin, ddof=1) if rk_fin.size > 1 else 0.0
-                )
-            sh_fin = rank_shifts[:, g]
-            sh_fin = sh_fin[np.isfinite(sh_fin)]
-            if sh_fin.size > 0:
-                boot_rank_shift_mean[w_idx, g] = float(np.mean(sh_fin))
-                boot_rank_shift_se[w_idx, g] = float(
-                    np.std(sh_fin, ddof=1) if sh_fin.size > 1 else 0.0
-                )
+            if sl_mi_supp[g]:
+                rk_fin = boot_slice_ranks[w_idx, :, g]
+                rk_fin = rk_fin[np.isfinite(rk_fin)]
+                if rk_fin.size >= 2:
+                    boot_rank_mean[w_idx, g] = float(np.mean(rk_fin))
+                    boot_rank_std[w_idx, g] = float(np.std(rk_fin, ddof=1))
+            if sl_mi_supp[g] and uncond_supp_mask[g]:
+                sh_fin = rank_shifts[:, g]
+                sh_fin = sh_fin[np.isfinite(sh_fin)]
+                boot_rank_shift_n_valid[w_idx, g] = int(sh_fin.size)
+                if sh_fin.size >= 2:
+                    boot_rank_shift_mean[w_idx, g] = float(np.mean(sh_fin))
+                    boot_rank_shift_se[w_idx, g] = float(np.std(sh_fin, ddof=1))
 
     provenance = DiagnosticProvenance(
         readout=fate_name,
@@ -1808,6 +2005,9 @@ def barrier_diagnostic(
         covariance_distortion=cov_distortion,
         boot_uncond_ranks=boot_uncond_ranks,
         boot_slice_ranks=boot_slice_ranks,
+        boot_uncond_n_valid=boot_uncond_n_valid,
+        boot_slice_n_valid=boot_slice_n_valid,
+        boot_rank_shift_n_valid=boot_rank_shift_n_valid,
         boot_uncond_mi_ci=boot_uncond_mi_ci,
         boot_slice_mi_ci=boot_slice_mi_ci,
         boot_slice_r_ci=boot_slice_r_ci,
@@ -1847,17 +2047,26 @@ def screen_and_rank(
     low-variance / zero-marginal preservation so downstream intervention testing
     sees every disputed or hidden-interaction candidate.
 
+    Inferential ranks (``unconditional_ranks``, ``selected_ranks``,
+    ``signed_selected_ranks``) remain ``NaN`` for unsupported groups and are kept
+    separate from the exploration-backed ``perturbation_priority`` ordering.
+    Top-1 winner swaps are flagged as rank-flip disputes independently of
+    ``top_k`` membership.
+
     Parameters
     ----------
     scores : BarrierDiagnosticResult, MesoscaleDriversResult, Mapping, or 1D array
         Score object produced by :func:`barrier_diagnostic`,
         :func:`mesoscale_drivers`, a dictionary with ``"unconditional"`` (and
-        optional ``"selected"``, ``"signed_selected"``, ``"group_sd"``,
-        ``"offdiag_corr_shift"``, ``"sign_flips"``), or a 1D score vector.
+        optional 1D ``"selected"``, ``"signed_selected"``, ``"pearson_r_selected"``,
+        ``"group_sd"``, ``"offdiag_corr_shift"``, ``"sign_flips"``), or a 1D
+        score vector.
     null_scores : NDArray[np.floating] or None, default=None
         Optional 2D array of shape ``(n_perm, n_groups)`` from a null or
         permutation distribution for calibrated one-sided p-values
-        ``(1 + count(null >= obs)) / (n_perm + 1)``.
+        ``(1 + count(finite_null >= obs)) / (n_valid + 1)``. Nonfinite null
+        entries are excluded rather than counted as non-exceedances, and
+        max-statistic p-values use only complete finite rows.
     path_id : Sequence[int] or NDArray[np.integer] or None, default=None
         Optional trajectory identifiers validated against ``scores`` when both
         are provided.
@@ -1865,10 +2074,10 @@ def screen_and_rank(
         Significance threshold in ``(0, 1)`` for calibrated association flags.
     top_k : int, default=2
         Number of top-ranked candidates highlighted for consensus and dispute
-        checks.
+        checks. Top-1 winner swaps are always flagged as disputes regardless of
+        ``top_k``.
     seed : int, default=0
-        Random seed used only for reproducible tie-breaking in exploration
-        jitter (zero effect on deterministic scores).
+        Random seed reserved for reproducible downstream extensions.
     width_index : int, default=-1
         Which barrier slice index to use when ``scores`` is a
         :class:`BarrierDiagnosticResult` (defaults to the last width).
@@ -1898,14 +2107,18 @@ def screen_and_rank(
     group_sd: NDArray[np.float64] | None = None
     offdiag_shift: NDArray[np.float64] | None = None
     explicit_sign_flips: NDArray[np.bool_] | None = None
+    pearson_r_sel: NDArray[np.float64] | None = None
     boot_shift_mean: NDArray[np.float64] | None = None
     boot_shift_se: NDArray[np.float64] | None = None
+    boot_shift_n_valid: NDArray[np.int64] | None = None
     boot_rank_sd: NDArray[np.float64] | None = None
+    has_selected_scores = False
 
     if isinstance(scores, BarrierDiagnosticResult):
         provenance = scores.provenance
         names = scores.group_names
         n_groups = len(names)
+        has_selected_scores = True
         if not scores.slices:
             raise ValueError("BarrierDiagnosticResult contains no barrier slices")
         try:
@@ -1919,6 +2132,7 @@ def screen_and_rank(
         uncond_scores = scores.unconditional.mi_unsigned.copy()
         sel_scores = sl.mi_unsigned.copy()
         signed_sel = sl.mi_signed.copy()
+        pearson_r_sel = sl.pearson_r.copy()
         group_sd = (
             sl.group_sd.copy()
             if np.any(np.isfinite(sl.group_sd))
@@ -1928,6 +2142,7 @@ def screen_and_rank(
         explicit_sign_flips = scores.sign_flips[w_idx].copy()
         boot_shift_mean = scores.boot_rank_shift_mean[w_idx].copy()
         boot_shift_se = scores.boot_rank_shift_se[w_idx].copy()
+        boot_shift_n_valid = scores.boot_rank_shift_n_valid[w_idx].copy()
         boot_rank_sd = scores.boot_rank_std[w_idx].copy()
         if not sl.valid:
             warn_list.append(
@@ -1943,6 +2158,7 @@ def screen_and_rank(
         provenance = scores.provenance
         names = scores.group_names
         n_groups = len(names)
+        has_selected_scores = True
         uncond_scores = scores.area_external.copy()
         sel_scores = scores.area_conditional.copy()
         signed_sel = sel_scores.copy()
@@ -1962,30 +2178,31 @@ def screen_and_rank(
             raise ValueError("scores['unconditional'] must be a non-empty 1D array")
         n_groups = int(uncond_scores.shape[0])
         names = _default_group_names(n_groups, scores.get("group_names"))
-        sel_scores = (
-            np.asarray(_real_array(scores["selected"], "selected"), dtype=np.float64)
-            if "selected" in scores and scores["selected"] is not None
-            else uncond_scores.copy()
-        )
-        signed_sel = (
-            np.asarray(
-                _real_array(scores["signed_selected"], "signed_selected"),
-                dtype=np.float64,
+        if "selected" in scores and scores["selected"] is not None:
+            sel_scores = _validate_aux_1d(scores["selected"], n_groups, "selected")
+            has_selected_scores = True
+        else:
+            sel_scores = uncond_scores.copy()
+        if "signed_selected" in scores and scores["signed_selected"] is not None:
+            signed_sel = _validate_aux_1d(
+                scores["signed_selected"], n_groups, "signed_selected"
             )
-            if "signed_selected" in scores and scores["signed_selected"] is not None
-            else sel_scores.copy()
-        )
+        else:
+            signed_sel = sel_scores.copy()
+        if "pearson_r_selected" in scores and scores["pearson_r_selected"] is not None:
+            pearson_r_sel = _validate_aux_1d(
+                scores["pearson_r_selected"], n_groups, "pearson_r_selected"
+            )
         if "group_sd" in scores and scores["group_sd"] is not None:
-            group_sd = np.asarray(
-                _real_array(scores["group_sd"], "group_sd"), dtype=np.float64
-            )
+            group_sd = _validate_aux_1d(scores["group_sd"], n_groups, "group_sd")
         if "offdiag_corr_shift" in scores and scores["offdiag_corr_shift"] is not None:
-            offdiag_shift = np.asarray(
-                _real_array(scores["offdiag_corr_shift"], "offdiag_corr_shift"),
-                dtype=np.float64,
+            offdiag_shift = _validate_aux_1d(
+                scores["offdiag_corr_shift"], n_groups, "offdiag_corr_shift"
             )
         if "sign_flips" in scores and scores["sign_flips"] is not None:
-            explicit_sign_flips = np.asarray(scores["sign_flips"], dtype=np.bool_)
+            explicit_sign_flips = _validate_aux_1d(
+                scores["sign_flips"], n_groups, "sign_flips", is_bool=True
+            )
         if "provenance" in scores and isinstance(
             scores["provenance"], DiagnosticProvenance
         ):
@@ -2004,6 +2221,7 @@ def screen_and_rank(
 
     top_k_eff = min(top_k_i, n_groups)
 
+    # Inferential ranks stay strictly NaN for unsupported/nonfinite entries.
     uncond_ranks = _rank_desc(uncond_scores)
     sel_ranks = _rank_desc(sel_scores)
     signed_sel_ranks = _rank_desc(signed_sel)
@@ -2012,7 +2230,14 @@ def screen_and_rank(
     rank_shift_z = np.full(n_groups, np.nan, dtype=np.float64)
     if boot_shift_mean is not None and boot_shift_se is not None:
         for g in range(n_groups):
-            if np.isfinite(boot_shift_mean[g]) and np.isfinite(boot_shift_se[g]):
+            has_draws = (
+                boot_shift_n_valid is None or int(boot_shift_n_valid[g]) >= 2
+            )
+            if (
+                has_draws
+                and np.isfinite(boot_shift_mean[g])
+                and np.isfinite(boot_shift_se[g])
+            ):
                 if boot_shift_se[g] > 1e-12:
                     rank_shift_z[g] = boot_shift_mean[g] / boot_shift_se[g]
                 elif abs(boot_shift_mean[g]) > 0.0:
@@ -2026,9 +2251,16 @@ def screen_and_rank(
         else np.abs(rank_shift)
     )
 
-    # Calibrated permutation/null p-values when null_scores is supplied.
+    invalid_support = (~np.isfinite(uncond_scores)) | (~np.isfinite(sel_scores))
+
+    # Calibrated permutation/null p-values:
+    # - NEVER substitute unconditional scores when selected scores are missing.
+    # - Exclude nonfinite null entries rather than counting them as non-exceedances.
+    # - Max-statistic p-values use only complete finite rows.
     p_values: NDArray[np.float64] | None = None
     p_values_max_stat: NDArray[np.float64] | None = None
+    n_null_valid: NDArray[np.int64] | None = None
+    n_null_complete_rows: int | None = None
     associated_flags: NDArray[np.bool_] | None = None
     if null_scores is not None:
         null_arr = np.asarray(_real_array(null_scores, "null_scores"), dtype=np.float64)
@@ -2037,42 +2269,98 @@ def screen_and_rank(
                 f"null_scores must have shape (n_perm, {n_groups}) with n_perm >= 1, "
                 f"got {null_arr.shape}"
             )
-        n_perm = null_arr.shape[0]
-        obs_for_null = np.where(np.isfinite(sel_scores), sel_scores, uncond_scores)
+        finite_null = np.isfinite(null_arr)
+        n_null_valid = np.sum(finite_null, axis=0).astype(np.int64)
+        complete_rows = np.all(finite_null, axis=1)
+        n_null_complete_rows = int(np.sum(complete_rows))
+        if not bool(np.all(finite_null)):
+            warn_list.append(
+                f"nonfinite_null_scores_filtered: {n_null_complete_rows}/{null_arr.shape[0]} complete finite null rows"
+            )
+
+        obs_for_null = sel_scores if has_selected_scores else uncond_scores
         p_values = np.full(n_groups, np.nan, dtype=np.float64)
         p_values_max_stat = np.full(n_groups, np.nan, dtype=np.float64)
-        null_row_max = np.nanmax(null_arr, axis=1)
+        complete_row_max = (
+            np.max(null_arr[complete_rows], axis=1)
+            if n_null_complete_rows > 0
+            else np.empty(0, dtype=np.float64)
+        )
         for g in range(n_groups):
-            if np.isfinite(obs_for_null[g]):
-                hits = int(np.sum(null_arr[:, g] >= obs_for_null[g]))
-                p_values[g] = (1.0 + hits) / float(n_perm + 1)
-                hits_max = int(np.sum(null_row_max >= obs_for_null[g]))
-                p_values_max_stat[g] = (1.0 + hits_max) / float(n_perm + 1)
+            if not np.isfinite(obs_for_null[g]):
+                continue
+            m_g = int(n_null_valid[g])
+            if m_g > 0:
+                valid_col = null_arr[finite_null[:, g], g]
+                hits = int(np.sum(valid_col >= obs_for_null[g]))
+                p_values[g] = (1.0 + hits) / float(m_g + 1)
+            if n_null_complete_rows > 0:
+                hits_max = int(np.sum(complete_row_max >= obs_for_null[g]))
+                p_values_max_stat[g] = (1.0 + hits_max) / float(
+                    n_null_complete_rows + 1
+                )
         associated_flags = np.isfinite(p_values) & (p_values <= alpha_f)
 
     # Explicit dispute, collider-decoy, low-variance, and zero-marginal flags.
-    has_positive_signed = bool(np.any(np.isfinite(signed_sel) & (signed_sel > 0.0)))
-    neg_signed_top = (
-        np.isfinite(signed_sel)
-        & (signed_sel < 0.0)
-        & has_positive_signed
-        & ((sel_ranks <= max(top_k_eff, 1)) | (np.abs(sel_ranks - signed_sel_ranks) >= 2.0))
+    # Use Pearson r direction when available so raw negative KSG noise on a
+    # positively correlated variable cannot trigger false directional warnings.
+    if pearson_r_sel is not None:
+        has_positive_dir = bool(
+            np.any(np.isfinite(pearson_r_sel) & (pearson_r_sel > 0.0))
+        )
+        neg_dir = np.isfinite(pearson_r_sel) & (pearson_r_sel < 0.0)
+    else:
+        has_positive_dir = bool(
+            np.any(np.isfinite(signed_sel) & (signed_sel > 0.0))
+        )
+        neg_dir = (
+            np.isfinite(signed_sel)
+            & np.isfinite(sel_scores)
+            & (sel_scores > 0.0)
+            & (signed_sel < 0.0)
+        )
+
+    sel_top_k = np.isfinite(sel_ranks) & (sel_ranks <= max(top_k_eff, 1))
+    uncond_top_k = np.isfinite(uncond_ranks) & (uncond_ranks <= max(top_k_eff, 1))
+    signed_top_k = np.isfinite(signed_sel_ranks) & (
+        signed_sel_ranks <= max(top_k_eff, 1)
     )
-    large_shift = (np.abs(rank_shift) >= 1.0) & (
+    both_ranks_fin = np.isfinite(uncond_ranks) & np.isfinite(sel_ranks)
+
+    neg_signed_top = (
+        neg_dir
+        & has_positive_dir
+        & (
+            sel_top_k
+            | (
+                np.isfinite(sel_ranks)
+                & np.isfinite(signed_sel_ranks)
+                & (np.abs(sel_ranks - signed_sel_ranks) >= 2.0)
+            )
+        )
+    )
+    # Flag top-1 winner swaps independently of top_k set membership.
+    top1_winner_swap = both_ranks_fin & (
+        (uncond_ranks == 1.0) != (sel_ranks == 1.0)
+    )
+    large_shift = both_ranks_fin & (np.abs(rank_shift) >= 1.0) & (
         (np.isfinite(rank_shift_z) & (np.abs(rank_shift_z) >= rank_shift_z_threshold))
         | np.isinf(rank_shift_z)
-        | ((uncond_ranks <= top_k_eff) != (sel_ranks <= top_k_eff))
+        | (uncond_top_k != sel_top_k)
+        | top1_winner_swap
     )
     sign_flip_mask = (
         explicit_sign_flips
         if explicit_sign_flips is not None
         else np.zeros(n_groups, dtype=np.bool_)
     )
-    rank_flip_dispute = neg_signed_top | large_shift | (
-        sign_flip_mask & ((sel_ranks <= top_k_eff) | (uncond_ranks <= top_k_eff))
+    rank_flip_dispute = (
+        neg_signed_top
+        | large_shift
+        | top1_winner_swap
+        | (sign_flip_mask & (sel_top_k | uncond_top_k))
     )
 
-    collider_decoy_warning = np.zeros(n_groups, dtype=np.bool_)
     if offdiag_shift is not None and np.any(np.isfinite(offdiag_shift)):
         med_shift = float(np.nanmedian(offdiag_shift))
         elevated_cov_shift = np.isfinite(offdiag_shift) & (
@@ -2081,12 +2369,13 @@ def screen_and_rank(
     else:
         elevated_cov_shift = np.zeros(n_groups, dtype=np.bool_)
     collider_decoy_warning = (
-        neg_signed_top & (elevated_cov_shift | sign_flip_mask | (rank_shift > 0.0))
-    ) | (
-        sign_flip_mask
-        & elevated_cov_shift
-        & (sel_ranks <= top_k_eff)
-    )
+        neg_signed_top
+        & (
+            elevated_cov_shift
+            | sign_flip_mask
+            | (np.isfinite(rank_shift) & (rank_shift > 0.0))
+        )
+    ) | (sign_flip_mask & elevated_cov_shift & sel_top_k)
 
     low_variance_warning = np.zeros(n_groups, dtype=np.bool_)
     inv_var_boost = np.zeros(n_groups, dtype=np.float64)
@@ -2094,8 +2383,10 @@ def screen_and_rank(
         pos_sd = group_sd[np.isfinite(group_sd) & (group_sd > 0.0)]
         med_sd = float(np.median(pos_sd))
         if med_sd > 0.0:
-            low_variance_warning = np.isfinite(group_sd) & (
-                group_sd <= float(low_variance_ratio) * med_sd
+            low_variance_warning = (
+                np.isfinite(group_sd)
+                & (group_sd > 0.0)
+                & (group_sd <= float(low_variance_ratio) * med_sd)
             )
             with np.errstate(divide="ignore", invalid="ignore"):
                 ratio = np.where(
@@ -2115,9 +2406,10 @@ def screen_and_rank(
     zero_thresh = max(1e-6, float(zero_marginal_rel_tol) * max_abs)
     zero_marginal_candidate = np.isfinite(ref_scores) & (ref_scores <= zero_thresh)
     if associated_flags is not None:
-        zero_marginal_candidate = zero_marginal_candidate | (~associated_flags)
+        zero_marginal_candidate = zero_marginal_candidate | (
+            (~invalid_support) & (~associated_flags)
+        )
 
-    invalid_support = (~np.isfinite(uncond_scores)) | (~np.isfinite(sel_scores))
     high_rank_instab = np.isfinite(rank_instability) & (rank_instability >= 1.0)
 
     uncertain_mask = (
@@ -2131,28 +2423,30 @@ def screen_and_rank(
     uncertain_candidates = tuple(int(g) for g in np.flatnonzero(uncertain_mask))
     retained_candidates = tuple(range(n_groups))
 
-    # Perturbation priority: positive floor for every candidate (no silent drops).
-    top_bonus = np.where(
-        (uncond_ranks <= top_k_eff)
-        | (sel_ranks <= top_k_eff)
-        | (signed_sel_ranks <= top_k_eff),
-        1.0,
-        0.0,
-    )
+    # Exploration-backed perturbation priority (cleanly separated from inferential NaN ranks).
+    top_bonus = np.where(uncond_top_k | sel_top_k | signed_top_k, 1.0, 0.0)
     dispute_bonus = (
         2.0 * collider_decoy_warning.astype(np.float64)
         + 1.5 * rank_flip_dispute.astype(np.float64)
         + 0.75 * low_variance_warning.astype(np.float64)
         + 0.25 * inv_var_boost
-        + 0.25 * np.where(np.isfinite(rank_instability), np.minimum(rank_instability, 3.0), 0.5)
+        + 0.25
+        * np.where(
+            np.isfinite(rank_instability), np.minimum(rank_instability, 3.0), 0.5
+        )
         + 0.25 * invalid_support.astype(np.float64)
     )
-    norm_rank_term = (float(n_groups + 1) - np.minimum(uncond_ranks, sel_ranks)) / float(
-        max(n_groups, 1)
+    fallback_rank = float(n_groups + 1)
+    best_expl_rank = np.minimum(
+        np.where(np.isfinite(uncond_ranks), uncond_ranks, fallback_rank),
+        np.where(np.isfinite(sel_ranks), sel_ranks, fallback_rank),
     )
+    norm_rank_term = (fallback_rank - best_expl_rank) / float(max(n_groups, 1))
     # Exploration floor guarantees zero-marginal (e.g. XOR) sources remain positive-priority.
     exploration_floor = 0.15 + 0.10 * zero_marginal_candidate.astype(np.float64)
-    perturbation_priority = exploration_floor + top_bonus + dispute_bonus + 0.5 * norm_rank_term
+    perturbation_priority = (
+        exploration_floor + top_bonus + dispute_bonus + 0.5 * norm_rank_term
+    )
     perturbation_order = np.argsort(-perturbation_priority, kind="mergesort").astype(
         np.int64
     )
@@ -2167,7 +2461,7 @@ def screen_and_rank(
             status_list.append("disputed_rank_flip")
         elif low_variance_warning[g]:
             status_list.append("low_variance_candidate")
-        elif (uncond_ranks[g] <= top_k_eff) and (signed_sel_ranks[g] <= top_k_eff):
+        elif bool(uncond_top_k[g]) and bool(signed_top_k[g]):
             status_list.append("consensus_top")
         elif zero_marginal_candidate[g]:
             status_list.append("zero_marginal_retain")
@@ -2187,6 +2481,8 @@ def screen_and_rank(
         rank_instability=rank_instability,
         p_values=p_values,
         p_values_max_stat=p_values_max_stat,
+        n_null_valid=n_null_valid,
+        n_null_complete_rows=n_null_complete_rows,
         associated_flags=associated_flags,
         rank_flip_dispute=rank_flip_dispute,
         collider_decoy_warning=collider_decoy_warning,

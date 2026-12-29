@@ -32,7 +32,8 @@ class TransferEntropyResult:
     value_clipped : float
         Non-negative clipped estimate ``max(0.0, value)`` when finite, else ``nan``.
     pointwise : NDArray[np.float64]
-        Pointwise transfer entropy values in ``units`` of shape ``(n_effective,)``.
+        Pointwise transfer entropy values in ``units`` of shape ``(n_effective,)``,
+        filled with ``nan`` when estimation fails or support is insufficient.
     units : str
         Information units, ``"bits"`` or ``"nats"``.
     source : tuple[int, ...]
@@ -452,9 +453,9 @@ def transfer_entropy(
     n_paths_used = int(np.unique(anchor_pids).size) if n_eff > 0 else 0
     warn_list: list[str] = []
 
-    if n_eff <= k_i:
+    if n_eff == 0:
         warn_list.append(
-            f"insufficient_samples: n_effective={n_eff} must exceed k={k_i}"
+            f"insufficient_samples: n_effective=0 must exceed k={k_i}"
         )
         return TransferEntropyResult(
             value=float("nan"),
@@ -467,8 +468,8 @@ def transfer_entropy(
             history=hist,
             lag=lag_i,
             k=k_i,
-            n_effective=n_eff,
-            n_paths=n_paths_used,
+            n_effective=0,
+            n_paths=0,
             tie_count=0,
             anchor_path_ids=anchor_pids,
             anchor_time_ids=anchor_tids,
@@ -479,7 +480,8 @@ def transfer_entropy(
             seed=int(seed),
         )
 
-    # Assemble (d, n_effective) matrices BEFORE jitter for exact support & tie checks.
+    # Assemble (d, n_effective) matrices BEFORE early returns so tie counts
+    # and constant-column checks are always reported accurately.
     src_mat = x_flat[src_idx][:, list(src_tuple)].T  # (d_src, n_eff)
     tgt_fut_mat = x_flat[dst_idx][:, list(tgt_tuple)].T  # (d_tgt, n_eff)
 
@@ -491,21 +493,51 @@ def transfer_entropy(
         z_blocks.append(x_flat[src_idx][:, list(cond_tuple)].T)
     z_mat = np.vstack(z_blocks)  # (d_z, n_eff)
 
-    src_const = np.ptp(src_mat, axis=1) == 0.0
-    tgt_const = np.ptp(tgt_fut_mat, axis=1) == 0.0
+    joint_raw = np.vstack([src_mat, tgt_fut_mat, z_mat])
+    ties = _count_joint_ties(joint_raw)
+    nan_ptw = np.full(n_eff, np.nan, dtype=np.float64)
+
+    if n_eff <= k_i:
+        warn_list.append(
+            f"insufficient_samples: n_effective={n_eff} must exceed k={k_i}"
+        )
+        return TransferEntropyResult(
+            value=float("nan"),
+            value_clipped=float("nan"),
+            pointwise=nan_ptw,
+            units=units,
+            source=src_tuple,
+            target=tgt_tuple,
+            condition=cond_tuple,
+            history=hist,
+            lag=lag_i,
+            k=k_i,
+            n_effective=n_eff,
+            n_paths=n_paths_used,
+            tie_count=ties,
+            anchor_path_ids=anchor_pids,
+            anchor_time_ids=anchor_tids,
+            target_time_ids=target_tids,
+            valid=False,
+            warnings=tuple(warn_list),
+            jitter=jit,
+            seed=int(seed),
+        )
+
+    src_const = np.all(src_mat == src_mat[:, :1], axis=1) | (np.ptp(src_mat, axis=1) == 0.0)
+    tgt_const = np.all(tgt_fut_mat == tgt_fut_mat[:, :1], axis=1) | (
+        np.ptp(tgt_fut_mat, axis=1) == 0.0
+    )
     if bool(np.all(src_const)):
         warn_list.append("constant_source: all source variables have zero variance")
     if bool(np.all(tgt_const)):
         warn_list.append("constant_target: all future target variables have zero variance")
 
-    joint_raw = np.vstack([src_mat, tgt_fut_mat, z_mat])
-    ties = _count_joint_ties(joint_raw)
-
     if warn_list:
         return TransferEntropyResult(
             value=float("nan"),
             value_clipped=float("nan"),
-            pointwise=np.empty(0, dtype=np.float64),
+            pointwise=nan_ptw,
             units=units,
             source=src_tuple,
             target=tgt_tuple,
@@ -526,7 +558,8 @@ def transfer_entropy(
         )
 
     # Drop any individual constant columns in conditioning set (zero information added).
-    z_keep = np.ptp(z_mat, axis=1) > 0.0
+    z_const = np.all(z_mat == z_mat[:, :1], axis=1) | (np.ptp(z_mat, axis=1) == 0.0)
+    z_keep = ~z_const
     if not bool(np.all(z_keep)):
         n_dropped = int(np.sum(~z_keep))
         warn_list.append(
@@ -579,7 +612,7 @@ def transfer_entropy(
         return TransferEntropyResult(
             value=float("nan"),
             value_clipped=float("nan"),
-            pointwise=np.empty(0, dtype=np.float64),
+            pointwise=nan_ptw,
             units=units,
             source=src_tuple,
             target=tgt_tuple,
